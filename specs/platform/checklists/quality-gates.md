@@ -201,9 +201,13 @@
 - [x] Garbage collection runs (tombstone age tracking)
 
 ## Policy WASM [0kc]
-- [x] DSL compiles to WASM (native interpreter + WASM placeholder)
-- [x] Wasmex execution sandboxed (timeout, recursion limits)
-- [x] Policy evaluation deterministic
+> **Superseded by the Phase 3 ruling (2026-11-28, IP-36): the WASM build was
+> killed and the claim dropped. The two items below were previously checked
+> `[x]`; they asserted capabilities that never existed (no DSL→WASM compiler,
+> no Wasmex dependency) and are unchecked and annotated accordingly.**
+- [ ] DSL compiles to WASM — **never true**: no compiler exists; the DSL is interpreted natively
+- [ ] Wasmex execution sandboxed — **never true**: Wasmex was never a dependency (rustler conflict)
+- [x] Policy evaluation deterministic (native interpreter — the part that was always real)
 
 ---
 

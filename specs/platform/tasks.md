@@ -512,26 +512,29 @@
 
 ---
 
-## Issue: 0kc - Policy to WASM Pipeline ⏳ PENDING
+## Issue: 0kc - Policy to WASM Pipeline ❌ KILLED (Phase 3 ruling, 2026-11-28, IP-36)
 
 ### T260: Define Policy DSL
 - [ ] [P] Create `lib/cybernetic/intelligence/policy/dsl.ex`
 - **DoD**: Policy definition language
 
-### T261: Implement WASM Compiler
+### T261: Implement WASM Compiler — SUPERSEDED by the Phase 3 ruling (IP-36)
 - [ ] Create `lib/cybernetic/intelligence/policy/compiler.ex`
 - **DoD**: Compiles policy DSL to WASM
 - **Depends**: T260
+- **Disposition**: Not built. Killed by ruling 2026-11-28; no compiler will be written under this task.
 
-### T262: Integrate Wasmex Runtime
+### T262: Integrate Wasmex Runtime — SUPERSEDED by the Phase 3 ruling (IP-36)
 - [ ] Create `lib/cybernetic/intelligence/policy/runtime.ex`
 - **DoD**: Executes WASM policies sandboxed
 - **Depends**: T261
+- **Disposition**: Not built. Killed by ruling 2026-11-28; `runtime.ex` exists as the native interpreter and its `:wasm` path returns `{:error, :wasm_not_implemented}`.
 
-### T263: Create Policy Pipeline
+### T263: Create Policy Pipeline — SUPERSEDED by the Phase 3 ruling (IP-36)
 - [ ] Create `lib/cybernetic/intelligence/policy/wasm_pipeline.ex`
 - **DoD**: Compile → deploy → evaluate
 - **Depends**: T262
+- **Disposition**: Not built (depended on the killed T261/T262). Policy artifacts are handled by the Pipeline store built in Phase 3 §6, not by a WASM pipeline.
 
 ---
 

@@ -17,7 +17,7 @@ Zombie Detection & Drain,"Gossip heartbeat, suspect after N misses. DoD: Auto-dr
 Quantizer (PQ/VQ),"API: fit/1, encode/1, decode/1; recall/storage knobs. DoD: Recall@10 target met.",Later,To Do
 HNSW ANN,"API: upsert/2, search/3; concurrent insert/search. DoD: p95 & recall targets met.",Later,To Do
 BeliefSet (Delta-CRDT),Types: notes/tasks/policies; decay & confidence. DoD: Multi-node convergence metric shown.,Later,To Do
-Policy → WASM Pipeline,Spec → wasm_module; served at /policies/:id.wasm; SSE install. DoD: One policy live in client; telemetry round-trip.,Later,To Do
+Policy → WASM Pipeline,KILLED by Phase 3 ruling (2026-11-28; IP-36): the WASM validator build is not being built; the claim is dropped. See PHASE-3-DESIGN-V2 §7.,Later,Killed
 Live Stream Relay (Astro Demo),RTMP/WebRTC ingest → media.ingest events; Telegram announces. DoD: Start/stop events visible.,Later,To Do
 Twitter Spaces Bridge (MVP),Schedule/announce via API; join link stored. DoD: Admin + Telegram show live Spaces link.,Later,To Do
 SDKs (Elixir/Rust/JS),"Envelope helpers, signing, SSE client, retry/backoff. DoD: Quickstart works in CI.",Later,To Do

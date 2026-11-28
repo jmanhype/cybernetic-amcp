@@ -19,6 +19,21 @@ defmodule Cybernetic.Intelligence.Policy.RuntimeTest do
     environment: %{}
   }
 
+  describe "evaluate/3 with backend: :wasm (Phase 3, IP-36 disarm)" do
+    test "explicit :wasm request returns {:error, :wasm_not_implemented}, never a native result" do
+      assert {:ok, policy} = DSL.parse("allow", name: "test")
+      # The same policy allows natively — the :wasm path must not fall back to it.
+      assert :allow = Runtime.evaluate(policy, @eval_context, backend: :native)
+
+      assert {:error, :wasm_not_implemented} =
+               Runtime.evaluate(policy, @eval_context, backend: :wasm)
+    end
+
+    test "wasm_available?/0 is false — no WASM runtime is a dependency" do
+      refute Runtime.wasm_available?()
+    end
+  end
+
   describe "evaluate/3" do
     test "denies by default when no allow matches" do
       assert {:ok, policy} = DSL.parse("require :authenticated", name: "test")

@@ -97,9 +97,10 @@ defmodule Cybernetic.MixProject do
       # Environment variable loading
       {:dotenv, "~> 3.1", only: [:dev, :test]},
 
-      # WASM runtime - conflicts with rustler 0.36, using Port implementation instead
-      # {:wasmex, "~> 0.9.2"},  # Requires rustler ~> 0.35
-      # {:extism, "~> 1.0"},     # Requires rustler ~> 0.29
+      # No WASM runtime dependency: the WASM validator build was killed
+      # by ruling (Phase 3, IP-36) and the Wasmex implementation deleted.
+      # wasmex/extism also conflict with rustler 0.36. The only surviving
+      # WASM code is the compile-time-gated PortImpl (wasmtime CLI).
 
       # Testing
       {:stream_data, "~> 1.0", only: [:test, :dev]},

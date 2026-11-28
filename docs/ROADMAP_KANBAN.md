@@ -25,7 +25,7 @@ Visual grouping by phase. Use alongside `docs/ROADMAP.md`.
 - [To Do] BeliefSet (Delta-CRDT)
 - [To Do] HNSW ANN
 - [To Do] Live Stream Relay (Astro Demo)
-- [To Do] Policy → WASM Pipeline
+- [Killed] Policy → WASM Pipeline — KILLED by Phase 3 ruling (2026-11-28, IP-36): the WASM validator build is not being built; the claim is dropped. See PHASE-3-DESIGN-V2 §7.
 - [To Do] Quantizer (PQ/VQ)
 - [To Do] Rules Catalog & Marketplace
 - [To Do] SDKs (Elixir/Rust/JS)

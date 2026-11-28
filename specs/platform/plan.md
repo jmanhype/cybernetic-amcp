@@ -116,7 +116,7 @@ EXISTING INFRASTRUCTURE (lib/cybernetic/):
 | **Cache** | Redis | 7+ | Fast, pub/sub, rate limiting |
 | **LLM** | ReqLLM | latest | 45+ providers, unified API (MANDATORY) |
 | **Vectors** | HNSW (custom) | - | In-process, fast |
-| **WASM** | Wasmex | latest | Policy execution |
+| **WASM** | — | — | Not adopted: killed by Phase 3 ruling (IP-36); no WASM runtime is a dependency |
 | **Metrics** | PromEx | latest | Phoenix/Ecto/Oban metrics |
 | **Tracing** | OpenTelemetry | - | Distributed tracing |
 | **Containers** | Docker Compose | 24+ | Dev + Production |
@@ -181,7 +181,7 @@ lib/cybernetic/
 │   ├── beliefs/
 │   │   └── beliefset.ex        # [8yi]
 │   └── policy/
-│       └── wasm_pipeline.ex    # [0kc]
+│       └── wasm_pipeline.ex    # [0kc] — NOT BUILT: killed by Phase 3 ruling (IP-36)
 │
 ├── content/                    # Tier 4 - NEW
 │   ├── semantic_container.ex   # [526]
@@ -472,10 +472,10 @@ Uses **ReqLLM** (mandatory per constitution) for provider abstraction.
 - Merge semantics for conflicting beliefs
 - Garbage collection for tombstones
 
-#### 4.3.7 Policy WASM [0kc]
-- Compile policies to WASM
-- Wasmex for Elixir execution
-- Sandboxed, deterministic evaluation
+#### 4.3.7 Policy WASM [0kc] — KILLED by Phase 3 ruling (2026-11-28, IP-36)
+- Compile policies to WASM — not built; no compiler exists
+- Wasmex for Elixir execution — not adopted; never a dependency
+- ~~Sandboxed, deterministic evaluation~~ — evaluation is deterministic via the native interpreter only
 
 ---
 
@@ -812,7 +812,7 @@ TIER 6 (Ecosystem) ◄────────────────┘
 - [ ] Quantizer (ejx)
 - [ ] HNSW (qiz)
 - [ ] BeliefSet (8yi)
-- [ ] Policy WASM (0kc)
+- [ ] Policy WASM (0kc) — killed by Phase 3 ruling (IP-36)
 
 ### Phase 4: Content
 - [ ] Semantic containers (526)
