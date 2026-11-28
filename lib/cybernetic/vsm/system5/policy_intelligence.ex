@@ -9,6 +9,7 @@ defmodule Cybernetic.VSM.System5.PolicyIntelligence do
   use GenServer
   require Logger
   require OpenTelemetry.Tracer
+  alias Cybernetic.Intelligence.Policy.Pipeline
   alias Cybernetic.VSM.System4.Providers.Anthropic
   alias Cybernetic.VSM.System4.Episode
   alias Cybernetic.VSM.System5.Policy
@@ -75,6 +76,13 @@ defmodule Cybernetic.VSM.System5.PolicyIntelligence do
       governance_rules: default_governance_rules(),
       meta_policies: default_meta_policies()
     }
+
+    # Phase 3 (§6.2): the governance rules become data — seeded as
+    # a corpus artifact in the Pipeline at boot (author "system"),
+    # and the detectors read the active version (see
+    # current_governance_rules/1). The built-in list remains the
+    # seed content and the fallback when the store is absent.
+    seed_governance_rules(state.governance_rules)
 
     case Anthropic.new(anthropic_opts) do
       {:ok, provider} ->
@@ -170,7 +178,7 @@ defmodule Cybernetic.VSM.System5.PolicyIntelligence do
     governance_context = %{
       proposed: proposed_policy,
       current: current_policies,
-      rules: state.governance_rules,
+      rules: current_governance_rules(state),
       meta_policies: state.meta_policies
     }
 
@@ -184,7 +192,11 @@ defmodule Cybernetic.VSM.System5.PolicyIntelligence do
 
       {:error, :no_claude} ->
         {:ok,
-         fallback_governance_check(proposed_policy, current_policies, state.governance_rules)}
+         fallback_governance_check(
+           proposed_policy,
+           current_policies,
+           current_governance_rules(state)
+         )}
 
       error ->
         Logger.error("Governance recommendation failed: #{inspect(error)}")
@@ -388,6 +400,29 @@ defmodule Cybernetic.VSM.System5.PolicyIntelligence do
       end
     catch
       :exit, _ -> {:error, :policy_not_found}
+    end
+  end
+
+  # Phase 3 (§6.2): seed the governance rules into the artifact
+  # store when it is running; a no-op standalone. Idempotent — the
+  # Pipeline keeps the first seed.
+  defp seed_governance_rules(rules) do
+    if Process.whereis(Pipeline) != nil do
+      Pipeline.seed_governance_rules(rules)
+    end
+
+    :ok
+  catch
+    :exit, _ -> :ok
+  end
+
+  # The detectors read the active governance artifact when the
+  # store holds one; the built-in defaults are the fallback (and
+  # the seed content), never a second live copy.
+  defp current_governance_rules(state) do
+    case Pipeline.governance_rules() do
+      {:ok, rules} -> rules
+      :unavailable -> state.governance_rules
     end
   end
 

@@ -37,7 +37,10 @@ defmodule Cybernetic.Schemas.Storage.Tenant do
 
     has_many(:system_states, Cybernetic.Schemas.VSM.SystemState)
     has_many(:episodes, Cybernetic.Schemas.VSM.Episode)
-    has_many(:policies, Cybernetic.Schemas.VSM.Policy)
+    # The VSM Policy schema association was removed in Phase 3
+    # (D3): the tenant-scoped policy table had zero readers/writers;
+    # the canonical policy store is the Pipeline's artifact store.
+    # The database table itself is left in place (no migration).
     has_many(:artifacts, Cybernetic.Schemas.Storage.Artifact)
 
     timestamps(type: :utc_datetime_usec)

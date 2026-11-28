@@ -283,14 +283,27 @@ defmodule Cybernetic.VSM.System3.ControlSupervisor do
 
   @impl true
   def handle_info(:load_policies, state) do
-    # Load policies from S5
-    policies = fetch_policies_from_s5()
+    # Resync pull (Phase 3 §6.4.1 ¶2): pull the currently active
+    # operational artifact from S5 and apply it through the same
+    # public cast the feed uses, so the volatile cache self-heals
+    # after any restart and a missed push is corrected within one
+    # compliance cycle. A failed pull leaves the cache untouched
+    # and is audit-recorded.
+    case fetch_policies_from_s5() do
+      {:ok, {policy_id, policy_data}} ->
+        Logger.info("Loaded active operational policy #{policy_id} from S5 (resync pull)")
+        update_policy(policy_id, policy_data)
+        {:noreply, state}
 
-    new_state = %{state | policy_cache: policies}
+      :none ->
+        Logger.info("Resync pull: no active operational policy in S5")
+        {:noreply, state}
 
-    Logger.info("Loaded #{map_size(policies)} policies from S5")
-
-    {:noreply, new_state}
+      {:error, reason} ->
+        Cybernetic.Audit.Log.record(:policy_resync_failed, %{reason: inspect(reason)})
+        Logger.warning("Policy resync pull failed: #{inspect(reason)}")
+        {:noreply, state}
+    end
   end
 
   @impl true
@@ -376,6 +389,14 @@ defmodule Cybernetic.VSM.System3.ControlSupervisor do
 
   @impl true
   def handle_cast({:update_policy, policy_id, policy_data}, state) do
+    # Phase 3 (§6.4.1 ¶2): S3's receipt record — the :policy_update
+    # entry at this end of the feed, answering PolicyFeed's
+    # side: :sent. (Phase 1 never wired this record.)
+    Cybernetic.Audit.Log.record(:policy_update, %{
+      policy_id: policy_id,
+      side: :received
+    })
+
     # Update policy cache
     new_policies = Map.put(state.policy_cache, policy_id, policy_data)
     new_state = %{state | policy_cache: new_policies}
@@ -1034,8 +1055,31 @@ defmodule Cybernetic.VSM.System3.ControlSupervisor do
         field(message, "payload", :payload)
 
     if policy_id && is_map(policy_data) do
-      update_policy(policy_id, policy_data)
-      :ok
+      # Receiver-side guard (Phase 3 §6.4.1 ¶1): the same normalizer
+      # that gates registration passes on policy_data arriving
+      # through dispatch, before update_policy/2 stores anything —
+      # so a malformed external policy_update is rejected and
+      # audit-recorded instead of reaching the checkers' atom
+      # dot-access (the crash / silent-pass pair the WC trace
+      # demonstrated on this path).
+      case Cybernetic.Intelligence.Policy.Pipeline.normalize_operational(policy_data) do
+        {:ok, normalized} ->
+          update_policy(policy_id, normalized)
+          :ok
+
+        {:error, reason} ->
+          Cybernetic.Audit.Log.record(:policy_update_rejected, %{
+            policy_id: policy_id,
+            reason: inspect(reason)
+          })
+
+          Logger.warning(
+            "System3 ControlSupervisor: policy_update for #{policy_id} rejected: " <>
+              inspect(reason)
+          )
+
+          {:error, :policy_update_rejected}
+      end
     else
       Logger.warning("System3 ControlSupervisor: policy_update message missing policy id or data")
 
@@ -1333,26 +1377,13 @@ defmodule Cybernetic.VSM.System3.ControlSupervisor do
     )
   end
 
+  # The resync pull (§6.4.1 ¶2), replacing the hard-coded stub
+  # (whose "resource_limits" entry carried a max_queue_depth key no
+  # checker reads — the ¶1 normalizer now rejects that shape at
+  # every door). System5.Policy delegates to the Pipeline; the
+  # active S3-typed artifact, if one exists, is the pull's result.
   defp fetch_policies_from_s5 do
-    # In production, query S5 for active policies
-    %{
-      "resource_limits" => %{
-        type: :resource_limit,
-        rules: %{
-          max_cpu: 0.8,
-          max_memory: 0.9,
-          max_queue_depth: 1000
-        }
-      },
-      "sla_requirements" => %{
-        type: :sla,
-        rules: %{
-          min_availability: 0.999,
-          max_response_time: 100,
-          max_error_rate: 0.01
-        }
-      }
-    }
+    Cybernetic.VSM.System5.Policy.active_operational_policy()
   end
 
   defp generate_intervention_id do
@@ -1441,13 +1472,14 @@ defmodule Cybernetic.VSM.System3.ControlSupervisor do
   defp check_resource_limit_policy(policy, _state) do
     violations = []
 
-    # Check CPU usage against policy
+    # Check CPU usage against policy (a nil reading is no
+    # measurement, not a pass and not a breach — D9)
     violations =
       if Map.has_key?(policy.rules, :max_cpu) do
         current_cpu = get_current_cpu_usage()
         max_cpu = policy.rules.max_cpu
 
-        if current_cpu > max_cpu do
+        if is_number(current_cpu) and current_cpu > max_cpu do
           violation = %{
             type: :resource_limit,
             resource: :cpu,
@@ -1472,7 +1504,7 @@ defmodule Cybernetic.VSM.System3.ControlSupervisor do
         current_memory = get_current_memory_usage()
         max_memory = policy.rules.max_memory
 
-        if current_memory > max_memory do
+        if is_number(current_memory) and current_memory > max_memory do
           violation = %{
             type: :resource_limit,
             resource: :memory,
@@ -1524,23 +1556,41 @@ defmodule Cybernetic.VSM.System3.ControlSupervisor do
   defp emergency_stop(_target), do: {:ok, :stopped}
   defp check_circuit_breaker_timeout(_breaker, state), do: state
   # Helper functions for resource monitoring
-  defp get_current_cpu_usage do
-    # In a real system, this would query actual CPU metrics
-    # For testing: return realistic value with slight randomness
-    # 10% base CPU usage
-    base_usage = 0.1
-    # +/- 5% variation
-    variation = :rand.uniform() * 0.05
-    Float.round(base_usage + variation - 0.025, 3)
+  # Real readings (Phase 3, D9): the resource_limit checkers and
+  # the Pipeline's shadow evaluation compare policies against
+  # these. They replace jitter helpers that fabricated a plausible
+  # number — a policy feed into a fabricated measurement would
+  # repeat the original sin in the phase meant to end it. Both
+  # return a fraction in [0, 1], or nil when :os_mon has no
+  # reading: callers treat nil as "no measurement", never as zero.
+  @doc """
+  Current CPU utilization as a fraction in [0, 1] from `:cpu_sup`,
+  or nil when unavailable.
+  """
+  def get_current_cpu_usage do
+    case :cpu_sup.util() do
+      percent when is_number(percent) -> Float.round(percent / 100, 4)
+      _other -> nil
+    end
+  catch
+    :exit, _ -> nil
   end
 
-  defp get_current_memory_usage do
-    # In a real system, this would query actual memory metrics
-    # For testing: return realistic value with slight randomness
-    # 20% base memory usage
-    base_usage = 0.2
-    # +/- 10% variation
-    variation = :rand.uniform() * 0.1
-    Float.round(base_usage + variation - 0.05, 3)
+  @doc """
+  Current memory utilization as a fraction in [0, 1] from
+  `:memsup` (used / total system memory), or nil when unavailable.
+  """
+  def get_current_memory_usage do
+    data = :memsup.get_system_memory_data()
+    total = Keyword.get(data, :total_memory)
+    free = Keyword.get(data, :free_memory)
+
+    if is_integer(total) and total > 0 and is_integer(free) do
+      Float.round((total - free) / total, 4)
+    else
+      nil
+    end
+  catch
+    :exit, _ -> nil
   end
 end

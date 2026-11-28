@@ -206,6 +206,14 @@ defmodule Cybernetic.Application do
                # Security AuthManager for MCP tools
                {Cybernetic.Security.AuthManager, []},
                # Edge WASM Validator is stateless - use Cybernetic.Edge.WASM.Validator.load/2 where needed
+               # Policy artifact store (Phase 3 §6.2): the Pipeline
+               # is booted before VSM.Supervisor so the store exists
+               # before either feed endpoint (S5's PolicyFeed, S3's
+               # ControlSupervisor) boots.
+               {Cybernetic.Intelligence.Policy.Pipeline, []},
+               # S5 Policy Feed (Phase 3 §6.4.1 ¶2): casts active
+               # :operational artifacts to S3's update_policy/2.
+               {Cybernetic.VSM.System5.PolicyFeed, []},
                # VSM Supervisor (includes S1-S5)
                Cybernetic.VSM.Supervisor,
                # HNSW vector index - the shared similarity-search DP
