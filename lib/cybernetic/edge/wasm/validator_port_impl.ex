@@ -1,8 +1,19 @@
 defmodule Cybernetic.Edge.WASM.Validator.PortImpl do
   @moduledoc """
-  Production WASM validator using external wasmtime CLI via Port.
+  WASM validator via the external wasmtime CLI, driven through `System.cmd`.
 
-  This avoids rustler dependency conflicts while providing full WASM security.
+  This is **not a production capability**: it is the single standing
+  start point kept after the WASM validator build was killed by ruling
+  (Phase 3, IP-36). It is selected by `Cybernetic.Edge.WASM.Validator`
+  only when a `wasmtime` executable exists **at compile time** —
+  installing `wasmtime` after compilation changes nothing until a
+  recompile, and no deployment config in this repo installs it.
+
+  Flip condition for any future ruling that funds this path: a named
+  consumer of the validator, a runtime present in the deployment, and
+  one real `.wasm` artifact produced by a named compiler. Until then
+  nothing in the running system calls this module.
+
   Requires wasmtime CLI to be installed: https://wasmtime.dev/
 
   ## Temp File Management

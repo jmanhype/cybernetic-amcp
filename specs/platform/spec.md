@@ -51,7 +51,7 @@ Build a production-ready Viable System Model (VSM) platform that enables:
 | ejx | #40 | Quantizer (PQ/VQ) | ⏳ Pending |
 | qiz | #41 | HNSW ANN | ⏳ Pending |
 | 8yi | #42 | BeliefSet (Delta-CRDT) | ⏳ Pending |
-| 0kc | #43 | Policy to WASM Pipeline | ⏳ Pending |
+| 0kc | #43 | Policy to WASM Pipeline | ❌ Killed (Phase 3 ruling, IP-36) |
 
 ### Tier 4: Content & Connectors (P2)
 | Beads ID | GH# | Description | Status |
@@ -271,10 +271,11 @@ Build a production-ready Viable System Model (VSM) platform that enables:
 **I want** delta-CRDT belief sets
 **So that** beliefs converge across nodes
 
-#### US3.7: Policy WASM [0kc]
+#### US3.7: Policy WASM [0kc] — KILLED by Phase 3 ruling (2026-11-28, IP-36)
 **As a** S5 Policy
 **I want** WASM policy execution
 **So that** policies are portable and sandboxed
+**Disposition**: Not built. The WASM validator build was killed and the claim dropped; policies are portable as artifacts (Phase 3 §6) and executed by the native interpreter.
 
 ---
 

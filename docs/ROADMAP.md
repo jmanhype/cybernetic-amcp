@@ -43,8 +43,8 @@ Source: `blackbox_roadmap_with_backlog.json`. Phases reflect delivery priority. 
   - API: upsert/2, search/3; concurrent insert/search. DoD: p95 & recall targets met.
 - Live Stream Relay (Astro Demo) — To Do
   - RTMP/WebRTC ingest → media.ingest events; Telegram announces. DoD: Start/stop events visible.
-- Policy → WASM Pipeline — To Do
-  - Spec → wasm_module; served at /policies/:id.wasm; SSE install. DoD: One policy live in client; telemetry round-trip.
+- Policy → WASM Pipeline — **Killed**
+  - KILLED by Phase 3 ruling (2026-11-28, IP-36): the WASM validator build is not being built; the claim is dropped. See PHASE-3-DESIGN-V2 §7.
 - Quantizer (PQ/VQ) — To Do
   - API: fit/1, encode/1, decode/1; recall/storage knobs. DoD: Recall@10 target met.
 - Rules Catalog & Marketplace — To Do

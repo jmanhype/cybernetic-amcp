@@ -2,9 +2,14 @@ defmodule Cybernetic.Intelligence.Policy.Runtime do
   @moduledoc """
   Policy evaluation runtime.
 
-  Supports two backends:
+  Supports one backend:
   1. Native Elixir interpreter (default, always available)
-  2. WASM sandbox (when Wasmex is available)
+
+  A WASM sandbox backend is **not implemented** (Phase 3, IP-36: build
+  killed by ruling). An explicit `:backend: :wasm` request returns
+  `{:error, :wasm_not_implemented}` and never falls back to native
+  evaluation — a caller asking for sandbox semantics never silently
+  gets unsandboxed execution.
 
   The runtime ensures deterministic policy evaluation with:
   - No side effects allowed
@@ -47,7 +52,8 @@ defmodule Cybernetic.Intelligence.Policy.Runtime do
   ## Options
 
   - `:timeout_ms` - Max evaluation time (default: 100ms)
-  - `:backend` - `:native` or `:wasm` (default: `:native`)
+  - `:backend` - `:native` (default) or `:wasm`; `:wasm` is not
+    implemented and returns `{:error, :wasm_not_implemented}`
 
   ## Returns
 
@@ -89,7 +95,10 @@ defmodule Cybernetic.Intelligence.Policy.Runtime do
   end
 
   @doc """
-  Check if WASM backend is available.
+  Check if a WASM backend is available. No WASM runtime is a
+  dependency of this system (Phase 3, IP-36), so this is `false` in
+  every current build; it is kept so the `:wasm` request path fails
+  closed with `{:error, :wasm_not_implemented}` if that ever changes.
   """
   @spec wasm_available?() :: boolean()
   def wasm_available? do
@@ -371,23 +380,22 @@ defmodule Cybernetic.Intelligence.Policy.Runtime do
   defp root_path_segment?("environment"), do: true
   defp root_path_segment?(_), do: false
 
-  # WASM evaluation (placeholder - requires Wasmex)
+  # WASM evaluation is not implemented (Phase 3, IP-36: build killed).
+  # An explicit :wasm request fails closed with
+  # {:error, :wasm_not_implemented}; it never falls back to native
+  # evaluation. Native evaluation happens only when :native is requested.
 
   defp evaluate_wasm(policy, eval_context) do
     if wasm_available?() do
       do_evaluate_wasm(policy, eval_context)
     else
-      Logger.debug("WASM backend not available, falling back to native")
-      evaluate_native(policy, eval_context)
+      {:error, :wasm_not_implemented}
     end
   end
 
   defp do_evaluate_wasm(_policy, _eval_context) do
-    # TODO: Implement when Wasmex is available
-    # 1. Compile policy AST to WASM bytecode
-    # 2. Create Wasmex instance with memory limits
-    # 3. Call evaluate function with serialized context
-    # 4. Parse result
+    # No WASM runtime is a dependency of this system and no policy is
+    # ever compiled to WASM bytecode; this stays an honest error.
     {:error, :wasm_not_implemented}
   end
 end

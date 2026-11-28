@@ -2,9 +2,11 @@ defmodule Cybernetic.Intelligence.Policy.DSL do
   @moduledoc """
   Policy Definition Language for declarative access control and business rules.
 
-  The DSL compiles to an AST that can be:
-  1. Interpreted directly in Elixir (default)
-  2. Compiled to WASM for sandboxed execution (when Wasmex available)
+  The DSL compiles to an AST that is interpreted directly in Elixir
+  (`Cybernetic.Intelligence.Policy.Runtime`). There is no WASM
+  compilation path: a WASM backend was killed by ruling (Phase 3,
+  IP-36) and an explicit `:wasm` evaluation request returns
+  `{:error, :wasm_not_implemented}` rather than executing anywhere.
 
   ## Syntax
 
