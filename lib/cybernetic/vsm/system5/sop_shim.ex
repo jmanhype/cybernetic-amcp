@@ -239,6 +239,49 @@ defmodule Cybernetic.VSM.System5.SOPShim do
   end
 
   @doc """
+  Convert a review-loop finding into a draft SOP and store it
+  (Phase 3 §2.1 step 5 — the loop's drafting arm, second intake).
+
+  The finding implies a procedure; the draft carries the finding's
+  summary as its description and the finding's audit seq in its
+  provenance. Steps are empty: the loop does not invent
+  machine-readable steps for a procedure it inferred, and
+  `executable_steps: 0` keeps the draft visibly unrunnable until an
+  operator writes real steps, dry-runs them, and promotes. The loop
+  never promotes; this function only ever creates drafts.
+  """
+  def from_finding(finding) do
+    sop = %{
+      "id" => generate_sop_id(),
+      "title" => "Draft from #{finding.category} finding",
+      "category" => "operational",
+      "priority" => "medium",
+      "description" => finding.summary,
+      "triggers" => [],
+      "actions" => [],
+      "steps" => [],
+      "status" => "draft",
+      "provenance" => %{
+        "created_by" => "review_loop",
+        "finding_seq" => finding.seq,
+        "finding_id" => finding.finding_id,
+        "finding_category" => finding.category,
+        "evidence_seq_from" => finding.evidence.seq_from,
+        "evidence_seq_to" => finding.evidence.seq_to
+      },
+      "metadata" => %{
+        "executable_steps" => 0,
+        "finding_seq" => finding.seq
+      }
+    }
+
+    case SOPEngine.create(sop) do
+      {:ok, %{id: id}} -> {:ok, id}
+      {:error, _reason} = error -> error
+    end
+  end
+
+  @doc """
   Extract the machine-readable steps from a suggestion: its `"steps"`
   list if present, else the map-shaped entries of its `"actions"`
   list. Free-text action strings are description, not steps.
