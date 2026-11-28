@@ -151,7 +151,13 @@ defmodule Cybernetic.VSM.System4.AnthropicIntegrationTest do
       # Set up message capture
       test_pid = self()
 
-      # Mock SOPEngine to capture suggestions
+      # Mock SOPEngine to capture created SOPs.
+      # Phase 3 §4 re-point: LLMBridge no longer sends
+      # {:s4_suggestions, payload} to SOPEngine (that raw send is
+      # deleted). S4-originated SOPs now arrive through
+      # SOPShim.from_s4/2 → SOPEngine.create/1, so the capture seam is
+      # the create call: the mock speaks just enough of the GenServer
+      # call protocol to reply and forwards the stored attrs.
       original_sop_engine = Process.whereis(SOPEngine)
 
       if original_sop_engine do
@@ -161,8 +167,9 @@ defmodule Cybernetic.VSM.System4.AnthropicIntegrationTest do
       sop_mock_pid =
         spawn(fn ->
           receive do
-            {:s4_suggestions, payload} ->
-              send(test_pid, {:sop_suggestions_received, payload})
+            {:"$gen_call", from, {:create, attrs}} ->
+              send(test_pid, {:sop_created, attrs})
+              GenServer.reply(from, {:ok, %{id: attrs["id"], version: 1}})
           end
         end)
 
@@ -172,26 +179,21 @@ defmodule Cybernetic.VSM.System4.AnthropicIntegrationTest do
         # Send episode to LLM Bridge
         GenServer.cast(bridge_pid, {:episode, episode})
 
-        # Wait for SOP suggestions
-        assert_receive {:sop_suggestions_received, payload}, 5000
+        # Wait for the shim-converted SOP to be created
+        assert_receive {:sop_created, sop}, 5000
 
-        # Verify payload structure
-        assert Map.has_key?(payload, :episode)
-        assert Map.has_key?(payload, :sop_suggestions)
-        assert Map.has_key?(payload, :recommendations)
-
-        assert payload.episode == episode
-        assert length(payload.sop_suggestions) == 1
-        assert length(payload.recommendations) == 2
-
-        sop = List.first(payload.sop_suggestions)
+        # The suggestion landed as a draft with provenance (the §4
+        # reroute's whole point), carrying the mock analysis's content.
         assert sop["title"] == "Memory Allocation Protocol"
         assert sop["category"] == "coordination"
         assert sop["priority"] == "high"
+        assert sop["status"] == "draft"
+        assert sop["provenance"]["created_by"] == "s4_intelligence"
 
-        immediate_rec = Enum.find(payload.recommendations, &(&1["type"] == "immediate"))
-        assert immediate_rec["system"] == "s2"
-        assert immediate_rec["action"] =~ "memory allocation"
+        # The mock suggestion's actions are free text: no
+        # machine-readable steps, visibly unrunnable (WC A1).
+        assert sop["steps"] == []
+        assert sop["metadata"]["executable_steps"] == 0
       after
         # Cleanup
         if Process.alive?(bridge_pid) do
