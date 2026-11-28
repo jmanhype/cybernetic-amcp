@@ -1,9 +1,15 @@
 defmodule Cybernetic.VSM.System5.SOPShim do
   @moduledoc """
-  Temporary shim for integrating S4 analysis results with the SOP engine.
+  The drafting arm of the §3.8 review loop (Phase 3 §2/§4, IP-38).
 
-  Converts S4 intelligence analysis into structured SOPs and stores them
-  via the existing policy store until the full SOP engine is implemented.
+  Converts S4 intelligence analysis (and, via the review loop,
+  audit-derived findings) into structured SOPs and stores them via
+  SOPEngine. Every SOP this module produces lands as a **draft with
+  provenance** — episode, provider, model, trace id — and stays inert
+  until an operator promotes it through `SOPEngine.promote/2`. Since
+  the Phase 3 §4 reroute, this is the *only* path by which
+  S4-originated SOPs reach the engine: LLMBridge calls `from_s4/2`
+  here instead of sending raw suggestions to SOPEngine.
   """
 
   require Logger
@@ -70,6 +76,7 @@ defmodule Cybernetic.VSM.System5.SOPShim do
   def convert_suggestion_to_sop(episode, s4_result, suggestion) do
     trace_id = get_trace_id()
     provider_info = extract_provider_info(s4_result)
+    steps = extract_steps(suggestion)
 
     %{
       "id" => generate_sop_id(),
@@ -80,6 +87,12 @@ defmodule Cybernetic.VSM.System5.SOPShim do
         Map.get(suggestion, "description", "Generated from S4 intelligence analysis"),
       "triggers" => Map.get(suggestion, "triggers", ["episode analysis"]),
       "actions" => Map.get(suggestion, "actions", ["follow SOP guidelines"]),
+      # The canonical key execute/2 reads (§4, WC A1): the suggestion's
+      # own "steps" if present, else its map-shaped "actions" entries.
+      # Free-text actions stay as description only — a suggestion with
+      # no machine-readable steps drafts visibly unrunnable
+      # (executable_steps: 0) instead of silently inert.
+      "steps" => steps,
       "status" => "draft",
       "version" => "1.0",
       "created_at" => DateTime.utc_now() |> DateTime.to_iso8601(),
@@ -95,7 +108,8 @@ defmodule Cybernetic.VSM.System5.SOPShim do
         "risk_level" => Map.get(s4_result, :risk_level, "medium"),
         "automation_potential" => Map.get(suggestion, "automation_potential", "medium"),
         "local_processing" => Map.get(suggestion, "local_processing", false),
-        "privacy_level" => Map.get(suggestion, "privacy_level", "medium")
+        "privacy_level" => Map.get(suggestion, "privacy_level", "medium"),
+        "executable_steps" => length(steps)
       },
       "provenance" => %{
         "created_by" => "s4_intelligence",
@@ -225,12 +239,35 @@ defmodule Cybernetic.VSM.System5.SOPShim do
   end
 
   @doc """
-  Get SOPs created from a specific episode.
+  Extract the machine-readable steps from a suggestion: its `"steps"`
+  list if present, else the map-shaped entries of its `"actions"`
+  list. Free-text action strings are description, not steps.
   """
-  def get_sops_for_episode(_episode_id) do
-    # TODO: Implement when SOPEngine.list/0 is available
-    # This would query the SOP store for SOPs with episode_id in metadata
-    {:ok, []}
+  def extract_steps(suggestion) do
+    cond do
+      is_list(suggestion["steps"]) ->
+        Enum.filter(suggestion["steps"], &is_map/1)
+
+      is_list(suggestion["actions"]) ->
+        Enum.filter(suggestion["actions"], &is_map/1)
+
+      true ->
+        []
+    end
+  end
+
+  @doc """
+  Get SOPs created from a specific episode (via `SOPEngine.list/0`,
+  added in Phase 3 §4 — the TODO this function waited on).
+  """
+  def get_sops_for_episode(episode_id) do
+    case SOPEngine.list() do
+      {:ok, sops} ->
+        {:ok,
+         Enum.filter(sops, fn sop ->
+           get_in(sop, ["metadata", "episode_id"]) == episode_id
+         end)}
+    end
   end
 
   @doc """

@@ -3,7 +3,12 @@ defmodule Cybernetic.VSM.System4.LLMBridge do
   Bridges aggregated 'episodes' to LLM analysis and emits actionable outputs.
 
   Input: episodes from Central Aggregator (via PubSub or direct GenServer call).
-  Output: telemetry + message to SOP engine with suggestions.
+  Output: telemetry + SOP drafts via `Cybernetic.VSM.System5.SOPShim`
+  (Phase 3 §4: the former raw `{:s4_suggestions, ...}` send to
+  SOPEngine is removed — it crashed the engine on fire via a
+  GenServer self-call, and had it stored, would have stored
+  unreviewed. Every S4-originated SOP now lands as a draft with
+  provenance through the shim.)
 
   Episodes are analyzed through `Cybernetic.VSM.System4.Router` —
   the single choke point for provider calls, where the S3 budget
@@ -17,6 +22,7 @@ defmodule Cybernetic.VSM.System4.LLMBridge do
 
   alias Cybernetic.VSM.System4.Episode
   alias Cybernetic.VSM.System4.Router
+  alias Cybernetic.VSM.System5.SOPShim
 
   @telemetry [:cybernetic, :s4, :llm]
 
@@ -42,7 +48,7 @@ defmodule Cybernetic.VSM.System4.LLMBridge do
           size: byte_size(result.summary || "")
         })
 
-        notify_sop_engine(result, ep)
+        notify_sop_engine(result, episode)
         {:noreply, state}
 
       {:error, reason} ->
@@ -106,28 +112,25 @@ defmodule Cybernetic.VSM.System4.LLMBridge do
   defp episode_priority(severity) when is_atom(severity) and not is_nil(severity), do: severity
   defp episode_priority(_other), do: :normal
 
-  defp notify_sop_engine(res, ep) do
+  # Phase 3 §4 reroute: S4-originated SOPs reach the engine only as
+  # drafts with provenance, via SOPShim.from_s4/2. The guard preserves
+  # the pre-reroute trigger exactly (suggestions present); the shim
+  # performs the conversion and storage.
+  defp notify_sop_engine(res, episode) do
     # Extract sop_suggestions from either atom or string keys
     sop_suggestions =
       Map.get(res, :sop_suggestions) ||
         Map.get(res, "sop_suggestions") ||
         []
 
-    # Extract recommendations from either atom or string keys
-    recommendations =
-      Map.get(res, :recommendations) ||
-        Map.get(res, "recommendations") ||
-        []
-
-    # Only send if we have suggestions
     if is_list(sop_suggestions) and length(sop_suggestions) > 0 do
-      payload = %{
-        episode: ep,
-        sop_suggestions: sop_suggestions,
-        recommendations: recommendations
-      }
+      case SOPShim.from_s4(episode, res) do
+        {:ok, _sop_ids} ->
+          :ok
 
-      send(Cybernetic.VSM.System5.SOPEngine, {:s4_suggestions, payload})
+        {:error, reason} ->
+          Logger.warning("SOPShim conversion failed: #{inspect(reason)}")
+      end
     end
 
     :ok
