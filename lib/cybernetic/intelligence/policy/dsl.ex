@@ -450,6 +450,24 @@ defmodule Cybernetic.Intelligence.Policy.DSL do
     end
   end
 
+  @doc """
+  Maps a wire string to an atom only when it is on the DSL's
+  allowlist — the fixed string→atom translation the Phase 3 §6.4.1
+  ¶5 seams use to build evaluation contexts from string-keyed
+  messages without minting atoms from wire data. Returns `:error`
+  for anything off the list (callers treat that as :unevaluable,
+  never as a reason to call String.to_atom/1).
+  """
+  @spec allowlisted_atom(String.t()) :: {:ok, atom()} | :error
+  def allowlisted_atom(str) when is_binary(str) do
+    case safe_to_atom(str) do
+      atom when is_atom(atom) -> {:ok, atom}
+      _string -> :error
+    end
+  end
+
+  def allowlisted_atom(_other), do: :error
+
   # Convert string to atom only if in allowlist, otherwise keep as string
   # This prevents atom table exhaustion attacks
   defp safe_to_atom(str) when is_binary(str) do

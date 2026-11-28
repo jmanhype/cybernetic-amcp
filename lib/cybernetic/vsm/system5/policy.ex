@@ -3,26 +3,62 @@ defmodule Cybernetic.VSM.System5.Policy do
 
   @moduledoc """
   S5: Identity/goal setting + meta-system spawning.
+
+  Phase 3 (§6.2): this module keeps its seat — S5's transport
+  endpoint and identity holder — but its private policy store is
+  retired. `put_policy/2`, `get_policy/1`, and `diff_policy/3`
+  delegate to the canonical artifact store
+  (`Cybernetic.Intelligence.Policy.Pipeline`), translating the map
+  shape: a stored policy is a `:corpus` artifact whose compiled
+  form is the policy map, and reads return it merged with the
+  `version` / `timestamp` / `id` fields this module's callers have
+  always seen. The 10-version in-GenServer history is subsumed by
+  the Pipeline's versioning plus the audit record. When the
+  Pipeline is not running, writes return
+  `{:error, :policy_store_unavailable}` and reads return `nil` —
+  there is no second store to fall back to.
   """
+
+  alias Cybernetic.Intelligence.Policy.Pipeline
 
   def start_link(_opts \\ []), do: GenServer.start_link(__MODULE__, %{}, name: __MODULE__)
 
   def init(state) do
-    {:ok,
-     state
-     |> Map.put(:identity, %{name: "Cybernetic"})
-     |> Map.put(:policies, %{})
-     |> Map.put(:policy_history, %{})}
+    {:ok, Map.put(state, :identity, %{name: "Cybernetic"})}
   end
 
-  @doc "Store a policy with versioning"
+  @doc "Store a policy with versioning (delegates to the Pipeline)"
   def put_policy(id, policy), do: GenServer.call(__MODULE__, {:put_policy, id, policy})
 
-  @doc "Get current policy version"
+  @doc "Get current policy version (delegates to the Pipeline)"
   def get_policy(id), do: GenServer.call(__MODULE__, {:get_policy, id})
 
-  @doc "Get diff between two policy versions"
+  @doc "Get diff between two policy versions (delegates to the Pipeline)"
   def diff_policy(id, v1, v2), do: GenServer.call(__MODULE__, {:diff_policy, id, v1, v2})
+
+  @doc """
+  The currently active S3-typed operational artifact, for S3's
+  resync pull (§6.4.1 ¶2): `{:ok, {policy_id, policy_data}}`,
+  `:none` when no operational artifact is active, or
+  `{:error, :policy_store_unavailable}`.
+  """
+  def active_operational_policy do
+    case Pipeline.active_corpus() do
+      {:ok, artifacts} ->
+        case Enum.find(artifacts, fn artifact ->
+               artifact.kind == :operational and is_map(artifact.compiled) and
+                 Map.has_key?(artifact.compiled, :type)
+             end) do
+          nil -> :none
+          artifact -> {:ok, {artifact.id, artifact.compiled}}
+        end
+
+      {:error, _reason} ->
+        {:error, :policy_store_unavailable}
+    end
+  catch
+    :exit, _ -> {:error, :policy_store_unavailable}
+  end
 
   # Handle transport messages from in-memory transport
   def handle_cast({:transport_message, message, opts}, state) do
@@ -43,44 +79,66 @@ defmodule Cybernetic.VSM.System5.Policy do
   end
 
   def handle_call({:put_policy, id, policy}, _from, state) do
-    version = get_in(state.policies, [id, :version]) || 0
-    new_version = version + 1
-
-    versioned_policy =
-      Map.merge(policy, %{
-        version: new_version,
-        timestamp: System.system_time(:millisecond),
-        id: id
+    result =
+      Pipeline.register_artifact(id, %{
+        kind: :corpus,
+        source: Pipeline.canonical_json(policy),
+        compiled: policy,
+        author: "system5_policy",
+        provenance: %{via: "put_policy"}
       })
 
-    state =
-      state
-      |> put_in([:policies, id], versioned_policy)
-      |> update_in([:policy_history, id], fn history ->
-        # Keep last 10 versions
-        [versioned_policy | history || []] |> Enum.take(10)
-      end)
+    case result do
+      {:ok, version} ->
+        {:ok, artifact} = Pipeline.get_artifact(id, version)
+        {:reply, {:ok, translate_out(artifact)}, state}
 
-    {:reply, {:ok, versioned_policy}, state}
+      {:error, _reason} = error ->
+        {:reply, error, state}
+    end
+  catch
+    :exit, _ -> {:reply, {:error, :policy_store_unavailable}, state}
   end
 
   def handle_call({:get_policy, id}, _from, state) do
-    {:reply, Map.get(state.policies, id), state}
+    reply =
+      case Pipeline.get_artifact(id) do
+        {:ok, artifact} -> translate_out(artifact)
+        {:error, _not_found} -> nil
+      end
+
+    {:reply, reply, state}
+  catch
+    :exit, _ -> {:reply, nil, state}
   end
 
   def handle_call({:diff_policy, id, v1, v2}, _from, state) do
-    history = Map.get(state.policy_history, id, [])
-    p1 = Enum.find(history, &(&1[:version] == v1))
-    p2 = Enum.find(history, &(&1[:version] == v2))
-
     diff =
-      case {p1, p2} do
-        {nil, _} -> {:error, "Version #{v1} not found"}
-        {_, nil} -> {:error, "Version #{v2} not found"}
-        {policy1, policy2} -> compute_diff(policy1, policy2)
+      case {Pipeline.get_artifact(id, v1), Pipeline.get_artifact(id, v2)} do
+        {{:error, _}, _} -> {:error, "Version #{v1} not found"}
+        {_, {:error, _}} -> {:error, "Version #{v2} not found"}
+        {{:ok, a1}, {:ok, a2}} -> compute_diff(translate_out(a1), translate_out(a2))
       end
 
     {:reply, diff, state}
+  catch
+    :exit, _ -> {:reply, {:error, :policy_store_unavailable}, state}
+  end
+
+  # The shape this module's callers have always read: the policy
+  # map merged with its version, millisecond timestamp, and id.
+  defp translate_out(artifact) do
+    timestamp =
+      case DateTime.from_iso8601(artifact.created_at) do
+        {:ok, datetime, _offset} -> DateTime.to_unix(datetime, :millisecond)
+        _ -> System.system_time(:millisecond)
+      end
+
+    Map.merge(artifact.compiled, %{
+      version: artifact.version,
+      timestamp: timestamp,
+      id: artifact.id
+    })
   end
 
   defp compute_diff(p1, p2) do
