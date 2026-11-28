@@ -64,6 +64,12 @@ config :cybernetic, :transport, Cybernetic.Transport.AMQP
 # from disk, without the running system.
 config :cybernetic, :audit_log_dir, "priv/audit"
 
+# CEP workflow hooks MFA whitelist (Phase 3 §5): {:mfa} hook
+# actions may call only these modules. The inherited default
+# (Kernel, GenServer, Task, Oban, ...) is deliberately NOT carried
+# into production use; extend this list per deployment, by ruling.
+config :cybernetic, :cep_mfa_whitelist, [Phoenix.PubSub, Logger]
+
 # Phoenix Edge Gateway configuration
 # P0 Security: secret_key_base moved to runtime.exs - DO NOT hardcode secrets
 config :cybernetic, Cybernetic.Edge.Gateway.Endpoint,

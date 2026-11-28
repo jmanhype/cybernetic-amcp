@@ -23,10 +23,46 @@ defmodule Cybernetic.Intelligence.CEP.WorkflowHooks do
 
       # Check active hooks
       hooks = WorkflowHooks.list_hooks()
+
+  ## Phase 3 (§5): shadow discipline
+
+  This module is wired standalone (its own child spec in
+  application.ex, full tree only — never via Intelligence.Supervisor,
+  whose fate rides with Cluster 3) as the review loop's trigger
+  surface, with the same discipline as rules and policies:
+
+  - Hooks are **born in shadow**: matches are recorded as
+    `:hook_match` audit entries and nothing is executed. A `mode`
+    key in the registration config is ignored — shadow is the only
+    birth state.
+  - `set_mode/3` promotes a hook to `:active` per-hook, on
+    evidence: at least one recorded `:hook_match` for the hook,
+    and — for `{:workflow, name}` actions — the named SOP must be
+    an **approved** SOP at promotion time (a hook naming a draft
+    SOP fails closed at promotion, not at trigger time).
+    Registrations and mode changes are audit-recorded
+    (`:hook_registered`, `:hook_mode_changed`).
+  - An active `{:workflow, name}` action executes the approved SOP
+    through `SOPEngine.execute/3` (caller `:workflow_hook`) — the
+    "playbook" is an approved SOP and the "run" is the engine;
+    no separate Workflow.run surface exists.
+  - `{:notify}` has a real sink: a `:hook_notification` audit
+    record — a notification the system can prove it sent.
+  - `{:mfa}` actions are restricted to the whitelist in
+    `config :cybernetic, :cep_mfa_whitelist` (default
+    `[Phoenix.PubSub, Logger]`; the inherited Kernel/GenServer/Task
+    list is not carried into production use).
+
+  Two feeds reach `process_event/2` (§5, WC G6): Engine rule-match
+  transitions via the `HookFeed` telemetry adapter, and
+  ReviewCycle findings via its direct cast.
   """
   use GenServer
 
   require Logger
+
+  alias Cybernetic.Audit.Log
+  alias Cybernetic.VSM.System5.SOPEngine
 
   @type hook_id :: String.t()
   @type pattern :: map()
@@ -64,15 +100,12 @@ defmodule Cybernetic.Intelligence.CEP.WorkflowHooks do
   @default_window_ms 60_000
   @window_cleanup_interval :timer.seconds(30)
 
-  # MFA whitelist for action security - only allow calls to known safe modules
-  # Configure via Application.put_env(:cybernetic, :cep_mfa_whitelist, [MyModule])
+  # MFA whitelist for action security (Phase 3 §5): only the
+  # named, minimal list is allowed in production use. Configure via
+  # config :cybernetic, :cep_mfa_whitelist (see config.exs).
   @default_mfa_whitelist [
-    Oban,
     Phoenix.PubSub,
-    Logger,
-    Kernel,
-    GenServer,
-    Task
+    Logger
   ]
 
   @telemetry [:cybernetic, :intelligence, :cep]
@@ -105,6 +138,21 @@ defmodule Cybernetic.Intelligence.CEP.WorkflowHooks do
   def set_enabled(hook_id, enabled, opts \\ []) do
     server = Keyword.get(opts, :server, __MODULE__)
     GenServer.call(server, {:set_enabled, hook_id, enabled})
+  end
+
+  @doc """
+  Set a hook's mode (`:shadow | :active`) — the Phase 3 §5
+  promotion gate. Promotion to `:active` refuses with
+  `{:error, :no_shadow_matches}` when the hook has no recorded
+  `:hook_match`, and with `{:error, :sop_not_approved}` when a
+  `{:workflow, name}` action names an SOP that is not approved at
+  promotion time. Mode changes are audit-recorded. Opts:
+  `:operator` (recorded), `:server`.
+  """
+  @spec set_mode(hook_id(), :shadow | :active, keyword()) :: :ok | {:error, term()}
+  def set_mode(hook_id, mode, opts \\ []) when mode in [:shadow, :active] do
+    server = Keyword.get(opts, :server, __MODULE__)
+    GenServer.call(server, {:set_mode, hook_id, mode, opts})
   end
 
   @doc "Process an event through all registered hooks"
@@ -181,6 +229,15 @@ defmodule Cybernetic.Intelligence.CEP.WorkflowHooks do
         Logger.info("Registered CEP hook", hook_id: hook.id, name: hook.name)
         emit_telemetry(:hook_registered, %{hook_id: hook.id})
 
+        # Phase 3 (§5): registrations made through the wiring are
+        # audit-recorded; hooks are born in shadow.
+        Log.record(:hook_registered, %{
+          hook_id: hook.id,
+          name: hook.name,
+          action: describe_action(hook.action),
+          mode: hook.mode
+        })
+
         {:reply, {:ok, hook.id}, new_state}
       else
         {:error, _} = error ->
@@ -212,6 +269,37 @@ defmodule Cybernetic.Intelligence.CEP.WorkflowHooks do
       {:reply, :ok, %{state | hooks: new_hooks}}
     else
       {:reply, {:error, :not_found}, state}
+    end
+  end
+
+  @impl true
+  def handle_call({:set_mode, hook_id, mode, opts}, _from, state) do
+    case Map.get(state.hooks, hook_id) do
+      nil ->
+        {:reply, {:error, :not_found}, state}
+
+      %{mode: ^mode} ->
+        {:reply, {:error, :invalid_transition}, state}
+
+      hook ->
+        case promotion_refusal(hook, mode) do
+          :ok ->
+            updated = %{hook | mode: mode}
+            new_hooks = Map.put(state.hooks, hook_id, updated)
+
+            Log.record(:hook_mode_changed, %{
+              hook_id: hook.id,
+              name: hook.name,
+              from: hook.mode,
+              to: mode,
+              operator: Keyword.get(opts, :operator, "operator")
+            })
+
+            {:reply, :ok, %{state | hooks: new_hooks}}
+
+          {:error, _reason} = error ->
+            {:reply, error, state}
+        end
     end
   end
 
@@ -291,7 +379,20 @@ defmodule Cybernetic.Intelligence.CEP.WorkflowHooks do
           acc_state = update_window(acc_state, hook_id, event, now)
 
           if threshold_met?(acc_state, hook_id, hook.threshold) do
-            execute_action(hook.action, event, hook)
+            # Phase 3 (§5): every match is audit-recorded; in
+            # shadow the match is ALL that happens — the action
+            # executes only once the hook is promoted to :active.
+            Log.record(:hook_match, %{
+              hook_id: hook.id,
+              name: hook.name,
+              mode: hook.mode,
+              action: describe_action(hook.action),
+              event_type: event_type_of(event)
+            })
+
+            if hook.mode == :active do
+              execute_action(hook.action, event, hook)
+            end
 
             updated_hook = %{
               hook
@@ -332,6 +433,10 @@ defmodule Cybernetic.Intelligence.CEP.WorkflowHooks do
         pattern: config[:pattern] || %{},
         threshold: config[:threshold],
         action: config[:action],
+        # Phase 3 (§5): hooks are born in shadow. A mode key in the
+        # registration config is ignored, exactly as SOPEngine's
+        # create/1 ignores a caller-supplied status.
+        mode: :shadow,
         enabled: Map.get(config, :enabled, true),
         created_at: DateTime.utc_now(),
         triggered_count: 0,
@@ -547,6 +652,67 @@ defmodule Cybernetic.Intelligence.CEP.WorkflowHooks do
   defp get_window_ms(%{threshold: threshold}),
     do: Map.get(threshold, :window_ms, @default_window_ms)
 
+  # The §5 promotion gate, mirroring the Pipeline's floor shape:
+  # shadow evidence first (a recorded :hook_match for this hook),
+  # then — for workflow actions — the named SOP must be approved
+  # at promotion time, so a hook naming a draft SOP fails closed
+  # here and not at trigger time.
+  defp promotion_refusal(_hook, :shadow), do: :ok
+
+  defp promotion_refusal(hook, :active) do
+    matches =
+      Log.entries_between()
+      |> Enum.count(fn entry ->
+        entry["type"] == "hook_match" and entry["payload"]["hook_id"] == hook.id
+      end)
+
+    cond do
+      matches == 0 ->
+        {:error, :no_shadow_matches}
+
+      match?({:workflow, _name}, hook.action) ->
+        case workflow_sop_status(hook.action) do
+          :approved -> :ok
+          _other -> {:error, :sop_not_approved}
+        end
+
+      true ->
+        :ok
+    end
+  end
+
+  defp workflow_sop_status({:workflow, name}) do
+    if Process.whereis(SOPEngine) == nil do
+      :unavailable
+    else
+      case SOPEngine.get(name) do
+        {:ok, %{"status" => "approved"}} -> :approved
+        {:ok, _sop} -> :not_approved
+        {:error, _reason} -> :not_found
+      end
+    end
+  catch
+    :exit, _ -> :unavailable
+  end
+
+  defp describe_action({:workflow, name}), do: "workflow:#{name}"
+  defp describe_action({:notify, channel}), do: "notify:#{channel}"
+  defp describe_action({:log, level}), do: "log:#{level}"
+
+  defp describe_action({:mfa, {module, function, _args}}),
+    do: "mfa:#{inspect(module)}.#{function}"
+
+  defp describe_action(other), do: inspect(other)
+
+  defp event_type_of(event) when is_map(event) do
+    case Map.get(event, :type) || Map.get(event, "type") do
+      nil -> nil
+      type -> to_string(type)
+    end
+  end
+
+  defp event_type_of(_other), do: nil
+
   @spec execute_action(action(), map(), hook()) :: :ok
   defp execute_action({:workflow, workflow_name}, event, hook) do
     Logger.info("Triggering workflow",
@@ -556,14 +722,47 @@ defmodule Cybernetic.Intelligence.CEP.WorkflowHooks do
     )
 
     emit_telemetry(:workflow_triggered, %{workflow: workflow_name, hook_id: hook.id})
+
+    # Phase 3 (§5): the workflow action's execution end is
+    # SOPEngine.execute/3 against the approved SOP of that name,
+    # with the triggering event as its input. A failure (including
+    # the SOP having been retired back to draft) is recorded in
+    # the log output, never raised into the hooks process.
+    if Process.whereis(SOPEngine) == nil do
+      Logger.warning("Workflow hook #{hook.name}: SOPEngine not running")
+    else
+      case SOPEngine.execute(workflow_name, event, caller: :workflow_hook) do
+        {:ok, %{exec_id: exec_id}} ->
+          Logger.info("Workflow hook #{hook.name} executed SOP #{workflow_name} (#{exec_id})")
+
+        {:error, reason} ->
+          Logger.warning(
+            "Workflow hook #{hook.name}: SOP #{workflow_name} refused: #{inspect(reason)}"
+          )
+      end
+    end
+
     :ok
+  catch
+    :exit, _ ->
+      Logger.warning("Workflow hook #{hook.name}: SOP execution call failed")
+      :ok
   end
 
-  defp execute_action({:notify, channel}, _event, hook) do
+  defp execute_action({:notify, channel}, event, hook) do
     Logger.info("Sending notification",
       channel: channel,
       hook: hook.name
     )
+
+    # Phase 3 (§5): {:notify}'s first real sink — an audit record,
+    # a notification the system can prove it sent.
+    Log.record(:hook_notification, %{
+      hook_id: hook.id,
+      name: hook.name,
+      channel: channel,
+      event_type: event_type_of(event)
+    })
 
     emit_telemetry(:notification_sent, %{channel: channel, hook_id: hook.id})
     :ok
