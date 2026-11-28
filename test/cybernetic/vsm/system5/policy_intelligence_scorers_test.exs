@@ -18,11 +18,15 @@ defmodule Cybernetic.VSM.System5.PolicyIntelligenceScorersTest do
   alias Cybernetic.VSM.System5.{Policy, PolicyIntelligence}
 
   setup do
+    # Phase 3 (§6.2) design consequence: System5.Policy's store now
+    # delegates to the Pipeline, so the Pipeline must be running
+    # for put_policy to land.
+    pipeline_pid = start_if_needed(Cybernetic.Intelligence.Policy.Pipeline)
     pi_pid = start_if_needed(PolicyIntelligence)
     policy_pid = start_if_needed(Policy)
 
     on_exit(fn ->
-      for pid <- [pi_pid, policy_pid] do
+      for pid <- [pi_pid, policy_pid, pipeline_pid] do
         if pid && Process.alive?(pid), do: GenServer.stop(pid)
       end
     end)
