@@ -179,7 +179,7 @@ defmodule Cybernetic.Application do
                {Cybernetic.Core.Resilience.AdaptiveCircuitBreaker, name: :edge_gateway},
                # Goldrush Integration
                {Cybernetic.Core.Goldrush.Plugins.TelemetryAlgedonic, []},
-               Cybernetic.Core.Goldrush.Bridge,
+               {Cybernetic.Goldrush.Engine, []},
                Cybernetic.Core.Goldrush.Pipeline,
                # Central Aggregator (must be before S4 Bridge)
                {Cybernetic.Core.Aggregator.CentralAggregator, []},

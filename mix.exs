@@ -50,13 +50,11 @@ defmodule Cybernetic.MixProject do
       # renamed upstream to Anubis; migrated 2026-11-27 (Issue #86).
       {:anubis_mcp, "~> 2.2"},
 
-      # Goldrush branches for reactive stream processing (pinned to SHA)
-      {:goldrush,
-       git: "https://github.com/DeadZen/goldrush", ref: "57e71f2789632a085f0963e1244644fdcb1941b9"},
-      {:goldrush_elixir,
-       git: "https://github.com/DeadZen/goldrush",
-       ref: "1d39c73c5ec2409f6866933b5af6bda3138d9fad",
-       app: false},
+      # The goldrush / goldrush_elixir Erlang deps were retired
+      # in Phase 2 (IP-06, D7): no lib/ code ever called :gl or
+      # :grex - the hand-rolled Cybernetic.Goldrush.Engine is
+      # the match layer, and the litepaper's Goldrush anchor is
+      # read as anchoring the function, not the substrate.
 
       # Telegram bot integration
       # More modern Telegram bot library

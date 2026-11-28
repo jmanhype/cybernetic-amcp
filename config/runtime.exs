@@ -104,11 +104,23 @@ config :cybernetic, :vsm,
   enable_system5: true,
   telemetry_interval: 5_000
 
-# Goldrush Configuration for Event Processing
+# Goldrush Configuration (Phase 2, IP-07). The block's first
+# reader is Cybernetic.Goldrush.Engine. The dead keys it used to
+# carry (event_buffer_size / flush_interval / enable_telemetry)
+# named a buffered design that was never built; they are removed,
+# not carried. Rule modes here are the BOOT state - runtime
+# promotions override until restart and are audit-recorded
+# either way.
 config :cybernetic, :goldrush,
-  event_buffer_size: 1000,
-  flush_interval: 100,
-  enable_telemetry: true
+  rules: [
+    %{name: "burst_traffic", evaluator: :burst_traffic, mode: :shadow},
+    %{name: "denial_spike", evaluator: :denial_spike, mode: :shadow},
+    %{name: "cost_anomaly", evaluator: :cost_anomaly, mode: :shadow},
+    %{name: "high_latency", evaluator: :high_latency, mode: :shadow},
+    %{name: "tool_failure_burst", evaluator: :tool_failure_burst, mode: :shadow}
+  ],
+  signal_cooldown_ms: 300_000,
+  summary_flush_ms: 3_600_000
 
 # Security configuration
 # P0 Security: HMAC secret must be consistent across nodes/restarts

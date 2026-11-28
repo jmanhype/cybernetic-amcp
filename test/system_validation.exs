@@ -34,7 +34,7 @@ defmodule SystemValidation do
       {Cybernetic.Core.Transport.AMQP.Publisher, "AMQP Publisher"},
       {Cybernetic.VSM.Supervisor, "VSM Supervisor"},
       {Cybernetic.Core.Goldrush.Plugins.TelemetryAlgedonic, "Goldrush Plugin"},
-      {Cybernetic.Core.Goldrush.Bridge, "Goldrush Bridge"}
+      {Cybernetic.Goldrush.Engine, "Goldrush Engine"}
     ]
 
     results =
@@ -136,24 +136,24 @@ defmodule SystemValidation do
   end
 
   defp test_goldrush_bridge do
-    IO.puts("\n5. Testing Goldrush Bridge...")
+    IO.puts("\n5. Testing Goldrush Engine...")
 
-    # Emit test telemetry event
+    # Emit a work event the Engine's rules consume
     :telemetry.execute(
-      [:cybernetic, :agent, :event],
-      %{latency: 100, count: 1},
-      %{status: :success, source: "test"}
+      [:cybernetic, :work, :finished],
+      %{duration: 100},
+      %{source: "test"}
     )
 
-    # Check bridge stats
-    case Process.whereis(Cybernetic.Core.Goldrush.Bridge) do
+    # Check engine rules
+    case Process.whereis(Cybernetic.Goldrush.Engine) do
       nil ->
-        IO.puts("  ❌ Goldrush Bridge not running")
+        IO.puts("  ❌ Goldrush Engine not running")
         false
 
-      pid ->
-        state = :sys.get_state(pid)
-        IO.puts("  ✓ Goldrush Bridge processed #{state.stats.events} events")
+      _pid ->
+        rules = Cybernetic.Goldrush.Engine.get_rules()
+        IO.puts("  ✓ Goldrush Engine holds #{map_size(rules)} rules")
         true
     end
   end
