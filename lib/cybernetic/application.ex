@@ -187,6 +187,11 @@ defmodule Cybernetic.Application do
                {Cybernetic.VSM.System5.SOPEngine, []},
                # S5 Policy Intelligence Engine
                {Cybernetic.VSM.System5.PolicyIntelligence, []},
+               # S5 Review Cycle (Phase 3 §2): the §3.8 loop — reads
+               # the audit record on an hourly cadence, records
+               # findings, drafts SOPs; never promotes or executes.
+               # Full tree only, beside PolicyIntelligence.
+               {Cybernetic.VSM.System5.ReviewCycle, []},
                # S4 Intelligence Layer
                Cybernetic.VSM.System4.LLMBridge,
                # S4 Multi-Provider Intelligence Service

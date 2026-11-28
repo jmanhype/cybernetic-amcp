@@ -520,6 +520,24 @@ defmodule Cybernetic.VSM.System3.ControlSupervisor do
         check_policy_compliance(policy_id, policy, state)
       end)
 
+    # Phase 3 (WC G3): every violation is witnessed into the audit
+    # log at this seam — the one place policy id and violations meet —
+    # for EVERY violation, not only the severities enforcement acts
+    # on. Before this seam, :policy_violation existed only as a
+    # reader filter over a permanently empty set (the WC pass refuted
+    # "Compliance Breach" as a computable finding type); the review
+    # loop's Compliance Breach findings read this record.
+    Enum.each(violations, fn violation ->
+      Cybernetic.Audit.Log.record(:policy_violation, %{
+        policy_id: violation.policy_id,
+        policy_type: violation.type,
+        resource: Map.get(violation, :resource),
+        severity: violation.severity,
+        current: Map.get(violation, :current_value),
+        limit: Map.get(violation, :limit)
+      })
+    end)
+
     # Update compliance status
     new_compliance = %{
       checked_at: DateTime.utc_now(),
@@ -531,24 +549,30 @@ defmodule Cybernetic.VSM.System3.ControlSupervisor do
     %{state | compliance_checks: new_compliance}
   end
 
-  defp check_policy_compliance(_policy_id, policy, state) do
-    # Check specific policy rules
-    case policy.type do
-      :resource_limit ->
-        check_resource_limit_policy(policy, state)
+  defp check_policy_compliance(policy_id, policy, state) do
+    # Check specific policy rules. Violations carry the policy id
+    # from this seam (Phase 3, WC G3) so the :policy_violation record
+    # and any resulting intervention can name the policy they came
+    # from.
+    violations =
+      case policy.type do
+        :resource_limit ->
+          check_resource_limit_policy(policy, state)
 
-      :operational ->
-        check_operational_policy(policy, state)
+        :operational ->
+          check_operational_policy(policy, state)
 
-      :security ->
-        check_security_policy(policy, state)
+        :security ->
+          check_security_policy(policy, state)
 
-      :sla ->
-        check_sla_policy(policy, state)
+        :sla ->
+          check_sla_policy(policy, state)
 
-      _ ->
-        []
-    end
+        _ ->
+          []
+      end
+
+    Enum.map(violations, &Map.put(&1, :policy_id, policy_id))
   end
 
   defp enforce_policies(state) do
@@ -731,11 +755,17 @@ defmodule Cybernetic.VSM.System3.ControlSupervisor do
     # Phase 1 (IP-27): every intervention execution - manual,
     # algedonic-triggered, or policy-driven - is witnessed into the
     # audit log with its outcome.
+    # Phase 3 (WC G3): the record also carries the intervention's
+    # reason, rendered as a string, and its policy linkage, so the
+    # review loop can group interventions by reason (the SOP
+    # Inefficiency findings were not computable without them).
     Cybernetic.Audit.Log.record(:intervention, %{
       intervention_id: intervention.id,
       action: intervention.action,
       target: audit_target(intervention.target),
-      outcome: audit_outcome(result)
+      outcome: audit_outcome(result),
+      reason: audit_reason(Map.get(intervention, :reason)),
+      policy_id: Map.get(intervention, :policy_id)
     })
 
     result
@@ -752,6 +782,15 @@ defmodule Cybernetic.VSM.System3.ControlSupervisor do
   defp audit_outcome({:ok, result}), do: "ok:#{inspect(result)}"
   defp audit_outcome({:error, reason}), do: "error:#{inspect(reason)}"
   defp audit_outcome(other), do: inspect(other)
+
+  # Intervention reasons rendered for the record (Phase 3, G3):
+  # policy-driven interventions carry {:policy_violation, type};
+  # manual ones carry the caller's term.
+  defp audit_reason(nil), do: nil
+  defp audit_reason({:policy_violation, type}), do: "policy_violation:#{type}"
+  defp audit_reason(reason) when is_binary(reason), do: reason
+  defp audit_reason(reason) when is_atom(reason), do: Atom.to_string(reason)
+  defp audit_reason(other), do: inspect(other)
 
   # VSM.Supervisor starts bare module specs, so its child ids are
   # the child modules themselves - not :"system#{n}" atoms.
@@ -1506,6 +1545,9 @@ defmodule Cybernetic.VSM.System3.ControlSupervisor do
       target: {:system, 1},
       action: determine_policy_action(violation),
       reason: {:policy_violation, violation.type},
+      # Phase 3 (G3): the violation's policy id, copied so the
+      # :intervention audit record links back to the policy.
+      policy_id: Map.get(violation, :policy_id),
       started_at: DateTime.utc_now(),
       status: :active
     }

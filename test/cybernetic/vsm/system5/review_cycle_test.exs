@@ -1,0 +1,282 @@
+defmodule Cybernetic.VSM.System5.ReviewCycleTest do
+  @moduledoc """
+  Phase 3 branch 3 (§2, WC G3/G6) special bars:
+
+  - a seeded denial cluster produces a Policy Gap finding citing
+    the correct seq range, source :deterministic (no LLM involved);
+  - a full loop iteration over a seeded incident (recurring
+    interventions, grouped by reason) produces exactly one draft
+    SOP with provenance pointing at the finding's seq, and zero
+    promotions — and a second iteration over the same window drafts
+    nothing new;
+  - PolicyIntelligence's detector output on a planted corpus
+    conflict appears in the finding's evidence;
+  - G3 end-to-end: a seeded S3 cache with a breached
+    :resource_limit policy produces a :policy_violation entry
+    naming the policy id, severity, and current/limit, a Compliance
+    Breach finding citing that entry's seq, and an :intervention
+    entry carrying reason + policy_id;
+  - causality clusters whose window opens with a component restart
+    are discounted (no New Risk finding).
+  """
+  use ExUnit.Case, async: false
+
+  alias Cybernetic.Audit.Log
+  alias Cybernetic.VSM.System3.ControlSupervisor
+  alias Cybernetic.VSM.System5.PolicyIntelligence
+  alias Cybernetic.VSM.System5.ReviewCycle
+  alias Cybernetic.VSM.System5.SOPEngine
+
+  setup do
+    dir =
+      Path.join(System.tmp_dir!(), "review-cycle-test-#{System.unique_integer([:positive])}")
+
+    File.mkdir_p!(dir)
+    fresh_log(dir)
+    start_if_needed(SOPEngine)
+    start_if_needed(PolicyIntelligence)
+    restart_review_cycle()
+
+    on_exit(fn ->
+      stop_if_running(ReviewCycle)
+      stop_if_running(Log)
+      File.rm_rf!(dir)
+    end)
+
+    {:ok, dir: dir}
+  end
+
+  test "denial cluster produces a Policy Gap finding citing the correct seq range" do
+    for _ <- 1..3 do
+      Log.record(:budget_denial, %{
+        budget_key: "{:llm, :s4}",
+        resource_type: ":llm",
+        priority: :high,
+        reason: "budget_exceeded"
+      })
+    end
+
+    Log.record(:audit_cycle, %{note: "noise"})
+
+    entries = Log.entries_between()
+    denial_seqs = seqs_of(entries, "budget_denial")
+    assert length(denial_seqs) == 3
+
+    {:ok, report} = ReviewCycle.run_cycle(window())
+    gaps = Enum.filter(report.findings, &(&1.category == "Policy Gap"))
+    assert length(gaps) == 1
+    [finding] = gaps
+
+    assert finding.source == :deterministic
+    assert finding.evidence.seq_from == Enum.min(denial_seqs)
+    assert finding.evidence.seq_to == Enum.max(denial_seqs)
+    assert finding.evidence.count == 3
+    assert finding.evidence.corpus_absent == true
+
+    # The finding is in the record, citing the same range.
+    recorded = recorded_findings()
+    assert length(recorded) == 1
+    [entry] = recorded
+    assert entry["payload"]["category"] == "Policy Gap"
+    assert entry["payload"]["source"] == "deterministic"
+    assert entry["payload"]["evidence"]["seq_from"] == Enum.min(denial_seqs)
+    assert entry["payload"]["evidence"]["seq_to"] == Enum.max(denial_seqs)
+    assert entry["seq"] == finding.seq
+  end
+
+  test "seeded incident: exactly one draft SOP, provenance at the finding's seq, zero promotions" do
+    for n <- 1..3 do
+      Log.record(:intervention, %{
+        intervention_id: "iv_#{n}",
+        action: "throttle_input",
+        target: "system:1",
+        outcome: "ok:throttled",
+        reason: "policy_violation:resource_limit",
+        policy_id: "p1"
+      })
+    end
+
+    {:ok, report} = ReviewCycle.run_cycle(window())
+    inefficiencies = Enum.filter(report.findings, &(&1.category == "SOP Inefficiency"))
+    assert length(inefficiencies) == 1
+    [finding] = inefficiencies
+
+    assert finding.evidence.group == %{
+             "kind" => "reason",
+             "reason" => "policy_violation:resource_limit"
+           }
+
+    assert finding.evidence.count == 3
+
+    assert length(report.drafts) == 1
+    [sop_id] = report.drafts
+    {:ok, sop} = SOPEngine.get(sop_id)
+    assert sop["status"] == "draft"
+    assert sop["provenance"]["created_by"] == "review_loop"
+    assert sop["provenance"]["finding_seq"] == finding.seq
+    assert sop["metadata"]["executable_steps"] == 0
+
+    # The loop never promotes and never executes.
+    assert {:error, :not_approved} = SOPEngine.execute(sop_id, %{})
+    assert entries_of_type("sop_mode_changed") == []
+
+    # A second iteration over the same window drafts nothing new.
+    {:ok, report2} = ReviewCycle.run_cycle(window())
+    assert report2.drafts == []
+  end
+
+  test "planted corpus conflict appears in the finding's evidence via the judge" do
+    for _ <- 1..3 do
+      Log.record(:budget_denial, %{
+        budget_key: "{:llm, :s4}",
+        resource_type: ":llm",
+        priority: :high,
+        reason: "budget_exceeded"
+      })
+    end
+
+    corpus = [%{"id" => "corp-budget", "type" => "budget", "rules" => %{"llm" => 50}}]
+
+    {:ok, report} = ReviewCycle.run_cycle(window(corpus: corpus))
+    [finding] = Enum.filter(report.findings, &(&1.category == "Policy Gap"))
+
+    judge = finding.evidence.judge
+    assert judge.path == "policy_intelligence"
+    assert judge.conflicts != []
+    assert Enum.any?(judge.conflicts, fn c -> c.rule == "no_conflicting_authority" end)
+
+    # And it survives into the recorded entry.
+    [entry] = recorded_findings()
+    recorded_judge = entry["payload"]["evidence"]["judge"]
+    assert recorded_judge["conflicts"] != []
+    assert entry["payload"]["corpus_versions"] == ["corp-budget"]
+  end
+
+  test "causality cluster preceded by a restart is discounted" do
+    Log.record(:component_restart, %{target: "system:1", outcome: "ok:restarted"})
+
+    for _ <- 1..2 do
+      Log.record(:causality_violation, %{component: "s1", detail: "clock regression"})
+    end
+
+    {:ok, report} = ReviewCycle.run_cycle(window())
+    assert Enum.filter(report.findings, &(&1.category == "New Risk Identified")) == []
+  end
+
+  test "causality cluster with no preceding restart is a New Risk finding" do
+    for _ <- 1..2 do
+      Log.record(:causality_violation, %{component: "s2", detail: "clock regression"})
+    end
+
+    {:ok, report} = ReviewCycle.run_cycle(window())
+    risks = Enum.filter(report.findings, &(&1.category == "New Risk Identified"))
+    assert length(risks) == 1
+    assert hd(risks).evidence.kind == "causality_violation"
+    assert hd(risks).evidence.count == 2
+  end
+
+  describe "G3 seams end-to-end (ControlSupervisor)" do
+    setup do
+      if Process.whereis(Cybernetic.VSM.Supervisor) == nil do
+        {:ok, _pid} =
+          Supervisor.start_link([], strategy: :one_for_one, name: Cybernetic.VSM.Supervisor)
+      end
+
+      stop_if_running(ControlSupervisor)
+      {:ok, _pid} = ControlSupervisor.start_link()
+      on_exit(fn -> stop_if_running(ControlSupervisor) end)
+      :ok
+    end
+
+    test "breached resource_limit policy: :policy_violation record, Compliance Breach finding, linked intervention" do
+      assert :ok =
+               ControlSupervisor.update_policy("breach_policy", %{
+                 type: :resource_limit,
+                 rules: %{max_cpu: 0.0001}
+               })
+
+      violations = await_entries("policy_violation")
+      assert violations != []
+      [first | _] = violations
+      payload = first["payload"]
+      assert payload["policy_id"] == "breach_policy"
+      assert payload["policy_type"] == "resource_limit"
+      assert payload["resource"] == "cpu"
+      assert payload["severity"] == "critical"
+      assert payload["limit"] == 0.0001
+      assert payload["current"] > payload["limit"]
+
+      interventions = await_entries("intervention")
+      linked = Enum.filter(interventions, &(&1["payload"]["policy_id"] == "breach_policy"))
+      assert linked != []
+      assert hd(linked)["payload"]["reason"] == "policy_violation:resource_limit"
+
+      {:ok, report} = ReviewCycle.run_cycle(window())
+      breaches = Enum.filter(report.findings, &(&1.category == "Compliance Breach"))
+      assert length(breaches) == 1
+      [breach] = breaches
+      assert breach.evidence.seq_from <= first["seq"]
+      assert first["seq"] <= breach.evidence.seq_to
+      assert "breach_policy" in breach.evidence.policy_ids
+    end
+  end
+
+  ## Helpers
+
+  defp window(extra \\ []) do
+    from = DateTime.add(DateTime.utc_now(), -3600, :second)
+    to = DateTime.add(DateTime.utc_now(), 60, :second)
+    Keyword.merge([from: from, to: to], extra)
+  end
+
+  defp seqs_of(entries, type) do
+    entries |> Enum.filter(&(&1["type"] == type)) |> Enum.map(& &1["seq"])
+  end
+
+  defp entries_of_type(type) do
+    Log.entries_between() |> Enum.filter(&(&1["type"] == type))
+  end
+
+  defp recorded_findings, do: entries_of_type("policy_finding")
+
+  defp await_entries(type, attempts \\ 40)
+  defp await_entries(_type, 0), do: []
+
+  defp await_entries(type, attempts) do
+    case entries_of_type(type) do
+      [] ->
+        Process.sleep(50)
+        await_entries(type, attempts - 1)
+
+      entries ->
+        entries
+    end
+  end
+
+  defp fresh_log(dir) do
+    stop_if_running(Log)
+    {:ok, _pid} = Log.start_link(dir: dir)
+    :ok
+  end
+
+  defp start_if_needed(module) do
+    if Process.whereis(module) == nil do
+      {:ok, _pid} = module.start_link([])
+    end
+
+    :ok
+  end
+
+  defp restart_review_cycle do
+    stop_if_running(ReviewCycle)
+    {:ok, _pid} = ReviewCycle.start_link(schedule: false)
+    :ok
+  end
+
+  defp stop_if_running(module) do
+    case Process.whereis(module) do
+      nil -> :ok
+      pid -> if Process.alive?(pid), do: GenServer.stop(pid)
+    end
+  end
+end
