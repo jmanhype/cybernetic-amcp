@@ -201,7 +201,7 @@ defmodule Cybernetic.Application do
                # per-boot random suffix would orphan its stamps,
                # clock keys, and (from branch 4) its snapshot.
                {Cybernetic.Intelligence.CRDT.BeliefSet,
-                node_id: Cybernetic.Intelligence.NodeIdentity.id()},
+                node_id: Cybernetic.Intelligence.NodeIdentity.id(), sync: true, persistence: true},
                # Central Aggregator (must be before S4 Bridge)
                {Cybernetic.Core.Aggregator.CentralAggregator, []},
                # S5 SOP Engine (must be before S4 Bridge so it can receive messages)
