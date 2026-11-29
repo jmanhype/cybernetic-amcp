@@ -3,8 +3,9 @@ defmodule Cybernetic.Content.Connectors.Connector do
   Behaviour for CMS connectors.
 
   Connectors integrate external content management systems with the
-  Cybernetic platform, enabling content sync, incremental updates,
-  and bidirectional operations.
+  Cybernetic platform, enabling content sync and incremental updates.
+  Sync is inbound only: connectors read from the CMS and write into
+  the platform. There are no write-back callbacks to the CMS.
 
   Supported CMS types:
   - WordPress (REST API)
@@ -13,7 +14,30 @@ defmodule Cybernetic.Content.Connectors.Connector do
   - Sanity (GROQ)
   - Drupal (JSON:API)
   - Ghost (Content API)
+  - Google Drive (Drive API)
   """
+
+  @connectors [
+    Cybernetic.Content.Connectors.Contentful,
+    Cybernetic.Content.Connectors.Drupal,
+    Cybernetic.Content.Connectors.Ghost,
+    Cybernetic.Content.Connectors.GoogleDrive,
+    Cybernetic.Content.Connectors.Sanity,
+    Cybernetic.Content.Connectors.Strapi,
+    Cybernetic.Content.Connectors.WordPress
+  ]
+
+  @doc """
+  All connector implementations in the platform (Phase 4 §2, IP-33).
+
+  This is the single canonical registry list: enumeration paths such
+  as `Cybernetic.Content.Supervisor.list_connectors/0` delegate here,
+  and a completeness test fails if a module under
+  `content/connectors/` declares this behaviour without appearing in
+  the list.
+  """
+  @spec connectors() :: [module()]
+  def connectors, do: @connectors
 
   @type config :: %{
           base_url: String.t(),
