@@ -181,6 +181,15 @@ defmodule Cybernetic.Application do
                {Cybernetic.Core.Goldrush.Plugins.TelemetryAlgedonic, []},
                {Cybernetic.Goldrush.Engine, []},
                Cybernetic.Core.Goldrush.Pipeline,
+               # CEP Workflow Hooks (Phase 3 §5): wired standalone,
+               # full tree only — never via Intelligence.Supervisor
+               # (unbootable as a unit; its fate rides with
+               # Cluster 3). Hooks are born in shadow; see
+               # WorkflowHooks' moduledoc.
+               {Cybernetic.Intelligence.CEP.WorkflowHooks, []},
+               # HookFeed (Phase 3 §5): the telemetry adapter
+               # feeding Engine rule-match transitions to the hooks.
+               {Cybernetic.Intelligence.CEP.HookFeed, []},
                # Central Aggregator (must be before S4 Bridge)
                {Cybernetic.Core.Aggregator.CentralAggregator, []},
                # S5 SOP Engine (must be before S4 Bridge so it can receive messages)
