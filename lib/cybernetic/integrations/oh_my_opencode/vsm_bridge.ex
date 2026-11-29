@@ -40,7 +40,12 @@ defmodule Cybernetic.Integrations.OhMyOpencode.VSMBridge do
   use GenServer
   require Logger
 
-  # Note: We use simple delta maps instead of BeliefSet GenServer for simplicity
+  # Note: this module deliberately keeps simple local delta
+  # maps instead of the BeliefSet GenServer. BeliefSet exists,
+  # is booted standalone in the application tree, and syncs
+  # across nodes (Phase 5); the local maps here are a
+  # deliberate simplification for bridge state, not a
+  # substitute belief store.
   alias Cybernetic.Schemas.VSM.SystemState
   alias Cybernetic.Repo
 
@@ -495,7 +500,8 @@ defmodule Cybernetic.Integrations.OhMyOpencode.VSMBridge do
   end
 
   defp broadcast_state_change(tenant_id, action, changes) do
-    message = {:vsm_state_change, %{action: action, changes: changes, timestamp: DateTime.utc_now()}}
+    message =
+      {:vsm_state_change, %{action: action, changes: changes, timestamp: DateTime.utc_now()}}
 
     try do
       Phoenix.PubSub.broadcast(@pubsub, "#{@state_topic}:#{tenant_id}", message)
