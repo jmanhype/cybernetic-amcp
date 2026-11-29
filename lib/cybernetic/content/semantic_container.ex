@@ -10,16 +10,24 @@ defmodule Cybernetic.Content.SemanticContainer do
   - Rich metadata
 
   Integrates with:
-  - HNSW index for similarity search
-  - Storage layer for persistence
+  - pgvector (the `semantic_containers` table) as the primary
+    vector store and durability layer — this GenServer is a
+    write-through ETS cache over it, rehydrated from it at boot
+    (Phase 4 §5). The hand-rolled HNSW index is demoted: retained
+    in the tree, no longer referenced here.
+  - Storage layer for content blobs
   - Cybernetic.Intelligence.Embeddings for embedding generation
   """
 
   use GenServer
   require Logger
 
+  import Ecto.Query
+
   alias Cybernetic.Config
   alias Cybernetic.Intelligence.Embeddings
+  alias Cybernetic.Repo
+  alias Cybernetic.Schemas.Content.SemanticContainer, as: ContainerRow
 
   # Types
   @type capability_ref :: String.t()
@@ -140,9 +148,9 @@ defmodule Cybernetic.Content.SemanticContainer do
 
   Returns every match: after an edit, one source identity maps to
   multiple container versions until the stale ones are purged
-  (Phase 4 §3.2/§3.3). In this branch the lookup is a correct-first
-  ETS scan behind this API; branch 4 makes it durable and indexed
-  without changing the API.
+  (Phase 4 §3.2/§3.3). The lookup is durable (Phase 4 §5.5): it
+  unions the Repo rows — indexed `(tenant_id, source, source_id)`
+  columns — with the ETS cache.
   """
   @spec find_by_source(GenServer.server(), String.t(), String.t(), String.t()) ::
           {:ok, [container_id()]}
@@ -180,7 +188,6 @@ defmodule Cybernetic.Content.SemanticContainer do
     state = %{
       table: table,
       tenant_index: tenant_index,
-      hnsw_index: Keyword.get(opts, :hnsw_index),
       storage_adapter: Keyword.get(opts, :storage_adapter, Cybernetic.Storage),
       stats: %{
         containers_created: 0,
@@ -190,6 +197,8 @@ defmodule Cybernetic.Content.SemanticContainer do
         total_content_size: 0
       }
     }
+
+    state = rehydrate(state)
 
     schedule_cleanup()
 
@@ -204,8 +213,9 @@ defmodule Cybernetic.Content.SemanticContainer do
          :ok <- validate_tenant_id(tenant_id),
          {:ok, container} <- build_container(content, tenant_id, opts),
          {:ok, container} <- maybe_generate_embedding(container, content, opts),
+         :ok <- validate_embedding_dimension(container),
          :ok <- store_content(state, container, content),
-         :ok <- index_container(state, container) do
+         :ok <- persist_container_row(container) do
       # Store in ETS
       :ets.insert(state.table, {container.id, container})
       :ets.insert(state.tenant_index, {tenant_id, container.id})
@@ -309,17 +319,8 @@ defmodule Cybernetic.Content.SemanticContainer do
 
     result =
       with {:ok, query_embedding} <- get_or_generate_embedding(query, opts),
-           {:ok, results} <- search_hnsw(state, query_embedding, k * 2) do
-        # Filter by tenant if specified
-        filtered =
-          if tenant_id do
-            tenant_ids = get_tenant_container_ids(state, tenant_id)
-            Enum.filter(results, fn {id, _score} -> id in tenant_ids end)
-          else
-            results
-          end
-
-        {:ok, Enum.take(filtered, k)}
+           {:ok, results} <- search_pgvector(query_embedding, tenant_id, k) do
+        {:ok, results}
       end
 
     new_stats = Map.update!(state.stats, :searches, &(&1 + 1))
@@ -352,7 +353,7 @@ defmodule Cybernetic.Content.SemanticContainer do
 
   @impl true
   def handle_call({:find_by_source, tenant_id, source, source_id}, _from, state) do
-    ids =
+    ets_ids =
       state.tenant_index
       |> :ets.lookup(tenant_id)
       |> Enum.map(fn {_tenant, id} -> id end)
@@ -367,7 +368,22 @@ defmodule Cybernetic.Content.SemanticContainer do
         end
       end)
 
-    {:reply, {:ok, ids}, state}
+    repo_ids =
+      case attempt_repo(fn ->
+             Repo.all(
+               from(c in ContainerRow,
+                 where:
+                   c.tenant_id == ^tenant_id and c.source == ^source and
+                     c.source_id == ^source_id,
+                 select: c.id
+               )
+             )
+           end) do
+        {:ok, ids} -> ids
+        :unavailable -> []
+      end
+
+    {:reply, {:ok, Enum.uniq(ets_ids ++ repo_ids)}, state}
   end
 
   @impl true
@@ -375,13 +391,13 @@ defmodule Cybernetic.Content.SemanticContainer do
     case :ets.lookup(state.table, id) do
       [{^id, container}] ->
         # Hardened ordering (Phase 4 §3.2, gate G8): the blob delete
-        # runs first and its result propagates; HNSW removal likewise.
-        # The ETS row + tenant-index removal is the commit point,
-        # performed only when both prior steps succeed — a failed
-        # purge leaves the container present but degraded, never
-        # absent but leaked.
+        # runs first and its result propagates. The Repo row removal
+        # and the ETS row + tenant-index removal are the commit
+        # point (Phase 4 §5.2), performed only when the blob step
+        # succeeded — a failed purge leaves the container present
+        # but degraded, never absent but leaked.
         with :ok <- delete_blob_unless_shared(state, container),
-             :ok <- remove_from_hnsw_strict(state, id) do
+             :ok <- delete_container_row(id) do
           :ets.delete(state.table, id)
           :ets.match_delete(state.tenant_index, {container.tenant_id, id})
 
@@ -625,58 +641,6 @@ defmodule Cybernetic.Content.SemanticContainer do
     "containers/#{container.content_hash}"
   end
 
-  @spec index_container(map(), t()) :: :ok | {:error, term()}
-  defp index_container(%{hnsw_index: nil}, _container), do: :ok
-
-  defp index_container(%{hnsw_index: hnsw}, container) do
-    if container.embedding do
-      case Cybernetic.Intelligence.HNSW.Index.insert(container.id, container.embedding,
-             server: hnsw
-           ) do
-        :ok -> :ok
-        {:error, _} = error -> error
-      end
-    else
-      :ok
-    end
-  end
-
-  @spec search_hnsw(map(), embedding(), pos_integer()) ::
-          {:ok, [{container_id(), float()}]} | {:error, term()}
-  defp search_hnsw(%{hnsw_index: nil}, _embedding, _k) do
-    {:error, :hnsw_not_configured}
-  end
-
-  defp search_hnsw(%{hnsw_index: hnsw}, embedding, k) do
-    case Cybernetic.Intelligence.HNSW.Index.search(embedding, server: hnsw, k: k) do
-      {:ok, results} ->
-        # Convert search_result format to {id, distance} tuples
-        ids_with_distances = Enum.map(results, fn %{id: id, distance: dist} -> {id, dist} end)
-        {:ok, ids_with_distances}
-
-      {:error, _} = error ->
-        error
-    end
-  end
-
-  # Strict variant used by the hardened delete path (Phase 4 §3.2):
-  # HNSW removal failures propagate instead of being rescued to :ok.
-  @spec remove_from_hnsw_strict(map(), container_id()) :: :ok | {:error, term()}
-  defp remove_from_hnsw_strict(%{hnsw_index: nil}, _id), do: :ok
-
-  defp remove_from_hnsw_strict(%{hnsw_index: hnsw}, id) do
-    case Cybernetic.Intelligence.HNSW.Index.delete(id, server: hnsw) do
-      :ok -> :ok
-      {:ok, _} -> :ok
-      {:error, _} = error -> error
-      other -> {:error, {:hnsw_delete_failed, other}}
-    end
-  rescue
-    e -> {:error, {:hnsw_delete_failed, Exception.message(e)}}
-  catch
-    :exit, reason -> {:error, {:hnsw_delete_failed, reason}}
-  end
-
   @spec get_or_generate_embedding(binary() | embedding(), keyword()) ::
           {:ok, embedding()} | {:error, term()}
   defp get_or_generate_embedding(query, _opts) when is_list(query) do
@@ -686,13 +650,6 @@ defmodule Cybernetic.Content.SemanticContainer do
 
   defp get_or_generate_embedding(query, _opts) when is_binary(query) do
     generate_embedding(query)
-  end
-
-  @spec get_tenant_container_ids(map(), String.t()) :: MapSet.t()
-  defp get_tenant_container_ids(state, tenant_id) do
-    :ets.lookup(state.tenant_index, tenant_id)
-    |> Enum.map(fn {_tenant, id} -> id end)
-    |> MapSet.new()
   end
 
   @spec count_unique_tenants(map()) :: non_neg_integer()
@@ -716,5 +673,245 @@ defmodule Cybernetic.Content.SemanticContainer do
       %{duration: duration},
       metadata
     )
+  end
+
+  # ----------------------------------------------------------------
+  # pgvector persistence (Phase 4 §5.2): write-through over the
+  # semantic_containers table. ETS is the cache; the Repo row is
+  # the durable record.
+  # ----------------------------------------------------------------
+
+  # Repo access from a long-lived GenServer is conditional by
+  # construction (probe P4): the test tree starts the Repo under
+  # SQL Sandbox :manual mode, and a process without an allowance
+  # cannot query. attempt_repo makes that an explicit
+  # :unavailable instead of a crash; callers decide what
+  # unavailability means (create/delete degrade to the ETS-only
+  # behaviour every pre-Phase-4 harness runs on; search reports
+  # it; rehydration skips). Bar harnesses that exercise durability
+  # run the sandbox in shared mode.
+  @spec attempt_repo((-> term())) :: {:ok, term()} | :unavailable
+  defp attempt_repo(fun) do
+    if Process.whereis(Repo) do
+      try do
+        {:ok, fun.()}
+      rescue
+        DBConnection.OwnershipError -> :unavailable
+        DBConnection.ConnectionError -> :unavailable
+      catch
+        # A checkout can also fail as an exit (e.g. a sandbox
+        # shared-mode owner that already exited). Unavailability
+        # is unavailability, whatever its shape.
+        :exit, _ -> :unavailable
+      end
+    else
+      :unavailable
+    end
+  end
+
+  @spec rehydrate(map()) :: map()
+  defp rehydrate(state) do
+    case attempt_repo(fn -> Repo.all(ContainerRow) end) do
+      {:ok, rows} ->
+        Enum.each(rows, fn row ->
+          container = row_to_container(row)
+          :ets.insert(state.table, {container.id, container})
+          :ets.insert(state.tenant_index, {container.tenant_id, container.id})
+        end)
+
+        if rows != [] do
+          Logger.info("Semantic Container rehydrated #{length(rows)} containers from the Repo")
+        end
+
+        state
+
+      :unavailable ->
+        state
+    end
+  end
+
+  @spec row_to_container(ContainerRow.t()) :: t()
+  defp row_to_container(row) do
+    %__MODULE__{
+      id: row.id,
+      content_hash: row.content_cid,
+      content_type: row.content_type,
+      content_size: row.content_size || 0,
+      capabilities: row.capabilities || [],
+      policy: row.policy,
+      metadata: row.metadata || %{},
+      embedding: row.embedding && Pgvector.to_list(row.embedding),
+      tenant_id: row.tenant_id,
+      created_at: row.inserted_at,
+      updated_at: row.updated_at
+    }
+  end
+
+  @spec persist_container_row(t()) :: :ok | {:error, term()}
+  defp persist_container_row(container) do
+    case attempt_repo(fn -> insert_container_row(container) end) do
+      {:ok, :ok} ->
+        :ok
+
+      {:ok, {:error, _} = error} ->
+        error
+
+      :unavailable ->
+        Logger.warning(
+          "Semantic Container: Repo unavailable, container #{container.id} is ETS-only"
+        )
+
+        :ok
+    end
+  end
+
+  @spec insert_container_row(t()) :: :ok | {:error, term()}
+  defp insert_container_row(container) do
+    %ContainerRow{}
+    |> ContainerRow.changeset(row_attrs(container))
+    |> Repo.insert(
+      on_conflict: {:replace_all_except, [:id, :inserted_at]},
+      conflict_target: :id
+    )
+    |> case do
+      {:ok, _row} -> :ok
+      {:error, changeset} -> {:error, {:repo_insert_failed, changeset}}
+    end
+  rescue
+    e in Postgrex.Error -> {:error, {:repo_insert_failed, Postgrex.Error.message(e)}}
+  end
+
+  @spec delete_container_row(container_id()) :: :ok | {:error, term()}
+  defp delete_container_row(id) do
+    case attempt_repo(fn -> Repo.delete_all(from(c in ContainerRow, where: c.id == ^id)) end) do
+      {:ok, _} -> :ok
+      :unavailable -> :ok
+    end
+  end
+
+  @spec row_attrs(t()) :: map()
+  defp row_attrs(container) do
+    {status, indexed_at} =
+      if container.embedding do
+        {"indexed", DateTime.utc_now() |> DateTime.truncate(:second)}
+      else
+        # NULL embedding => failed, never indexed (§5.2).
+        {"failed", nil}
+      end
+
+    %{
+      id: container.id,
+      tenant_id: container.tenant_id,
+      content_cid: container.content_hash,
+      title: short_string(metadata_value(container, :title), 500),
+      content_type: container.content_type,
+      embedding: container.embedding,
+      embedding_model: embedding_model(),
+      capabilities: container.capabilities,
+      policy: container.policy,
+      metadata: container.metadata,
+      tags: string_list(metadata_value(container, :tags)),
+      status: status,
+      indexed_at: indexed_at,
+      content_size: container.content_size,
+      source: short_string(metadata_value(container, :source), 255),
+      source_id: short_string(metadata_value(container, :source_id), 255)
+    }
+  end
+
+  @spec short_string(term(), pos_integer()) :: String.t() | nil
+  defp short_string(value, _max) when not is_binary(value), do: nil
+  defp short_string(value, max), do: String.slice(value, 0, max)
+
+  @spec string_list(term()) :: [String.t()]
+  defp string_list(values) when is_list(values) do
+    Enum.filter(values, &is_binary/1)
+  end
+
+  defp string_list(_), do: []
+
+  # The dimension guard (§5.3): the write path validates the
+  # vector against the config-resolved dimension — the operator's
+  # declared intent, the same resolution the migration used —
+  # before any Repo write, so a mismatch is a named error instead
+  # of a raw pgvector type error.
+  @spec validate_embedding_dimension(t()) :: :ok | {:error, :dimension_mismatch}
+  defp validate_embedding_dimension(%{embedding: nil}), do: :ok
+
+  defp validate_embedding_dimension(%{embedding: embedding}) do
+    expected =
+      Application.get_env(:cybernetic, :embeddings, [])
+      |> Keyword.get(:dimensions, 768)
+
+    if length(embedding) == expected do
+      :ok
+    else
+      {:error, :dimension_mismatch}
+    end
+  end
+
+  # embedding_model (§5.2): stamped from the same configuration
+  # resolution Embeddings.embed/2 performs — config :model when
+  # set, else the provider's embed default. Provenance only.
+  @spec embedding_model() :: String.t() | nil
+  defp embedding_model do
+    config = Application.get_env(:cybernetic, :embeddings, [])
+
+    case Keyword.get(config, :model) do
+      model when is_binary(model) ->
+        model
+
+      _ ->
+        provider_default_model(Keyword.get(config, :provider, :ollama))
+    end
+  end
+
+  # The embed-path defaults in the providers' own code
+  # (Providers.Ollama embed uses "nomic-embed-text";
+  # Providers.OpenAI embed uses "text-embedding-3-small").
+  @spec provider_default_model(term()) :: String.t() | nil
+  defp provider_default_model(:ollama), do: "nomic-embed-text"
+  defp provider_default_model(:openai), do: "text-embedding-3-small"
+
+  defp provider_default_model(module) when is_atom(module) do
+    if Code.ensure_loaded?(module) and function_exported?(module, :embedding_model, 0) do
+      module.embedding_model()
+    else
+      nil
+    end
+  end
+
+  defp provider_default_model(_other), do: nil
+
+  @spec search_pgvector(embedding(), String.t() | nil, pos_integer()) ::
+          {:ok, [{container_id(), float()}]} | {:error, term()}
+  defp search_pgvector(query_embedding, tenant_id, k) do
+    case attempt_repo(fn -> run_vector_query(query_embedding, tenant_id, k) end) do
+      {:ok, results} -> {:ok, results}
+      :unavailable -> {:error, :repo_unavailable}
+    end
+  end
+
+  @spec run_vector_query(embedding(), String.t() | nil, pos_integer()) ::
+          [{container_id(), float()}]
+  defp run_vector_query(query_embedding, tenant_id, k) do
+    vector = Pgvector.new(query_embedding)
+
+    query =
+      from(c in ContainerRow,
+        where: c.status == "indexed",
+        order_by: fragment("embedding <=> ?", ^vector),
+        limit: ^k,
+        select: {c.id, fragment("embedding <=> ?", ^vector)}
+      )
+
+    query =
+      if tenant_id do
+        from(c in query, where: c.tenant_id == ^tenant_id)
+      else
+        query
+      end
+
+    Repo.all(query)
   end
 end

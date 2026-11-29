@@ -2,6 +2,12 @@ defmodule Cybernetic.Intelligence.HNSW.Index do
   @moduledoc """
   Hierarchical Navigable Small World (HNSW) index for fast vector similarity search.
 
+  DEMOTED (Phase 4 §5.4): pgvector is the primary vector store.
+  This index is no longer booted in the application tree and no
+  production code references it. It is retained in the tree —
+  test-local uses remain — and its deletion requires a separate
+  kill ruling.
+
   Implements approximate nearest neighbor search with:
   - Multi-layer graph structure
   - ETS-backed node storage for concurrent reads
