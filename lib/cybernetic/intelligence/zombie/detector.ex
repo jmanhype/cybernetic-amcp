@@ -2,20 +2,74 @@ defmodule Cybernetic.Intelligence.Zombie.Detector do
   @moduledoc """
   Process heartbeat monitoring and zombie detection.
 
-  Tracks registered processes and detects:
-  - Missing heartbeats (process not responding)
-  - Hung processes (no progress within timeout)
-  - Memory bloat (excessive memory growth)
+  Phase 5 (Cluster 3, §3.1–3.2, as revised by WC gate G1): the
+  detector watches a **narrowed starter set** — processes with a
+  real second signal — in two registrant classes:
+
+  - **Class P (progress-bearing)** — judged on heartbeat, progress,
+    and memory. Members: the five AMQP consumers
+    (`Cybernetic.VSM.AMQPConsumer.S1/S2/S3/S5` and
+    `Cybernetic.VSM.System4.AMQPConsumer`, AMQP-enabled
+    configuration only — their progress is observed from the
+    `[:cybernetic, :work, :finished | :failed]` telemetry, mapped
+    system atom → registered consumer name), plus any process that
+    calls `report_progress/2` from its own work path.
+  - **Class H (heartbeat-only)** — long-lived singletons that
+    heartbeat from a tick of their own. Judged on heartbeat and
+    memory only; the progress reason is disabled per-registrant
+    for this class, because a healthy idle singleton is the normal
+    case, not a zombie.
+
+  There is deliberately **no Pulse process**: a heartbeat sent on
+  a process's behalf is not liveness evidence for that process,
+  and tick-less processes are simply not in the starter set.
+
+  ## Detection bounds (starter settings)
+
+  The progress horizon is its own config (`progress_timeout_ms`,
+  starter 20 s), decoupled from the heartbeat timeout — it is not
+  the hardcoded 2× the pre-Phase-5 code used. At starter settings
+  (heartbeat timeout 20 s, check interval 5 s, progress timeout
+  20 s) the worst cases are: `:no_heartbeat` ≈25 s,
+  `:no_progress` ≈25 s, `:memory_bloat` ≈5 s — all inside Issue
+  #16's <30 s bound, and the claim is scoped to the starter set.
+  The progress reason **arms only after the detector has observed
+  at least one progress event** for a registrant since
+  registration; silence from a process that has never had work is
+  not evidence.
+
+  ## Shadow posture (D2)
+
+  Detection is born in shadow, per the Phase 2/3 discipline: on
+  every transition into `:zombie` the detector records a
+  `:zombie_verdict` audit entry (name, reason, ages, memory
+  ratio) and emits telemetry. **Nothing acts on a verdict** — no
+  automatic restart, drain, or intervention is wired. The
+  promotion path is designed and named —
+  `Cybernetic.VSM.System3.ControlSupervisor.intervene({:process, pid}, :restart_component, "zombie: <reason>")`,
+  whose `{:process, pid}` form restarts only *supervised* targets
+  (`Process.exit(pid, :restart)` semantics) — but connecting it
+  is a later ruling on the shadow record, and Issue #16's <1%
+  false-positive rate is not claimed by this phase.
+
+  Registration is **best-effort self-registration**: a registrant
+  calls `register_self/1` from its own `init`; the call never
+  crashes the registrant when the detector is absent or
+  restarting (including the minimal test tree, which boots no
+  detector).
 
   ## Usage
 
       # Register a process for monitoring
       :ok = Detector.register(self(), %{name: "worker_1", timeout_ms: 60_000})
 
+      # Best-effort self-registration from a registrant's init
+      :ok = Detector.register_self(%{name: "worker_1", class: :heartbeat})
+
       # Send periodic heartbeats
       :ok = Detector.heartbeat(self())
 
-      # Report progress (resets hung detection)
+      # Report progress (resets hung detection, arms the reason)
       :ok = Detector.report_progress(self(), %{items_processed: 100})
 
       # Check for zombies
@@ -25,8 +79,13 @@ defmodule Cybernetic.Intelligence.Zombie.Detector do
 
   require Logger
 
+  alias Cybernetic.VSM.AMQPConsumer
+  alias Cybernetic.VSM.System4.AMQPConsumer, as: System4Consumer
+
   @type process_id :: pid() | {atom(), node()}
   @type process_state :: :healthy | :warning | :zombie | :dead
+  @type registrant_class :: :progress | :heartbeat
+  @type verdict_reason :: :no_heartbeat | :no_progress | :memory_bloat
 
   @type restart_spec :: {module(), atom(), list()} | nil
 
@@ -34,7 +93,11 @@ defmodule Cybernetic.Intelligence.Zombie.Detector do
           pid: process_id(),
           name: String.t(),
           ref: reference(),
+          class: registrant_class(),
+          system: atom() | nil,
           timeout_ms: pos_integer(),
+          progress_timeout_ms: pos_integer() | nil,
+          progress_armed: boolean(),
           last_heartbeat: DateTime.t(),
           last_progress: DateTime.t(),
           progress_data: map(),
@@ -61,6 +124,19 @@ defmodule Cybernetic.Intelligence.Zombie.Detector do
 
   @telemetry [:cybernetic, :intelligence, :zombie]
 
+  # The Class P consumer mapping (Phase 5 §3.1, P4): work telemetry
+  # carries a system atom and nothing else, so progress can be
+  # attributed to exactly the five registered AMQP consumers.
+  @consumer_systems %{
+    system1: AMQPConsumer.S1,
+    system2: AMQPConsumer.S2,
+    system3: AMQPConsumer.S3,
+    system4: System4Consumer,
+    system5: AMQPConsumer.S5
+  }
+
+  @work_events [[:cybernetic, :work, :finished], [:cybernetic, :work, :failed]]
+
   # Client API
 
   @doc "Start the zombie detector"
@@ -68,6 +144,35 @@ defmodule Cybernetic.Intelligence.Zombie.Detector do
   def start_link(opts \\ []) do
     name = Keyword.get(opts, :name, __MODULE__)
     GenServer.start_link(__MODULE__, opts, name: name)
+  end
+
+  @doc "The Class P mapping: work-telemetry system atom → registered consumer name."
+  @spec consumer_systems() :: %{atom() => module()}
+  def consumer_systems, do: @consumer_systems
+
+  @doc "Registered consumer name for a work-telemetry system atom, or nil."
+  @spec consumer_name_for_system(atom()) :: module() | nil
+  def consumer_name_for_system(system), do: Map.get(@consumer_systems, system)
+
+  @doc """
+  Best-effort self-registration from a registrant's own `init`.
+
+  Never crashes the caller: an absent or restarting detector
+  (including the minimal test tree, which boots none) makes this
+  a no-op returning `:ok`. A missed registration is the
+  registrant's to retry on its next tick.
+  """
+  @spec register_self(map()) :: :ok
+  def register_self(config) do
+    if Process.whereis(__MODULE__) do
+      try do
+        register(self(), config)
+      catch
+        :exit, _ -> :ok
+      end
+    end
+
+    :ok
   end
 
   @doc "Register a process for monitoring"
@@ -92,7 +197,18 @@ defmodule Cybernetic.Intelligence.Zombie.Detector do
     GenServer.cast(server, {:heartbeat, pid})
   end
 
-  @doc "Report progress (resets hung detection timer)"
+  @doc """
+  Best-effort heartbeat from the caller's own loop (a tick
+  handler). A no-op when no detector is running, so registrants
+  can call it unconditionally from their ticks.
+  """
+  @spec heartbeat_self() :: :ok
+  def heartbeat_self do
+    if Process.whereis(__MODULE__), do: heartbeat(self())
+    :ok
+  end
+
+  @doc "Report progress (resets hung detection timer and arms the progress reason)"
   @spec report_progress(process_id(), map(), keyword()) :: :ok
   def report_progress(pid, progress_data, opts \\ []) do
     server = Keyword.get(opts, :server, __MODULE__)
@@ -134,6 +250,20 @@ defmodule Cybernetic.Intelligence.Zombie.Detector do
     GenServer.call(server, :stats)
   end
 
+  @doc """
+  Telemetry handler for the Class P work events. Attached by the
+  detector at init with its own pid; forwards the system atom to
+  the detector, which attributes progress to the registered
+  consumer for that system.
+  """
+  @spec handle_work_event([atom()], map(), map(), map()) :: :ok
+  def handle_work_event(_event, _measurements, %{system: system}, %{detector: pid}) do
+    if Process.alive?(pid), do: send(pid, {:work_progress, system})
+    :ok
+  end
+
+  def handle_work_event(_event, _measurements, _meta, _config), do: :ok
+
   # Server Callbacks
 
   @impl true
@@ -144,6 +274,7 @@ defmodule Cybernetic.Intelligence.Zombie.Detector do
       processes: %{},
       check_interval: Keyword.get(opts, :check_interval_ms, @default_check_interval_ms),
       default_timeout: Keyword.get(opts, :default_timeout_ms, @default_timeout_ms),
+      progress_timeout: Keyword.get(opts, :progress_timeout_ms),
       # Optional callback
       on_zombie: Keyword.get(opts, :on_zombie, nil),
       stats: %{
@@ -153,9 +284,17 @@ defmodule Cybernetic.Intelligence.Zombie.Detector do
       }
     }
 
+    attach_work_handlers()
+
     schedule_check(state.check_interval)
 
     {:ok, state}
+  end
+
+  @impl true
+  def terminate(_reason, _state) do
+    :telemetry.detach(work_handler_id())
+    :ok
   end
 
   @impl true
@@ -180,7 +319,11 @@ defmodule Cybernetic.Intelligence.Zombie.Detector do
         pid: pid,
         name: Map.get(config, :name, inspect(pid)),
         ref: ref,
+        class: Map.get(config, :class, :progress),
+        system: Map.get(config, :system),
         timeout_ms: Map.get(config, :timeout_ms, state.default_timeout),
+        progress_timeout_ms: Map.get(config, :progress_timeout_ms),
+        progress_armed: false,
         last_heartbeat: now,
         last_progress: now,
         progress_data: %{},
@@ -327,17 +470,27 @@ defmodule Cybernetic.Intelligence.Zombie.Detector do
           state
 
         process ->
-          now = DateTime.utc_now()
-
-          updated = %{
-            process
-            | last_progress: now,
-              progress_data: Map.merge(process.progress_data, progress_data),
-              state: :healthy
-          }
-
+          updated = mark_progress(process, progress_data)
           new_processes = Map.put(state.processes, pid, updated)
           %{state | processes: new_processes}
+      end
+
+    {:noreply, new_state}
+  end
+
+  @impl true
+  def handle_info({:work_progress, system}, state) do
+    # Class P consumer progress, attributed by system atom. The
+    # registrant for a system is the process that registered with
+    # that :system (the consumers register from their own init).
+    new_state =
+      case Enum.find(state.processes, fn {_pid, p} -> p.system == system end) do
+        nil ->
+          state
+
+        {pid, process} ->
+          updated = mark_progress(process, %{})
+          %{state | processes: Map.put(state.processes, pid, updated)}
       end
 
     {:noreply, new_state}
@@ -349,7 +502,7 @@ defmodule Cybernetic.Intelligence.Zombie.Detector do
 
     {new_processes, zombies_found} =
       Enum.reduce(state.processes, {%{}, 0}, fn {pid, process}, {acc, count} ->
-        {updated_process, is_new_zombie} = check_process_health(process, now)
+        {updated_process, is_new_zombie} = check_process_health(process, now, state)
 
         {Map.put(acc, pid, updated_process), count + if(is_new_zombie, do: 1, else: 0)}
       end)
@@ -401,9 +554,27 @@ defmodule Cybernetic.Intelligence.Zombie.Detector do
 
   # Private Functions
 
-  @spec check_process_health(monitored_process(), DateTime.t()) ::
+  defp mark_progress(process, progress_data) do
+    %{
+      process
+      | last_progress: DateTime.utc_now(),
+        progress_data: Map.merge(process.progress_data, progress_data),
+        progress_armed: true,
+        state: :healthy
+    }
+  end
+
+  # The effective progress horizon for a registrant: its own
+  # config, else the detector's decoupled progress_timeout_ms,
+  # else (ad-hoc registrations) the legacy 2x heartbeat timeout.
+  @spec progress_timeout_for(monitored_process(), map()) :: pos_integer()
+  defp progress_timeout_for(process, state) do
+    process.progress_timeout_ms || state.progress_timeout || process.timeout_ms * 2
+  end
+
+  @spec check_process_health(monitored_process(), DateTime.t(), map()) ::
           {monitored_process(), boolean()}
-  defp check_process_health(process, now) do
+  defp check_process_health(process, now, state) do
     heartbeat_age_ms = DateTime.diff(now, process.last_heartbeat, :millisecond)
     progress_age_ms = DateTime.diff(now, process.last_progress, :millisecond)
     current_memory = get_process_memory(process.pid)
@@ -415,6 +586,12 @@ defmodule Cybernetic.Intelligence.Zombie.Detector do
         1.0
       end
 
+    verdict = %{
+      heartbeat_age_ms: heartbeat_age_ms,
+      progress_age_ms: progress_age_ms,
+      memory_ratio: memory_ratio
+    }
+
     cond do
       # Process is dead
       not Process.alive?(process.pid) ->
@@ -422,63 +599,19 @@ defmodule Cybernetic.Intelligence.Zombie.Detector do
 
       # No heartbeat for too long = zombie
       heartbeat_age_ms > process.timeout_ms ->
-        is_new = process.state != :zombie
+        mark_zombie(process, :no_heartbeat, verdict)
 
-        if is_new do
-          Logger.warning("Zombie detected: no heartbeat",
-            pid: inspect(process.pid),
-            name: process.name,
-            age_ms: heartbeat_age_ms
-          )
-
-          emit_telemetry(:zombie_detected, %{
-            pid: inspect(process.pid),
-            name: process.name,
-            reason: :no_heartbeat
-          })
-        end
-
-        {%{process | state: :zombie}, is_new}
-
-      # No progress for too long = zombie
-      progress_age_ms > process.timeout_ms * 2 ->
-        is_new = process.state != :zombie
-
-        if is_new do
-          Logger.warning("Zombie detected: no progress",
-            pid: inspect(process.pid),
-            name: process.name,
-            age_ms: progress_age_ms
-          )
-
-          emit_telemetry(:zombie_detected, %{
-            pid: inspect(process.pid),
-            name: process.name,
-            reason: :no_progress
-          })
-        end
-
-        {%{process | state: :zombie}, is_new}
+      # No progress for too long = zombie. Class P only, and only
+      # once the reason has armed (a first progress event observed
+      # since registration); Class H registrants are never judged
+      # on progress — healthy idleness is not a zombie.
+      process.class == :progress and process.progress_armed and
+          progress_age_ms > progress_timeout_for(process, state) ->
+        mark_zombie(process, :no_progress, verdict)
 
       # Memory bloat = zombie
       memory_ratio > @memory_growth_threshold ->
-        is_new = process.state != :zombie
-
-        if is_new do
-          Logger.warning("Zombie detected: memory bloat",
-            pid: inspect(process.pid),
-            name: process.name,
-            memory_ratio: memory_ratio
-          )
-
-          emit_telemetry(:zombie_detected, %{
-            pid: inspect(process.pid),
-            name: process.name,
-            reason: :memory_bloat
-          })
-        end
-
-        {%{process | state: :zombie}, is_new}
+        mark_zombie(process, :memory_bloat, verdict)
 
       # Warning threshold (50% of timeout)
       heartbeat_age_ms > process.timeout_ms * 0.5 ->
@@ -488,6 +621,41 @@ defmodule Cybernetic.Intelligence.Zombie.Detector do
       true ->
         {%{process | state: :healthy}, false}
     end
+  end
+
+  # On the transition into :zombie: telemetry + the shadow
+  # verdict's audit entry (Phase 5 §3.2). Nothing acts on it.
+  @spec mark_zombie(monitored_process(), verdict_reason(), map()) ::
+          {monitored_process(), boolean()}
+  defp mark_zombie(process, reason, verdict) do
+    is_new = process.state != :zombie
+
+    if is_new do
+      Logger.warning("Zombie detected: #{reason}",
+        pid: inspect(process.pid),
+        name: process.name,
+        heartbeat_age_ms: verdict.heartbeat_age_ms,
+        progress_age_ms: verdict.progress_age_ms,
+        memory_ratio: verdict.memory_ratio
+      )
+
+      emit_telemetry(:zombie_detected, %{
+        pid: inspect(process.pid),
+        name: process.name,
+        reason: reason
+      })
+
+      Cybernetic.Audit.Log.record(:zombie_verdict, %{
+        name: process.name,
+        pid_inspect: inspect(process.pid),
+        reason: reason,
+        heartbeat_age_ms: verdict.heartbeat_age_ms,
+        progress_age_ms: verdict.progress_age_ms,
+        memory_ratio: verdict.memory_ratio
+      })
+    end
+
+    {%{process | state: :zombie}, is_new}
   end
 
   @spec get_process_memory(process_id()) :: non_neg_integer()
@@ -512,6 +680,19 @@ defmodule Cybernetic.Intelligence.Zombie.Detector do
 
   defp schedule_check(interval) do
     Process.send_after(self(), :check_processes, interval)
+  end
+
+  defp work_handler_id, do: {__MODULE__, self()}
+
+  defp attach_work_handlers do
+    :telemetry.attach_many(
+      work_handler_id(),
+      @work_events,
+      &__MODULE__.handle_work_event/4,
+      %{detector: self()}
+    )
+  rescue
+    ArgumentError -> :ok
   end
 
   @spec normalize_restart_spec(term()) :: restart_spec()
