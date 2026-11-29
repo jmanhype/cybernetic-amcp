@@ -91,10 +91,8 @@ defmodule Cybernetic.Content.Supervisor do
   @doc "List available connector modules"
   @spec list_connectors() :: [module()]
   def list_connectors do
-    [
-      Cybernetic.Content.Connectors.WordPress,
-      Cybernetic.Content.Connectors.GoogleDrive
-    ]
+    # The canonical registry lives in the behaviour module (Phase 4 §2).
+    Cybernetic.Content.Connectors.Connector.connectors()
   end
 
   # Private
