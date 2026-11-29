@@ -107,6 +107,25 @@ defmodule Cybernetic.Content.Connectors.Connector do
   @optional_callbacks [cleanup: 1]
 
   @doc """
+  Req options for the connector HTTP stub seam (Phase 4, WP2).
+
+  Every connector `Req` call site inside its `make_request` threads
+  this in. When the `:cybernetic, :connector_req_plug` application env
+  is set (tests set it to `{Req.Test, name}`), requests route through
+  that plug; unset, requests are plain HTTPS as before. The seam is
+  config-driven so production behaviour is unchanged by construction.
+  Drive's two out-of-helper sites (OAuth refresh, `download_binary`)
+  are deliberately excluded — see WP2 in the Phase 4 design.
+  """
+  @spec req_plug_opts() :: keyword()
+  def req_plug_opts do
+    case Application.get_env(:cybernetic, :connector_req_plug) do
+      nil -> []
+      plug -> [plug: plug]
+    end
+  end
+
+  @doc """
   Create a connector instance.
   """
   @spec create(module(), config()) :: {:ok, {module(), term()}} | {:error, term()}

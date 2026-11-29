@@ -27,6 +27,8 @@ defmodule Cybernetic.Content.Connectors.Drupal do
 
   @behaviour Cybernetic.Content.Connectors.Connector
 
+  alias Cybernetic.Content.Connectors.SyncSupport
+
   require Logger
 
   alias Cybernetic.Content.Connectors.Connector
@@ -146,13 +148,14 @@ defmodule Cybernetic.Content.Connectors.Drupal do
     # Drupal uses Unix timestamp for changed filter
     since_timestamp = DateTime.to_unix(since)
 
-    items =
-      Enum.flat_map(state.content_types, fn ct ->
-        filter = "filter[changed][condition][path]=changed&filter[changed][condition][operator]=%3E%3D&filter[changed][condition][value]=#{since_timestamp}"
-        fetch_all_with_filter(state, ct, filter)
-      end)
+    Enum.reduce_while(state.content_types, {:ok, []}, fn ct, {:ok, acc} ->
+      filter = "filter[changed][condition][path]=changed&filter[changed][condition][operator]=%3E%3D&filter[changed][condition][value]=#{since_timestamp}"
 
-    {:ok, items}
+      case fetch_all_with_filter(state, ct, filter) do
+        {:ok, items} -> {:cont, {:ok, acc ++ items}}
+        {:error, _} = error -> {:halt, error}
+      end
+    end)
   rescue
     e -> {:error, Exception.message(e)}
   end
@@ -161,34 +164,39 @@ defmodule Cybernetic.Content.Connectors.Drupal do
   @spec sync(term(), keyword()) :: {:ok, Connector.sync_result()} | {:error, term()}
   @impl Connector
   def sync(state, opts \\ []) do
-    since = Keyword.get(opts, :since)
-    container_server = Keyword.get(opts, :container_server)
+    opts = Keyword.put_new(opts, :run_started_at, DateTime.utc_now())
     tenant_id = Keyword.get(opts, :tenant_id)
 
-    result = %{created: 0, updated: 0, deleted: 0, errors: []}
+    case SyncSupport.container_server(opts) do
+      {:error, :no_container_server} = error ->
+        SyncSupport.record_sync(__MODULE__, state, opts, %{error: "no_container_server"})
+        error
 
-    items =
-      if since do
+      {:ok, container_server} ->
+        since = SyncSupport.since_for(__MODULE__, state, opts)
+
         case get_changes(state, since) do
-          {:ok, items} -> items
-          {:error, _} -> []
-        end
-      else
-        Enum.flat_map(state.content_types, fn ct ->
-          fetch_all_entities(state, ct)
-        end)
-      end
+          {:error, reason} ->
+            SyncSupport.record_sync(__MODULE__, state, opts, %{error: inspect(reason)})
+            {:error, reason}
 
-    final_result =
-      Enum.reduce(items, result, fn item, acc ->
-        case process_item(item, container_server, tenant_id) do
-          {:ok, :created} -> %{acc | created: acc.created + 1}
-          {:ok, :updated} -> %{acc | updated: acc.updated + 1}
-          {:error, reason} -> %{acc | errors: [{item.id, reason} | acc.errors]}
-        end
-      end)
+          {:ok, items} ->
+            {result, applied} =
+              SyncSupport.apply_items(items, &process_item(&1, container_server, tenant_id))
 
-    {:ok, final_result}
+            committed =
+              SyncSupport.commit_watermark(__MODULE__, state, opts, applied, result)
+
+            SyncSupport.record_sync(__MODULE__, state, opts, %{
+              created: result.created,
+              updated: result.updated,
+              errors: length(result.errors),
+              token_committed: committed == :ok and not is_nil(tenant_id)
+            })
+
+            {:ok, result}
+        end
+    end
   end
 
   @doc "Clean up any resources held by the connector"
@@ -204,10 +212,13 @@ defmodule Cybernetic.Content.Connectors.Drupal do
 
     case :fuse.ask(@fuse_name, :sync) do
       :ok ->
-        case Req.get(url,
-               headers: headers,
-               receive_timeout: @request_timeout,
-               decode_json: [keys: :strings]
+        case Req.get(
+               url,
+               [
+                 headers: headers,
+                 receive_timeout: @request_timeout,
+                 decode_json: [keys: :strings]
+               ] ++ Connector.req_plug_opts()
              ) do
           {:ok, response} ->
             {:ok, response}
@@ -221,10 +232,13 @@ defmodule Cybernetic.Content.Connectors.Drupal do
         {:error, :circuit_breaker_open}
 
       {:error, :not_found} ->
-        Req.get(url,
-          headers: headers,
-          receive_timeout: @request_timeout,
-          decode_json: [keys: :strings]
+        Req.get(
+          url,
+          [
+            headers: headers,
+            receive_timeout: @request_timeout,
+            decode_json: [keys: :strings]
+          ] ++ Connector.req_plug_opts()
         )
     end
   rescue
@@ -298,24 +312,8 @@ defmodule Cybernetic.Content.Connectors.Drupal do
     end
   end
 
-  @spec fetch_all_entities(map(), String.t()) :: [Connector.content_item()]
-  defp fetch_all_entities(state, content_type) do
-    fetch_entities_page(state, content_type, 0, [])
-  end
-
-  @spec fetch_entities_page(map(), String.t(), non_neg_integer(), [Connector.content_item()]) ::
-          [Connector.content_item()]
-  defp fetch_entities_page(state, content_type, offset, acc) do
-    items = fetch_content_type_page(state, content_type, offset, state.page_limit)
-
-    if length(items) < state.page_limit do
-      acc ++ items
-    else
-      fetch_entities_page(state, content_type, offset + state.page_limit, acc ++ items)
-    end
-  end
-
-  @spec fetch_all_with_filter(map(), String.t(), String.t()) :: [Connector.content_item()]
+  @spec fetch_all_with_filter(map(), String.t(), String.t()) ::
+          {:ok, [Connector.content_item()]} | {:error, term()}
   defp fetch_all_with_filter(state, content_type, filter) do
     fetch_filtered_page(state, content_type, filter, 0, [])
   end
@@ -326,7 +324,7 @@ defmodule Cybernetic.Content.Connectors.Drupal do
           String.t(),
           non_neg_integer(),
           [Connector.content_item()]
-        ) :: [Connector.content_item()]
+        ) :: {:ok, [Connector.content_item()]} | {:error, term()}
   defp fetch_filtered_page(state, content_type, filter, offset, acc) do
     url =
       "#{state.api_base}/#{content_type}?page[offset]=#{offset}&page[limit]=#{state.page_limit}&include=#{state.include}&#{filter}"
@@ -338,13 +336,16 @@ defmodule Cybernetic.Content.Connectors.Drupal do
         items = Enum.map(data, &parse_entity(&1, included))
 
         if length(items) < state.page_limit do
-          acc ++ items
+          {:ok, acc ++ items}
         else
           fetch_filtered_page(state, content_type, filter, offset + state.page_limit, acc ++ items)
         end
 
-      _ ->
-        acc
+      {:ok, %{status: status}} ->
+        {:error, {:http_error, status}}
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 
@@ -434,7 +435,7 @@ defmodule Cybernetic.Content.Connectors.Drupal do
 
   @spec process_item(Connector.content_item(), module() | nil, String.t() | nil) ::
           {:ok, :created | :updated} | {:error, term()}
-  defp process_item(_item, nil, _tenant_id), do: {:ok, :created}
+  defp process_item(_item, nil, _tenant_id), do: {:error, :no_container_server}
   defp process_item(_item, _server, nil), do: {:error, :no_tenant_id}
 
   defp process_item(item, container_server, tenant_id) do
@@ -466,8 +467,20 @@ defmodule Cybernetic.Content.Connectors.Drupal do
                tenant_id,
                opts
              ) do
-          {:ok, _container} -> {:ok, :created}
-          {:error, reason} -> {:error, reason}
+          {:ok, _container} ->
+            case SyncSupport.purge_prior_versions(
+                   container_server,
+                   tenant_id,
+                   "drupal",
+                   item.id,
+                   container_id
+                 ) do
+              :ok -> {:ok, :created}
+              {:error, reason} -> {:error, {:supersede_failed, reason}}
+            end
+
+          {:error, reason} ->
+            {:error, reason}
         end
 
       {:error, reason} ->

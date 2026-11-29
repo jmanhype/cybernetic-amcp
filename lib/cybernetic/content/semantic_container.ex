@@ -134,6 +134,31 @@ defmodule Cybernetic.Content.SemanticContainer do
     GenServer.call(server, {:delete, id})
   end
 
+  @doc """
+  Find all container ids for a tenant carrying the given source
+  identity in their metadata (`source` / `source_id`).
+
+  Returns every match: after an edit, one source identity maps to
+  multiple container versions until the stale ones are purged
+  (Phase 4 §3.2/§3.3). In this branch the lookup is a correct-first
+  ETS scan behind this API; branch 4 makes it durable and indexed
+  without changing the API.
+  """
+  @spec find_by_source(GenServer.server(), String.t(), String.t(), String.t()) ::
+          {:ok, [container_id()]}
+  def find_by_source(server, tenant_id, source, source_id) do
+    GenServer.call(server, {:find_by_source, tenant_id, source, source_id})
+  end
+
+  @doc """
+  Find source containers on the default server.
+  See `find_by_source/4`.
+  """
+  @spec find_by_source(String.t(), String.t(), String.t()) :: {:ok, [container_id()]}
+  def find_by_source(tenant_id, source, source_id) do
+    find_by_source(__MODULE__, tenant_id, source, source_id)
+  end
+
   @doc "Get server statistics"
   @spec stats(GenServer.server()) :: map()
   def stats(server \\ __MODULE__) do
@@ -326,25 +351,49 @@ defmodule Cybernetic.Content.SemanticContainer do
   end
 
   @impl true
+  def handle_call({:find_by_source, tenant_id, source, source_id}, _from, state) do
+    ids =
+      state.tenant_index
+      |> :ets.lookup(tenant_id)
+      |> Enum.map(fn {_tenant, id} -> id end)
+      |> Enum.filter(fn id ->
+        case :ets.lookup(state.table, id) do
+          [{^id, container}] ->
+            metadata_value(container, :source) == source and
+              metadata_value(container, :source_id) == source_id
+
+          [] ->
+            false
+        end
+      end)
+
+    {:reply, {:ok, ids}, state}
+  end
+
+  @impl true
   def handle_call({:delete, id}, _from, state) do
     case :ets.lookup(state.table, id) do
       [{^id, container}] ->
-        # Remove from indexes
-        :ets.delete(state.table, id)
-        :ets.match_delete(state.tenant_index, {container.tenant_id, id})
+        # Hardened ordering (Phase 4 §3.2, gate G8): the blob delete
+        # runs first and its result propagates; HNSW removal likewise.
+        # The ETS row + tenant-index removal is the commit point,
+        # performed only when both prior steps succeed — a failed
+        # purge leaves the container present but degraded, never
+        # absent but leaked.
+        with :ok <- delete_blob_unless_shared(state, container),
+             :ok <- remove_from_hnsw_strict(state, id) do
+          :ets.delete(state.table, id)
+          :ets.match_delete(state.tenant_index, {container.tenant_id, id})
 
-        # Remove from HNSW if indexed
-        remove_from_hnsw(state, id)
+          new_stats =
+            state.stats
+            |> Map.update!(:containers_deleted, &(&1 + 1))
+            |> Map.update!(:total_content_size, &max(0, &1 - container.content_size))
 
-        # Delete content from storage
-        delete_content(state, container)
-
-        new_stats =
-          state.stats
-          |> Map.update!(:containers_deleted, &(&1 + 1))
-          |> Map.update!(:total_content_size, &max(0, &1 - container.content_size))
-
-        {:reply, :ok, %{state | stats: new_stats}}
+          {:reply, :ok, %{state | stats: new_stats}}
+        else
+          {:error, _reason} = error -> {:reply, error, state}
+        end
 
       [] ->
         {:reply, {:error, :not_found}, state}
@@ -525,13 +574,50 @@ defmodule Cybernetic.Content.SemanticContainer do
     state.storage_adapter.get(container.tenant_id, path)
   end
 
-  @spec delete_content(map(), t()) :: :ok
+  @spec delete_content(map(), t()) :: :ok | {:error, term()}
   defp delete_content(state, container) do
     path = content_path(container)
-    state.storage_adapter.delete(container.tenant_id, path)
-    :ok
+
+    case state.storage_adapter.delete(container.tenant_id, path) do
+      :ok -> :ok
+      {:ok, _} -> :ok
+      {:error, _} = error -> error
+      other -> {:error, {:storage_delete_failed, other}}
+    end
   rescue
-    _ -> :ok
+    e -> {:error, {:storage_delete_failed, Exception.message(e)}}
+  end
+
+  # Blob aliasing is refcount-by-lookup (Phase 4 §3.2, gate G8): the
+  # blob path is content-addressed per tenant, so another container id
+  # in the same tenant may share the blob. The blob is deleted only
+  # when no other container in the tenant carries the same
+  # content_hash.
+  @spec delete_blob_unless_shared(map(), t()) :: :ok | {:error, term()}
+  defp delete_blob_unless_shared(state, container) do
+    if blob_shared?(state, container) do
+      :ok
+    else
+      delete_content(state, container)
+    end
+  end
+
+  @spec blob_shared?(map(), t()) :: boolean()
+  defp blob_shared?(state, container) do
+    state.tenant_index
+    |> :ets.lookup(container.tenant_id)
+    |> Enum.any?(fn {_tenant, other_id} ->
+      other_id != container.id and
+        case :ets.lookup(state.table, other_id) do
+          [{_id, other}] -> other.content_hash == container.content_hash
+          [] -> false
+        end
+    end)
+  end
+
+  @spec metadata_value(t(), atom()) :: term()
+  defp metadata_value(container, key) do
+    container.metadata[key] || container.metadata[Atom.to_string(key)]
   end
 
   @spec content_path(t()) :: String.t()
@@ -573,14 +659,22 @@ defmodule Cybernetic.Content.SemanticContainer do
     end
   end
 
-  @spec remove_from_hnsw(map(), container_id()) :: :ok
-  defp remove_from_hnsw(%{hnsw_index: nil}, _id), do: :ok
+  # Strict variant used by the hardened delete path (Phase 4 §3.2):
+  # HNSW removal failures propagate instead of being rescued to :ok.
+  @spec remove_from_hnsw_strict(map(), container_id()) :: :ok | {:error, term()}
+  defp remove_from_hnsw_strict(%{hnsw_index: nil}, _id), do: :ok
 
-  defp remove_from_hnsw(%{hnsw_index: hnsw}, id) do
-    Cybernetic.Intelligence.HNSW.Index.delete(id, server: hnsw)
-    :ok
+  defp remove_from_hnsw_strict(%{hnsw_index: hnsw}, id) do
+    case Cybernetic.Intelligence.HNSW.Index.delete(id, server: hnsw) do
+      :ok -> :ok
+      {:ok, _} -> :ok
+      {:error, _} = error -> error
+      other -> {:error, {:hnsw_delete_failed, other}}
+    end
   rescue
-    _ -> :ok
+    e -> {:error, {:hnsw_delete_failed, Exception.message(e)}}
+  catch
+    :exit, reason -> {:error, {:hnsw_delete_failed, reason}}
   end
 
   @spec get_or_generate_embedding(binary() | embedding(), keyword()) ::

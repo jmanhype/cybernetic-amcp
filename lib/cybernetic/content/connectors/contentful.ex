@@ -26,6 +26,9 @@ defmodule Cybernetic.Content.Connectors.Contentful do
 
   @behaviour Cybernetic.Content.Connectors.Connector
 
+  alias Cybernetic.Content.Connectors.SyncSupport
+  alias Cybernetic.Content.SyncLedger
+
   require Logger
 
   alias Cybernetic.Content.Connectors.Connector
@@ -163,65 +166,145 @@ defmodule Cybernetic.Content.Connectors.Contentful do
   @spec get_changes(term(), DateTime.t()) :: {:ok, [Connector.content_item()]} | {:error, term()}
   @impl Connector
   def get_changes(state, since) do
-    # Use Contentful Sync API for incremental updates
-    # First sync gets all content, subsequent syncs use sync_token
+    # Contentful Sync API. When a sync token exists it governs alone;
+    # the client-side since filter applies only to the initial,
+    # tokenless walk (Phase 4 §3.1, advisory A9). Deletion records and
+    # the derived next token are sync/2's concern, not this
+    # behaviour's return shape.
     url =
       if state.sync_token do
         "#{state.base_url}/sync?sync_token=#{state.sync_token}"
       else
-        # Initial sync with timestamp filter isn't directly supported,
-        # so we fetch all and filter client-side
         "#{state.base_url}/sync?initial=true"
       end
 
-    case fetch_sync_pages(state, url, []) do
-      {:ok, items, _next_token} ->
-        # Filter by updated_at >= since
-        filtered =
-          Enum.filter(items, fn item ->
-            case item.updated_at do
-              nil -> true
-              dt -> DateTime.compare(dt, since) != :lt
-            end
-          end)
-
-        {:ok, filtered}
+    case fetch_sync_pages(state, url, [], []) do
+      {:ok, items, _deletions, _next_token} ->
+        if state.sync_token do
+          {:ok, items}
+        else
+          {:ok, filter_since(items, since)}
+        end
 
       {:error, reason} ->
         {:error, reason}
     end
   end
 
+  @spec filter_since([Connector.content_item()], DateTime.t()) :: [Connector.content_item()]
+  defp filter_since(items, since) do
+    Enum.filter(items, fn item ->
+      case item.updated_at do
+        nil -> true
+        dt -> DateTime.compare(dt, since) != :lt
+      end
+    end)
+  end
+
   @doc "Synchronize content from the CMS to the container server"
   @spec sync(term(), keyword()) :: {:ok, Connector.sync_result()} | {:error, term()}
   @impl Connector
   def sync(state, opts \\ []) do
-    since = Keyword.get(opts, :since)
-    container_server = Keyword.get(opts, :container_server)
+    opts = Keyword.put_new(opts, :run_started_at, DateTime.utc_now())
     tenant_id = Keyword.get(opts, :tenant_id)
 
-    result = %{created: 0, updated: 0, deleted: 0, errors: []}
+    case SyncSupport.container_server(opts) do
+      {:error, :no_container_server} = error ->
+        SyncSupport.record_sync(__MODULE__, state, opts, %{error: "no_container_server"})
+        error
 
-    items =
-      if since do
-        case get_changes(state, since) do
-          {:ok, items} -> items
-          {:error, _} -> []
+      {:ok, container_server} ->
+        token =
+          Keyword.get(opts, :sync_token) || ledger_sync_token(state, opts) ||
+            state.sync_token
+
+        url =
+          if token do
+            "#{state.base_url}/sync?sync_token=#{token}"
+          else
+            "#{state.base_url}/sync?initial=true"
+          end
+
+        case fetch_sync_pages(state, url, [], []) do
+          {:error, reason} ->
+            SyncSupport.record_sync(__MODULE__, state, opts, %{error: inspect(reason)})
+            {:error, reason}
+
+          {:ok, upserts, deletions, next_token} ->
+            upserts =
+              if token do
+                upserts
+              else
+                filter_since(upserts, SyncSupport.since_for(__MODULE__, state, opts))
+              end
+
+            {result, _applied} =
+              SyncSupport.apply_items(upserts, &process_item(&1, container_server, tenant_id))
+
+            case apply_deletions(deletions, container_server, tenant_id) do
+              {:error, reason} ->
+                # A failed purge fails the run's token commit with it
+                # (Phase 4 §3.2): the token is not advanced past a
+                # deletion that did not happen.
+                SyncSupport.record_sync(__MODULE__, state, opts, %{
+                  created: result.created,
+                  updated: result.updated,
+                  errors: length(result.errors),
+                  error: inspect(reason)
+                })
+
+                {:error, {:deletion_failed, reason}}
+
+              {:ok, purged, absent} ->
+                result = %{result | deleted: purged}
+
+                committed =
+                  if tenant_id && next_token do
+                    SyncLedger.commit_for(
+                      __MODULE__,
+                      state,
+                      opts,
+                      %{"sync_token" => next_token},
+                      result
+                    )
+                  else
+                    :ok
+                  end
+
+                SyncSupport.record_sync(__MODULE__, state, opts, %{
+                  created: result.created,
+                  updated: result.updated,
+                  deleted: purged,
+                  deletions_absent: absent,
+                  errors: length(result.errors),
+                  token_committed: committed == :ok and not is_nil(tenant_id)
+                })
+
+                {:ok, result}
+            end
         end
-      else
-        fetch_all_entries(state)
+    end
+  end
+
+  @spec ledger_sync_token(map(), keyword()) :: String.t() | nil
+  defp ledger_sync_token(state, opts) do
+    case SyncLedger.fetch_for(__MODULE__, state, opts) do
+      {:ok, %{"sync_token" => token}} when is_binary(token) -> token
+      _ -> nil
+    end
+  end
+
+  @spec apply_deletions([map()], GenServer.server(), String.t() | nil) ::
+          {:ok, non_neg_integer(), non_neg_integer()} | {:error, term()}
+  defp apply_deletions(_deletions, _server, nil), do: {:ok, 0, 0}
+
+  defp apply_deletions(deletions, server, tenant_id) do
+    Enum.reduce_while(deletions, {:ok, 0, 0}, fn deletion, {:ok, purged, absent} ->
+      case SyncSupport.purge_source(server, tenant_id, "contentful", deletion.id) do
+        {:ok, p, a} -> {:cont, {:ok, purged + p, absent + a}}
+        {:error, _} = error -> {:halt, error}
       end
-
-    final_result =
-      Enum.reduce(items, result, fn item, acc ->
-        case process_item(item, container_server, tenant_id) do
-          {:ok, :created} -> %{acc | created: acc.created + 1}
-          {:ok, :updated} -> %{acc | updated: acc.updated + 1}
-          {:error, reason} -> %{acc | errors: [{item.id, reason} | acc.errors]}
-        end
-      end)
-
-    {:ok, final_result}
+    end)
   end
 
   @doc "Clean up any resources held by the connector"
@@ -240,10 +323,13 @@ defmodule Cybernetic.Content.Connectors.Contentful do
 
     case :fuse.ask(@fuse_name, :sync) do
       :ok ->
-        case Req.get(url,
-               headers: headers,
-               receive_timeout: @request_timeout,
-               decode_json: [keys: :strings]
+        case Req.get(
+               url,
+               [
+                 headers: headers,
+                 receive_timeout: @request_timeout,
+                 decode_json: [keys: :strings]
+               ] ++ Connector.req_plug_opts()
              ) do
           {:ok, response} ->
             {:ok, response}
@@ -258,10 +344,13 @@ defmodule Cybernetic.Content.Connectors.Contentful do
 
       {:error, :not_found} ->
         # Fuse not installed, proceed without protection
-        Req.get(url,
-          headers: headers,
-          receive_timeout: @request_timeout,
-          decode_json: [keys: :strings]
+        Req.get(
+          url,
+          [
+            headers: headers,
+            receive_timeout: @request_timeout,
+            decode_json: [keys: :strings]
+          ] ++ Connector.req_plug_opts()
         )
     end
   rescue
@@ -357,49 +446,39 @@ defmodule Cybernetic.Content.Connectors.Contentful do
     end
   end
 
-  @spec fetch_all_entries(map()) :: [Connector.content_item()]
-  defp fetch_all_entries(state) do
-    fetch_entries_page(state, 0, [])
-  end
-
-  @spec fetch_entries_page(map(), non_neg_integer(), [Connector.content_item()]) ::
-          [Connector.content_item()]
-  defp fetch_entries_page(state, skip, acc) do
-    case list_content(state, skip: skip, limit: state.limit) do
-      {:ok, []} ->
-        acc
-
-      {:ok, items} when length(items) < state.limit ->
-        acc ++ items
-
-      {:ok, items} ->
-        fetch_entries_page(state, skip + state.limit, acc ++ items)
-
-      {:error, _} ->
-        acc
-    end
-  end
-
-  @spec fetch_sync_pages(map(), String.t(), [Connector.content_item()]) ::
-          {:ok, [Connector.content_item()], String.t() | nil} | {:error, term()}
-  defp fetch_sync_pages(state, url, acc) do
+  # The Sync API walk. Returns upserts (Entries), deletion records
+  # (DeletedEntry / DeletedAsset), and the continuation token derived
+  # from the terminal page's nextSyncUrl — the raw URL is never what
+  # gets committed (Phase 4 §3.2). Asset items are dropped
+  # deliberately: assets are never ingested (advisory A1).
+  @spec fetch_sync_pages(map(), String.t(), [Connector.content_item()], [map()]) ::
+          {:ok, [Connector.content_item()], [map()], String.t() | nil} | {:error, term()}
+  defp fetch_sync_pages(state, url, acc, deletions) do
     case make_request(state, url) do
       {:ok, %{status: 200, body: body}} ->
         items = Map.get(body, "items", [])
         includes = Map.get(body, "includes", %{})
 
-        parsed =
-          items
-          |> Enum.filter(fn item -> get_in(item, ["sys", "type"]) == "Entry" end)
-          |> Enum.map(&parse_entry(&1, includes))
+        {entries, page_deletions} =
+          Enum.reduce(items, {[], []}, fn item, {entries, deletions} ->
+            case get_in(item, ["sys", "type"]) do
+              "Entry" -> {[parse_entry(item, includes) | entries], deletions}
+              "DeletedEntry" -> {entries, [%{id: get_in(item, ["sys", "id"])} | deletions]}
+              "DeletedAsset" -> {entries, [%{id: get_in(item, ["sys", "id"])} | deletions]}
+              _other -> {entries, deletions}
+            end
+          end)
+
+        parsed = Enum.reverse(entries)
+        page_deletions = Enum.reverse(page_deletions)
 
         case Map.get(body, "nextPageUrl") do
           nil ->
-            next_token = Map.get(body, "nextSyncUrl")
-            {:ok, acc ++ parsed, next_token}
+            next_token = sync_token_from_url(Map.get(body, "nextSyncUrl"))
+            {:ok, acc ++ parsed, deletions ++ page_deletions, next_token}
 
           next_url ->
-            fetch_sync_pages(state, next_url, acc ++ parsed)
+            fetch_sync_pages(state, next_url, acc ++ parsed, deletions ++ page_deletions)
         end
 
       {:ok, %{status: status}} ->
@@ -410,9 +489,19 @@ defmodule Cybernetic.Content.Connectors.Contentful do
     end
   end
 
+  @spec sync_token_from_url(String.t() | nil) :: String.t() | nil
+  defp sync_token_from_url(nil), do: nil
+
+  defp sync_token_from_url(url) do
+    case URI.parse(url).query do
+      nil -> nil
+      query -> query |> URI.decode_query() |> Map.get("sync_token")
+    end
+  end
+
   @spec process_item(Connector.content_item(), module() | nil, String.t() | nil) ::
           {:ok, :created | :updated} | {:error, term()}
-  defp process_item(_item, nil, _tenant_id), do: {:ok, :created}
+  defp process_item(_item, nil, _tenant_id), do: {:error, :no_container_server}
   defp process_item(_item, _server, nil), do: {:error, :no_tenant_id}
 
   defp process_item(item, container_server, tenant_id) do
@@ -443,8 +532,20 @@ defmodule Cybernetic.Content.Connectors.Contentful do
                tenant_id,
                opts
              ) do
-          {:ok, _container} -> {:ok, :created}
-          {:error, reason} -> {:error, reason}
+          {:ok, _container} ->
+            case SyncSupport.purge_prior_versions(
+                   container_server,
+                   tenant_id,
+                   "contentful",
+                   item.id,
+                   container_id
+                 ) do
+              :ok -> {:ok, :created}
+              {:error, reason} -> {:error, {:supersede_failed, reason}}
+            end
+
+          {:error, reason} ->
+            {:error, reason}
         end
 
       {:error, reason} ->

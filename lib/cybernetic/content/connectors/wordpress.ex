@@ -19,6 +19,8 @@ defmodule Cybernetic.Content.Connectors.WordPress do
 
   @behaviour Cybernetic.Content.Connectors.Connector
 
+  alias Cybernetic.Content.Connectors.SyncSupport
+
   require Logger
 
   alias Cybernetic.Content.Connectors.Connector
@@ -126,47 +128,56 @@ defmodule Cybernetic.Content.Connectors.WordPress do
     # WordPress uses modified_after in ISO 8601 format
     since_str = DateTime.to_iso8601(since)
 
-    all_items =
-      state.post_types
-      |> Enum.flat_map(fn post_type ->
-        fetch_all_pages(state, post_type, modified_after: since_str)
-      end)
-
-    {:ok, all_items}
+    Enum.reduce_while(state.post_types, {:ok, []}, fn post_type, {:ok, acc} ->
+      case fetch_all_pages(state, post_type, modified_after: since_str) do
+        {:ok, items} -> {:cont, {:ok, acc ++ items}}
+        {:error, _} = error -> {:halt, error}
+      end
+    end)
   rescue
     e -> {:error, Exception.message(e)}
   end
 
   @impl Connector
   def sync(state, opts \\ []) do
-    since = Keyword.get(opts, :since)
-    container_server = Keyword.get(opts, :container_server)
+    opts = Keyword.put_new(opts, :run_started_at, DateTime.utc_now())
     tenant_id = Keyword.get(opts, :tenant_id)
 
-    result = %{created: 0, updated: 0, deleted: 0, errors: []}
+    case SyncSupport.container_server(opts) do
+      {:error, :no_container_server} = error ->
+        SyncSupport.record_sync(__MODULE__, state, opts, %{error: "no_container_server"})
+        error
 
-    items =
-      if since do
+      {:ok, container_server} ->
+        since = SyncSupport.since_for(__MODULE__, state, opts)
+
         case get_changes(state, since) do
-          {:ok, items} -> items
-          {:error, _} -> []
-        end
-      else
-        state.post_types
-        |> Enum.flat_map(fn post_type -> fetch_all_pages(state, post_type) end)
-      end
+          {:error, reason} ->
+            SyncSupport.record_sync(__MODULE__, state, opts, %{error: inspect(reason)})
+            {:error, reason}
 
-    # Process items
-    final_result =
-      Enum.reduce(items, result, fn item, acc ->
-        case process_item(item, container_server, tenant_id) do
-          {:ok, :created} -> %{acc | created: acc.created + 1}
-          {:ok, :updated} -> %{acc | updated: acc.updated + 1}
-          {:error, reason} -> %{acc | errors: [{item.id, reason} | acc.errors]}
-        end
-      end)
+          {:ok, items} ->
+            {result, applied} =
+              SyncSupport.apply_items(items, &process_item(&1, container_server, tenant_id))
 
-    {:ok, final_result}
+            # WordPress commits max - 1s: modified_after's inclusivity
+            # cannot be settled from this repo, and -1s is safe under
+            # both readings (Phase 4 §3.3).
+            committed =
+              SyncSupport.commit_watermark(__MODULE__, state, opts, applied, result, fn max ->
+                DateTime.add(max, -1, :second)
+              end)
+
+            SyncSupport.record_sync(__MODULE__, state, opts, %{
+              created: result.created,
+              updated: result.updated,
+              errors: length(result.errors),
+              token_committed: committed == :ok and not is_nil(tenant_id)
+            })
+
+            {:ok, result}
+        end
+    end
   end
 
   @impl Connector
@@ -178,10 +189,13 @@ defmodule Cybernetic.Content.Connectors.WordPress do
   defp make_request(state, url) do
     headers = build_headers(state)
 
-    Req.get(url,
-      headers: headers,
-      receive_timeout: @request_timeout,
-      decode_json: [keys: :strings]
+    Req.get(
+      url,
+      [
+        headers: headers,
+        receive_timeout: @request_timeout,
+        decode_json: [keys: :strings]
+      ] ++ Connector.req_plug_opts()
     )
   rescue
     e -> {:error, Exception.message(e)}
@@ -243,13 +257,17 @@ defmodule Cybernetic.Content.Connectors.WordPress do
     end
   end
 
-  @spec fetch_all_pages(map(), String.t(), keyword()) :: [Connector.content_item()]
+  @spec fetch_all_pages(map(), String.t(), keyword()) ::
+          {:ok, [Connector.content_item()]} | {:error, term()}
   defp fetch_all_pages(state, post_type, extra_params \\ []) do
     fetch_page(state, post_type, 1, extra_params, [])
   end
 
+  # Error channel (Phase 4 §3.3): a mid-walk failure returns
+  # {:error, reason} and the partial accumulator is discarded, so a
+  # failed walk can never be mistaken for a complete one.
   @spec fetch_page(map(), String.t(), pos_integer(), keyword(), [Connector.content_item()]) ::
-          [Connector.content_item()]
+          {:ok, [Connector.content_item()]} | {:error, term()}
   defp fetch_page(state, post_type, page, extra_params, acc) do
     base_params = %{
       page: page,
@@ -269,15 +287,18 @@ defmodule Cybernetic.Content.Connectors.WordPress do
         if page < total_pages do
           fetch_page(state, post_type, page + 1, extra_params, acc ++ items)
         else
-          acc ++ items
+          {:ok, acc ++ items}
         end
 
       {:ok, %{status: 400}} ->
         # No more pages
-        acc
+        {:ok, acc}
 
-      _ ->
-        acc
+      {:ok, %{status: status}} ->
+        {:error, {:http_error, status}}
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 
@@ -286,8 +307,11 @@ defmodule Cybernetic.Content.Connectors.WordPress do
     headers
     |> Enum.find(fn {k, _v} -> String.downcase(k) == "x-wp-totalpages" end)
     |> case do
-      {_, value} -> String.to_integer(value)
-      nil -> 1
+      # Req response headers are a map of value lists; the bare
+      # binary shape is kept for direct callers.
+      {_, [value | _]} -> String.to_integer(value)
+      {_, value} when is_binary(value) -> String.to_integer(value)
+      _ -> 1
     end
   rescue
     _ -> 1
@@ -295,7 +319,7 @@ defmodule Cybernetic.Content.Connectors.WordPress do
 
   @spec process_item(Connector.content_item(), module() | nil, String.t() | nil) ::
           {:ok, :created | :updated} | {:error, term()}
-  defp process_item(_item, nil, _tenant_id), do: {:ok, :created}
+  defp process_item(_item, nil, _tenant_id), do: {:error, :no_container_server}
   defp process_item(_item, _server, nil), do: {:error, :no_tenant_id}
 
   defp process_item(item, container_server, tenant_id) do
@@ -323,15 +347,30 @@ defmodule Cybernetic.Content.Connectors.WordPress do
         {:ok, :updated}
 
       {:error, :not_found} ->
-        # Create new container
+        # Create new container, then supersede any prior version of
+        # this source identity (Phase 4 §3.3). A supersede failure is
+        # reported as this item's error; the stale version is purged
+        # on the next successful sync of the item.
         case Cybernetic.Content.SemanticContainer.create(
                container_server,
                content,
                tenant_id,
                opts
              ) do
-          {:ok, _container} -> {:ok, :created}
-          {:error, reason} -> {:error, reason}
+          {:ok, _container} ->
+            case SyncSupport.purge_prior_versions(
+                   container_server,
+                   tenant_id,
+                   "wordpress",
+                   item.id,
+                   container_id
+                 ) do
+              :ok -> {:ok, :created}
+              {:error, reason} -> {:error, {:supersede_failed, reason}}
+            end
+
+          {:error, reason} ->
+            {:error, reason}
         end
 
       {:error, reason} ->

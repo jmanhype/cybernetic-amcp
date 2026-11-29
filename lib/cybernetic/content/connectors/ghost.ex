@@ -26,6 +26,8 @@ defmodule Cybernetic.Content.Connectors.Ghost do
 
   @behaviour Cybernetic.Content.Connectors.Connector
 
+  alias Cybernetic.Content.Connectors.SyncSupport
+
   require Logger
 
   alias Cybernetic.Content.Connectors.Connector
@@ -149,13 +151,14 @@ defmodule Cybernetic.Content.Connectors.Ghost do
   def get_changes(state, since) do
     since_str = DateTime.to_iso8601(since)
 
-    items =
-      Enum.flat_map(state.content_types, fn ct ->
-        filter = "updated_at:>='#{since_str}'"
-        fetch_all_with_filter(state, ct, filter)
-      end)
+    Enum.reduce_while(state.content_types, {:ok, []}, fn ct, {:ok, acc} ->
+      filter = "updated_at:>='#{since_str}'"
 
-    {:ok, items}
+      case fetch_all_with_filter(state, ct, filter) do
+        {:ok, items} -> {:cont, {:ok, acc ++ items}}
+        {:error, _} = error -> {:halt, error}
+      end
+    end)
   rescue
     e -> {:error, Exception.message(e)}
   end
@@ -164,34 +167,39 @@ defmodule Cybernetic.Content.Connectors.Ghost do
   @spec sync(term(), keyword()) :: {:ok, Connector.sync_result()} | {:error, term()}
   @impl Connector
   def sync(state, opts \\ []) do
-    since = Keyword.get(opts, :since)
-    container_server = Keyword.get(opts, :container_server)
+    opts = Keyword.put_new(opts, :run_started_at, DateTime.utc_now())
     tenant_id = Keyword.get(opts, :tenant_id)
 
-    result = %{created: 0, updated: 0, deleted: 0, errors: []}
+    case SyncSupport.container_server(opts) do
+      {:error, :no_container_server} = error ->
+        SyncSupport.record_sync(__MODULE__, state, opts, %{error: "no_container_server"})
+        error
 
-    items =
-      if since do
+      {:ok, container_server} ->
+        since = SyncSupport.since_for(__MODULE__, state, opts)
+
         case get_changes(state, since) do
-          {:ok, items} -> items
-          {:error, _} -> []
-        end
-      else
-        Enum.flat_map(state.content_types, fn ct ->
-          fetch_all_items(state, ct)
-        end)
-      end
+          {:error, reason} ->
+            SyncSupport.record_sync(__MODULE__, state, opts, %{error: inspect(reason)})
+            {:error, reason}
 
-    final_result =
-      Enum.reduce(items, result, fn item, acc ->
-        case process_item(item, container_server, tenant_id) do
-          {:ok, :created} -> %{acc | created: acc.created + 1}
-          {:ok, :updated} -> %{acc | updated: acc.updated + 1}
-          {:error, reason} -> %{acc | errors: [{item.id, reason} | acc.errors]}
-        end
-      end)
+          {:ok, items} ->
+            {result, applied} =
+              SyncSupport.apply_items(items, &process_item(&1, container_server, tenant_id))
 
-    {:ok, final_result}
+            committed =
+              SyncSupport.commit_watermark(__MODULE__, state, opts, applied, result)
+
+            SyncSupport.record_sync(__MODULE__, state, opts, %{
+              created: result.created,
+              updated: result.updated,
+              errors: length(result.errors),
+              token_committed: committed == :ok and not is_nil(tenant_id)
+            })
+
+            {:ok, result}
+        end
+    end
   end
 
   @doc "Clean up any resources held by the connector"
@@ -216,10 +224,13 @@ defmodule Cybernetic.Content.Connectors.Ghost do
 
     case :fuse.ask(@fuse_name, :sync) do
       :ok ->
-        case Req.get(url,
-               headers: headers,
-               receive_timeout: @request_timeout,
-               decode_json: [keys: :strings]
+        case Req.get(
+               url,
+               [
+                 headers: headers,
+                 receive_timeout: @request_timeout,
+                 decode_json: [keys: :strings]
+               ] ++ Connector.req_plug_opts()
              ) do
           {:ok, response} ->
             {:ok, response}
@@ -233,10 +244,13 @@ defmodule Cybernetic.Content.Connectors.Ghost do
         {:error, :circuit_breaker_open}
 
       {:error, :not_found} ->
-        Req.get(url,
-          headers: headers,
-          receive_timeout: @request_timeout,
-          decode_json: [keys: :strings]
+        Req.get(
+          url,
+          [
+            headers: headers,
+            receive_timeout: @request_timeout,
+            decode_json: [keys: :strings]
+          ] ++ Connector.req_plug_opts()
         )
     end
   rescue
@@ -267,24 +281,8 @@ defmodule Cybernetic.Content.Connectors.Ghost do
     end
   end
 
-  @spec fetch_all_items(map(), String.t()) :: [Connector.content_item()]
-  defp fetch_all_items(state, content_type) do
-    fetch_items_page(state, content_type, 1, [])
-  end
-
-  @spec fetch_items_page(map(), String.t(), pos_integer(), [Connector.content_item()]) ::
-          [Connector.content_item()]
-  defp fetch_items_page(state, content_type, page, acc) do
-    items = fetch_content_type_page(state, content_type, page, state.limit)
-
-    if length(items) < state.limit do
-      acc ++ items
-    else
-      fetch_items_page(state, content_type, page + 1, acc ++ items)
-    end
-  end
-
-  @spec fetch_all_with_filter(map(), String.t(), String.t()) :: [Connector.content_item()]
+  @spec fetch_all_with_filter(map(), String.t(), String.t()) ::
+          {:ok, [Connector.content_item()]} | {:error, term()}
   defp fetch_all_with_filter(state, content_type, filter) do
     fetch_filtered_page(state, content_type, filter, 1, [])
   end
@@ -295,7 +293,7 @@ defmodule Cybernetic.Content.Connectors.Ghost do
           String.t(),
           pos_integer(),
           [Connector.content_item()]
-        ) :: [Connector.content_item()]
+        ) :: {:ok, [Connector.content_item()]} | {:error, term()}
   defp fetch_filtered_page(state, content_type, filter, page, acc) do
     params = %{
       page: page,
@@ -313,13 +311,16 @@ defmodule Cybernetic.Content.Connectors.Ghost do
         parsed = Enum.map(items, &parse_item(&1, content_type))
 
         if length(items) < state.limit do
-          acc ++ parsed
+          {:ok, acc ++ parsed}
         else
           fetch_filtered_page(state, content_type, filter, page + 1, acc ++ parsed)
         end
 
-      _ ->
-        acc
+      {:ok, %{status: status}} ->
+        {:error, {:http_error, status}}
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 
@@ -418,7 +419,7 @@ defmodule Cybernetic.Content.Connectors.Ghost do
 
   @spec process_item(Connector.content_item(), module() | nil, String.t() | nil) ::
           {:ok, :created | :updated} | {:error, term()}
-  defp process_item(_item, nil, _tenant_id), do: {:ok, :created}
+  defp process_item(_item, nil, _tenant_id), do: {:error, :no_container_server}
   defp process_item(_item, _server, nil), do: {:error, :no_tenant_id}
 
   defp process_item(item, container_server, tenant_id) do
@@ -450,8 +451,20 @@ defmodule Cybernetic.Content.Connectors.Ghost do
                tenant_id,
                opts
              ) do
-          {:ok, _container} -> {:ok, :created}
-          {:error, reason} -> {:error, reason}
+          {:ok, _container} ->
+            case SyncSupport.purge_prior_versions(
+                   container_server,
+                   tenant_id,
+                   "ghost",
+                   item.id,
+                   container_id
+                 ) do
+              :ok -> {:ok, :created}
+              {:error, reason} -> {:error, {:supersede_failed, reason}}
+            end
+
+          {:error, reason} ->
+            {:error, reason}
         end
 
       {:error, reason} ->
