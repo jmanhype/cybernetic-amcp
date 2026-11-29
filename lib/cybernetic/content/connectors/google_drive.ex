@@ -22,6 +22,9 @@ defmodule Cybernetic.Content.Connectors.GoogleDrive do
 
   @behaviour Cybernetic.Content.Connectors.Connector
 
+  alias Cybernetic.Content.Connectors.SyncSupport
+  alias Cybernetic.Content.SyncLedger
+
   require Logger
 
   alias Cybernetic.Content.Connectors.Connector
@@ -139,48 +142,113 @@ defmodule Cybernetic.Content.Connectors.GoogleDrive do
 
   @impl Connector
   def get_changes(state, _since) do
-    # Google Drive uses page tokens instead of timestamps
-    # The `since` parameter is ignored; we use stored page token
+    # Google Drive uses page tokens instead of timestamps; the
+    # `since` parameter is ignored. This behaviour returns upserts
+    # only — deletion records and the terminal start page token are
+    # sync/2's concern (Phase 4 §3.2).
     with {:ok, state} <- ensure_valid_token(state),
-         {:ok, state} <- ensure_start_page_token(state) do
-      fetch_changes(state, state.start_page_token, [])
+         {:ok, state} <- ensure_start_page_token(state),
+         {:ok, upserts, _deletions, _next_token} <-
+           fetch_changes(state, state.start_page_token, [], []) do
+      {:ok, upserts}
     end
   end
 
   @impl Connector
   def sync(state, opts \\ []) do
-    container_server = Keyword.get(opts, :container_server)
+    opts = Keyword.put_new(opts, :run_started_at, DateTime.utc_now())
     tenant_id = Keyword.get(opts, :tenant_id)
-    incremental = Keyword.get(opts, :incremental, true)
 
-    result = %{created: 0, updated: 0, deleted: 0, errors: []}
+    case SyncSupport.container_server(opts) do
+      {:error, :no_container_server} = error ->
+        SyncSupport.record_sync(__MODULE__, state, opts, %{error: "no_container_server"})
+        error
 
-    items =
-      if incremental do
-        case get_changes(state, DateTime.utc_now()) do
-          {:ok, items} -> items
-          {:error, _} -> []
-        end
-      else
-        # Full sync - list all files
-        fetch_all_files(state)
-      end
+      {:ok, container_server} ->
+        with {:ok, state} <- ensure_valid_token(state),
+             {:ok, state} <- with_ledger_start_token(state, opts) do
+          case fetch_changes(state, state.start_page_token, [], []) do
+            {:error, reason} ->
+              SyncSupport.record_sync(__MODULE__, state, opts, %{error: inspect(reason)})
+              {:error, reason}
 
-    # Process items
-    final_result =
-      Enum.reduce(items, result, fn item, acc ->
-        if item.metadata[:trashed] do
-          %{acc | deleted: acc.deleted + 1}
-        else
-          case process_item(state, item, container_server, tenant_id) do
-            {:ok, :created} -> %{acc | created: acc.created + 1}
-            {:ok, :updated} -> %{acc | updated: acc.updated + 1}
-            {:error, reason} -> %{acc | errors: [{item.id, reason} | acc.errors]}
+            {:ok, upserts, deletions, next_token} ->
+              {result, _applied} =
+                SyncSupport.apply_items(upserts, &process_item(state, &1, container_server, tenant_id))
+
+              case apply_deletions(deletions, container_server, tenant_id) do
+                {:error, reason} ->
+                  SyncSupport.record_sync(__MODULE__, state, opts, %{
+                    created: result.created,
+                    updated: result.updated,
+                    errors: length(result.errors),
+                    error: inspect(reason)
+                  })
+
+                  {:error, {:deletion_failed, reason}}
+
+                {:ok, purged, absent} ->
+                  result = %{result | deleted: purged}
+
+                  committed =
+                    if tenant_id && next_token do
+                      SyncLedger.commit_for(
+                        __MODULE__,
+                        state,
+                        opts,
+                        %{"start_page_token" => next_token},
+                        result
+                      )
+                    else
+                      :ok
+                    end
+
+                  SyncSupport.record_sync(__MODULE__, state, opts, %{
+                    created: result.created,
+                    updated: result.updated,
+                    deleted: purged,
+                    deletions_absent: absent,
+                    errors: length(result.errors),
+                    token_committed: committed == :ok and not is_nil(tenant_id)
+                  })
+
+                  {:ok, result}
+              end
           end
+        else
+          {:error, reason} ->
+            SyncSupport.record_sync(__MODULE__, state, opts, %{error: inspect(reason)})
+            {:error, reason}
         end
-      end)
+    end
+  end
 
-    {:ok, final_result}
+  # The ledger's committed start page token governs when present
+  # (Phase 4 §3.2, advisory A9): state.start_page_token becomes a
+  # within-run cache of the ledger value. Without a ledger token the
+  # state's token — or a freshly fetched one — starts the walk.
+  @spec with_ledger_start_token(map(), keyword()) :: {:ok, map()} | {:error, term()}
+  defp with_ledger_start_token(state, opts) do
+    case SyncLedger.fetch_for(__MODULE__, state, opts) do
+      {:ok, %{"start_page_token" => token}} when is_binary(token) ->
+        {:ok, %{state | start_page_token: token}}
+
+      _ ->
+        ensure_start_page_token(state)
+    end
+  end
+
+  @spec apply_deletions([map()], GenServer.server(), String.t() | nil) ::
+          {:ok, non_neg_integer(), non_neg_integer()} | {:error, term()}
+  defp apply_deletions(_deletions, _server, nil), do: {:ok, 0, 0}
+
+  defp apply_deletions(deletions, server, tenant_id) do
+    Enum.reduce_while(deletions, {:ok, 0, 0}, fn deletion, {:ok, purged, absent} ->
+      case SyncSupport.purge_source(server, tenant_id, "google_drive", deletion.id) do
+        {:ok, p, a} -> {:cont, {:ok, purged + p, absent + a}}
+        {:error, _} = error -> {:halt, error}
+      end
+    end)
   end
 
   @impl Connector
@@ -257,10 +325,13 @@ defmodule Cybernetic.Content.Connectors.GoogleDrive do
   defp make_request(state, url) do
     headers = [{"authorization", "Bearer #{state.access_token}"}]
 
-    Req.get(url,
-      headers: headers,
-      receive_timeout: @request_timeout,
-      decode_json: [keys: :strings]
+    Req.get(
+      url,
+      [
+        headers: headers,
+        receive_timeout: @request_timeout,
+        decode_json: [keys: :strings]
+      ] ++ Connector.req_plug_opts()
     )
   rescue
     e -> {:error, Exception.message(e)}
@@ -373,9 +444,13 @@ defmodule Cybernetic.Content.Connectors.GoogleDrive do
     end
   end
 
-  @spec fetch_changes(map(), String.t(), [Connector.content_item()]) ::
-          {:ok, [Connector.content_item()]} | {:error, term()}
-  defp fetch_changes(state, page_token, acc) do
+  # The changes walk (Phase 4 §3.2). Returns upserts, deletion
+  # records, and the terminal page's newStartPageToken — the token
+  # the caller commits to the ledger on success. Removed changes and
+  # trashed files are deletion records, never counts.
+  @spec fetch_changes(map(), String.t(), [Connector.content_item()], [map()]) ::
+          {:ok, [Connector.content_item()], [map()], String.t() | nil} | {:error, term()}
+  defp fetch_changes(state, page_token, acc, deletions) do
     params = %{
       pageToken: page_token,
       pageSize: state.page_size,
@@ -391,23 +466,35 @@ defmodule Cybernetic.Content.Connectors.GoogleDrive do
       {:ok, %{status: 200, body: body}} ->
         changes = Map.get(body, "changes", [])
 
-        items =
-          changes
-          |> Enum.filter(&(&1["file"] != nil))
-          |> Enum.map(&parse_file(&1["file"]))
+        {upserts, page_deletions} =
+          Enum.reduce(changes, {[], []}, fn change, {upserts, deletions} ->
+            cond do
+              change["removed"] == true ->
+                {upserts, [%{id: change["fileId"]} | deletions]}
 
-        new_acc = acc ++ items
+              change["file"] == nil ->
+                {upserts, deletions}
+
+              change["file"]["trashed"] == true ->
+                {upserts, [%{id: change["file"]["id"]} | deletions]}
+
+              true ->
+                {[parse_file(change["file"]) | upserts], deletions}
+            end
+          end)
+
+        new_acc = acc ++ Enum.reverse(upserts)
+        new_deletions = deletions ++ Enum.reverse(page_deletions)
 
         case body do
           %{"nextPageToken" => next_token} ->
-            fetch_changes(state, next_token, new_acc)
+            fetch_changes(state, next_token, new_acc, new_deletions)
 
-          %{"newStartPageToken" => _new_token} ->
-            # Done - could store new_token for next sync
-            {:ok, new_acc}
+          %{"newStartPageToken" => new_token} ->
+            {:ok, new_acc, new_deletions, new_token}
 
           _ ->
-            {:ok, new_acc}
+            {:ok, new_acc, new_deletions, nil}
         end
 
       {:ok, %{status: status}} ->
@@ -418,31 +505,9 @@ defmodule Cybernetic.Content.Connectors.GoogleDrive do
     end
   end
 
-  @spec fetch_all_files(map()) :: [Connector.content_item()]
-  defp fetch_all_files(state) do
-    fetch_files_page(state, state.folder_id, nil, [])
-  end
-
-  @spec fetch_files_page(map(), String.t(), String.t() | nil, [Connector.content_item()]) ::
-          [Connector.content_item()]
-  defp fetch_files_page(state, folder_id, page_token, acc) do
-    case list_content(state, folder_id: folder_id, page_token: page_token) do
-      {:ok, items} when items != [] ->
-        # Note: Would need to track nextPageToken from response
-        # Simplified: just return first page
-        acc ++ items
-
-      {:ok, []} ->
-        acc
-
-      {:error, _} ->
-        acc
-    end
-  end
-
   @spec process_item(map(), Connector.content_item(), module() | nil, String.t() | nil) ::
           {:ok, :created | :updated} | {:error, term()}
-  defp process_item(_state, _item, nil, _tenant_id), do: {:ok, :created}
+  defp process_item(_state, _item, nil, _tenant_id), do: {:error, :no_container_server}
   defp process_item(_state, _item, _server, nil), do: {:error, :no_tenant_id}
 
   defp process_item(state, item, container_server, tenant_id) do
@@ -481,15 +546,27 @@ defmodule Cybernetic.Content.Connectors.GoogleDrive do
           {:ok, :updated}
 
         {:error, :not_found} ->
-          # Create new container
+          # Create new container, then supersede any prior version
           case Cybernetic.Content.SemanticContainer.create(
                  container_server,
                  content,
                  tenant_id,
                  opts
                ) do
-            {:ok, _container} -> {:ok, :created}
-            {:error, reason} -> {:error, reason}
+            {:ok, _container} ->
+              case SyncSupport.purge_prior_versions(
+                     container_server,
+                     tenant_id,
+                     "google_drive",
+                     item.id,
+                     container_id
+                   ) do
+                :ok -> {:ok, :created}
+                {:error, reason} -> {:error, {:supersede_failed, reason}}
+              end
+
+            {:error, reason} ->
+              {:error, reason}
           end
 
         {:error, reason} ->
