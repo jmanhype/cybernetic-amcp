@@ -24,6 +24,34 @@ defmodule Cybernetic.Intelligence.Zombie.Detector do
   a process's behalf is not liveness evidence for that process,
   and tick-less processes are simply not in the starter set.
 
+  ## Node level (Phase 5 §3.3, WC gate G2 — branch 2)
+
+  The detector also keeps the arrival bookkeeping for cluster
+  heartbeats: it subscribes to the `"cluster:heartbeat"` PubSub
+  topic, records each peer's last heartbeat arrival on the
+  monotonic clock (`:erlang.monotonic_time(:millisecond)` —
+  LamportClock is not the substrate; it counts events, it does
+  not timestamp arrivals, and it does not boot in AMQP-disabled
+  deployments), and marks a member of `Node.list()` whose
+  arrivals fall silent past `node_timeout_ms` as `:node_suspect`
+  (audit entry; cleared with `:node_recovered` when arrivals
+  resume). Suspect marking is bookkeeping only — there is
+  deliberately **no routing exclusion and no re-sharding**
+  behind it (named non-goals of the phase).
+
+  **Production fact, stated plainly:** as this system is
+  actually configured, cluster membership is permanently empty
+  on the deployment VM — the configured libcluster Gossip
+  discovery never forms a cluster there (WC P1: the configured
+  cluster did not form; a raw `Node.connect/1` succeeds, so the
+  gap is the discovery configuration, not distribution
+  itself). `Node.list()` is therefore empty in production as
+  configured, and the node level sits idle until a separate
+  topology ruling changes that. The bars for this level are
+  proven against a two-instance in-VM simulation (heartbeats
+  over the real PubSub topic, silence by stopping one
+  instance's broadcasts) and say so.
+
   ## Detection bounds (starter settings)
 
   The progress horizon is its own config (`progress_timeout_ms`,
@@ -243,6 +271,28 @@ defmodule Cybernetic.Intelligence.Zombie.Detector do
     GenServer.call(server, {:restart_zombie, pid})
   end
 
+  @doc "Nodes currently marked suspect by the node level."
+  @spec node_suspects(GenServer.server()) :: [node()]
+  def node_suspects(server \\ __MODULE__) do
+    GenServer.call(server, :node_suspects)
+  end
+
+  @doc "Last recorded heartbeat arrival (monotonic ms) per node."
+  @spec node_arrivals(GenServer.server()) :: %{node() => integer()}
+  def node_arrivals(server \\ __MODULE__) do
+    GenServer.call(server, :node_arrivals)
+  end
+
+  @doc """
+  Simulation seam (bars are simulation-scoped, §3.3): replace
+  the membership view (`Node.list()`) the suspect evaluation
+  runs against. Pass `nil` to return to the real membership.
+  """
+  @spec simulate_membership(GenServer.server(), [node()] | nil) :: :ok
+  def simulate_membership(server, nodes) do
+    GenServer.call(server, {:simulate_membership, nodes})
+  end
+
   @doc "Get statistics"
   @spec stats(keyword()) :: map()
   def stats(opts \\ []) do
@@ -270,6 +320,13 @@ defmodule Cybernetic.Intelligence.Zombie.Detector do
   def init(opts) do
     Logger.info("Zombie Detector starting")
 
+    node_heartbeat = Keyword.get(opts, :node_heartbeat, false)
+
+    if node_heartbeat do
+      Phoenix.PubSub.subscribe(Cybernetic.PubSub, "cluster:heartbeat")
+      Process.send_after(self(), :node_heartbeat_tick, 250)
+    end
+
     state = %{
       processes: %{},
       check_interval: Keyword.get(opts, :check_interval_ms, @default_check_interval_ms),
@@ -281,7 +338,19 @@ defmodule Cybernetic.Intelligence.Zombie.Detector do
         zombies_detected: 0,
         processes_restarted: 0,
         heartbeats_received: 0
-      }
+      },
+      # Phase 5 §3.3 node level: arrival bookkeeping on the
+      # monotonic clock; identity used in heartbeat payloads
+      # (Node.self() in production; simulated names in the
+      # two-instance bars).
+      node_heartbeat: node_heartbeat,
+      node_name: Keyword.get(opts, :node_name, Node.self()),
+      node_timeout_ms: Keyword.get(opts, :node_timeout_ms, @default_timeout_ms),
+      node_heartbeat_interval_ms: Keyword.get(opts, :node_heartbeat_interval_ms, 5_000),
+      node_arrivals: %{},
+      node_suspects: MapSet.new(),
+      membership_override: nil,
+      node_started_at: System.monotonic_time(:millisecond)
     }
 
     attach_work_handlers()
@@ -426,6 +495,18 @@ defmodule Cybernetic.Intelligence.Zombie.Detector do
   end
 
   @impl true
+  def handle_call(:node_suspects, _from, state) do
+    {:reply, MapSet.to_list(state.node_suspects), state}
+  end
+
+  def handle_call(:node_arrivals, _from, state) do
+    {:reply, state.node_arrivals, state}
+  end
+
+  def handle_call({:simulate_membership, nodes}, _from, state) do
+    {:reply, :ok, %{state | membership_override: nodes}}
+  end
+
   def handle_call(:stats, _from, state) do
     stats =
       state.stats
@@ -494,6 +575,41 @@ defmodule Cybernetic.Intelligence.Zombie.Detector do
       end
 
     {:noreply, new_state}
+  end
+
+  @impl true
+  def handle_info({:node_heartbeat, from_node, _wall_ms}, state)
+      when from_node == state.node_name do
+    # Own broadcast heard back over the topic — not a peer.
+    {:noreply, state}
+  end
+
+  def handle_info({:node_heartbeat, from_node, _wall_ms}, state) do
+    now = :erlang.monotonic_time(:millisecond)
+    state = %{state | node_arrivals: Map.put(state.node_arrivals, from_node, now)}
+
+    state =
+      if MapSet.member?(state.node_suspects, from_node) do
+        Logger.info("Node #{inspect(from_node)} heartbeat resumed — suspect cleared")
+        record_node_audit(:node_recovered, from_node, now, state)
+        %{state | node_suspects: MapSet.delete(state.node_suspects, from_node)}
+      else
+        state
+      end
+
+    {:noreply, state}
+  end
+
+  def handle_info(:node_heartbeat_tick, state) do
+    Phoenix.PubSub.broadcast(
+      Cybernetic.PubSub,
+      "cluster:heartbeat",
+      {:node_heartbeat, state.node_name, System.system_time(:millisecond)}
+    )
+
+    state = evaluate_node_suspects(state)
+    Process.send_after(self(), :node_heartbeat_tick, state.node_heartbeat_interval_ms)
+    {:noreply, state}
   end
 
   @impl true
@@ -676,6 +792,48 @@ defmodule Cybernetic.Intelligence.Zombie.Detector do
   @spec count_by_state(map(), process_state()) :: non_neg_integer()
   defp count_by_state(processes, state) do
     Enum.count(processes, fn {_pid, p} -> p.state == state end)
+  end
+
+  # A member is suspect when its arrivals (or, before the
+  # first arrival, this detector's own start) are older than
+  # node_timeout_ms. Members that leave the membership view
+  # are forgotten silently — no verdict either way.
+  @spec evaluate_node_suspects(map()) :: map()
+  defp evaluate_node_suspects(state) do
+    now = :erlang.monotonic_time(:millisecond)
+    members = state.membership_override || Node.list()
+    member_set = MapSet.new(members)
+
+    arrivals = Map.take(state.node_arrivals, members)
+    suspects = MapSet.intersection(state.node_suspects, member_set)
+
+    suspects =
+      Enum.reduce(members, suspects, fn node, acc ->
+        last = Map.get(arrivals, node, state.node_started_at)
+
+        if now - last > state.node_timeout_ms and not MapSet.member?(acc, node) do
+          Logger.warning("Node #{inspect(node)} silent — marked suspect")
+          record_node_audit(:node_suspect, node, now, state)
+          MapSet.put(acc, node)
+        else
+          acc
+        end
+      end)
+
+    %{state | node_arrivals: arrivals, node_suspects: suspects}
+  end
+
+  @spec record_node_audit(:node_suspect | :node_recovered, node(), integer(), map()) :: :ok
+  defp record_node_audit(type, node, now, state) do
+    last = Map.get(state.node_arrivals, node)
+
+    Cybernetic.Audit.Log.record(type, %{
+      node: to_string(node),
+      last_arrival_age_ms: if(last, do: now - last, else: nil),
+      node_timeout_ms: state.node_timeout_ms
+    })
+
+    :ok
   end
 
   defp schedule_check(interval) do

@@ -387,7 +387,18 @@ defmodule Cybernetic.Application do
   # 20 s), decoupled from the heartbeat timeout. Overridable via
   # `config :cybernetic, :zombie_detector, ...`.
   defp zombie_detector_opts do
-    defaults = [default_timeout_ms: 20_000, check_interval_ms: 5_000, progress_timeout_ms: 20_000]
+    defaults = [
+      default_timeout_ms: 20_000,
+      check_interval_ms: 5_000,
+      progress_timeout_ms: 20_000,
+      # Phase 5 §3.3 node level: heartbeat over the
+      # cluster:heartbeat topic (idle while membership is
+      # empty, which is the production state as configured).
+      node_heartbeat: true,
+      node_timeout_ms: 20_000,
+      node_heartbeat_interval_ms: 5_000
+    ]
+
     Keyword.merge(defaults, Application.get_env(:cybernetic, :zombie_detector, []))
   end
 
