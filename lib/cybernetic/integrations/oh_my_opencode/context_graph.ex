@@ -53,7 +53,12 @@ defmodule Cybernetic.Integrations.OhMyOpencode.ContextGraph do
   use GenServer
   require Logger
 
-  # Note: We use simple maps instead of BeliefSet GenServer for simplicity
+  # Note: this module deliberately keeps simple local maps
+  # instead of the BeliefSet GenServer. BeliefSet exists, is
+  # booted standalone in the application tree, and syncs
+  # across nodes (Phase 5); the local maps here are a
+  # deliberate simplification for tenant graph data, not a
+  # substitute belief store.
 
   @pubsub Cybernetic.PubSub
   @graph_topic "context_graph"
@@ -391,7 +396,12 @@ defmodule Cybernetic.Integrations.OhMyOpencode.ContextGraph do
           stats: update_stats(state.stats, :edge_removed)
       }
 
-      broadcast_change(state.tenant_id, :edge_removed, %{from: from_id, to: to_id, type: edge_type})
+      broadcast_change(state.tenant_id, :edge_removed, %{
+        from: from_id,
+        to: to_id,
+        type: edge_type
+      })
+
       {:reply, :ok, new_state}
     else
       {:reply, {:error, :not_found}, state}
@@ -525,7 +535,9 @@ defmodule Cybernetic.Integrations.OhMyOpencode.ContextGraph do
 
           existing ->
             existing_time = existing.updated_at || existing.created_at
-            incoming_time = Map.get(node, :updated_at) || Map.get(node, "updated_at") || DateTime.utc_now()
+
+            incoming_time =
+              Map.get(node, :updated_at) || Map.get(node, "updated_at") || DateTime.utc_now()
 
             if DateTime.compare(incoming_time, existing_time) == :gt do
               Map.put(acc, node_id, normalize_node(node))
@@ -674,7 +686,16 @@ defmodule Cybernetic.Integrations.OhMyOpencode.ContextGraph do
     new_visited = Enum.reduce(filtered, visited, &MapSet.put(&2, &1))
     new_acc = nodes ++ acc
 
-    do_traverse(state, filtered, depth - 1, edge_types, node_types, direction, new_visited, new_acc)
+    do_traverse(
+      state,
+      filtered,
+      depth - 1,
+      edge_types,
+      node_types,
+      direction,
+      new_visited,
+      new_acc
+    )
   end
 
   defp find_connected(state, node_id, edge_types, direction) do
@@ -757,6 +778,7 @@ defmodule Cybernetic.Integrations.OhMyOpencode.ContextGraph do
   end
 
   defp normalize_atom(value) when is_atom(value), do: value
+
   defp normalize_atom(value) when is_binary(value) do
     String.to_existing_atom(value)
   rescue
