@@ -103,6 +103,16 @@ defmodule Cybernetic.VSM.System5.ReviewCycle do
 
     if Keyword.get(opts, :schedule, true) and interval_ms > 0 do
       Process.send_after(self(), :review_tick, interval_ms)
+
+      # Phase 5 (§3.1): Class H self-registration with the Zombie
+      # Detector — heartbeat-only, judged on heartbeat + memory
+      # with a timeout sized to this cycle's own tick (2x the
+      # interval). Best-effort; never crashes this init.
+      Cybernetic.Intelligence.Zombie.Detector.register_self(%{
+        name: "ReviewCycle",
+        class: :heartbeat,
+        timeout_ms: interval_ms * 2
+      })
     end
 
     {:ok, state}
@@ -116,6 +126,10 @@ defmodule Cybernetic.VSM.System5.ReviewCycle do
 
   @impl true
   def handle_info(:review_tick, state) do
+    # Phase 5 (§3.1): the tick itself is this singleton's liveness
+    # evidence for its Class H registration.
+    Cybernetic.Intelligence.Zombie.Detector.heartbeat_self()
+
     {_report, state} = execute_cycle(state, [])
     Process.send_after(self(), :review_tick, state.interval_ms)
     {:noreply, state}

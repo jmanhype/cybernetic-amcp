@@ -27,8 +27,7 @@ defmodule Cybernetic.Intelligence.CEP.WorkflowHooks do
   ## Phase 3 (§5): shadow discipline
 
   This module is wired standalone (its own child spec in
-  application.ex, full tree only — never via Intelligence.Supervisor,
-  whose fate rides with Cluster 3) as the review loop's trigger
+  application.ex, full tree only) as the review loop's trigger
   surface, with the same discipline as rules and policies:
 
   - Hooks are **born in shadow**: matches are recorded as

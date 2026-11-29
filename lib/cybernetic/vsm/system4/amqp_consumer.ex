@@ -28,7 +28,27 @@ defmodule Cybernetic.VSM.System4.AMQPConsumer do
 
   def init(_opts) do
     send(self(), :connect)
+
+    # Phase 5 (§3.1): Class P self-registration with the Zombie
+    # Detector — best-effort, never crashes this init. Progress is
+    # attributed from this consumer's work telemetry by system
+    # atom; heartbeats from this process's own loop (below) are
+    # its liveness evidence.
+    Cybernetic.Intelligence.Zombie.Detector.register_self(%{
+      name: inspect(__MODULE__),
+      class: :progress,
+      system: :system4
+    })
+
+    Process.send_after(self(), :zombie_heartbeat, 5_000)
+
     {:ok, %{channel: nil, consumer_tag: nil}}
+  end
+
+  def handle_info(:zombie_heartbeat, state) do
+    Cybernetic.Intelligence.Zombie.Detector.heartbeat_self()
+    Process.send_after(self(), :zombie_heartbeat, 5_000)
+    {:noreply, state}
   end
 
   def handle_info(:connect, state) do

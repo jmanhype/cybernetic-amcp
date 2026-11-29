@@ -182,14 +182,26 @@ defmodule Cybernetic.Application do
                {Cybernetic.Goldrush.Engine, []},
                Cybernetic.Core.Goldrush.Pipeline,
                # CEP Workflow Hooks (Phase 3 §5): wired standalone,
-               # full tree only — never via Intelligence.Supervisor
-               # (unbootable as a unit; its fate rides with
-               # Cluster 3). Hooks are born in shadow; see
+               # full tree only. Hooks are born in shadow; see
                # WorkflowHooks' moduledoc.
                {Cybernetic.Intelligence.CEP.WorkflowHooks, []},
                # HookFeed (Phase 3 §5): the telemetry adapter
                # feeding Engine rule-match transitions to the hooks.
                {Cybernetic.Intelligence.CEP.HookFeed, []},
+               # Zombie Detector (Phase 5 §2/§3): booted standalone
+               # after the intelligence layer supervisor's
+               # dissolution (Cluster 3, D1). Starter timeouts §3.1:
+               # heartbeat 20 s, check 5 s, decoupled progress
+               # horizon 20 s. Verdicts are shadow-only audit
+               # entries; nothing acts on them (D2).
+               {Cybernetic.Intelligence.Zombie.Detector, zombie_detector_opts()},
+               # BeliefSet CRDT (Phase 5 §2): booted standalone
+               # with the stable, config-derived node identity
+               # (G3) — never Utils.generate_node_id/0, whose
+               # per-boot random suffix would orphan its stamps,
+               # clock keys, and (from branch 4) its snapshot.
+               {Cybernetic.Intelligence.CRDT.BeliefSet,
+                node_id: Cybernetic.Intelligence.NodeIdentity.id()},
                # Central Aggregator (must be before S4 Bridge)
                {Cybernetic.Core.Aggregator.CentralAggregator, []},
                # S5 SOP Engine (must be before S4 Bridge so it can receive messages)
@@ -366,6 +378,17 @@ defmodule Cybernetic.Application do
     else
       []
     end
+  end
+
+  # Zombie Detector starter-set options (Phase 5 §3.1): the
+  # bounds Issue #16 prices — heartbeat timeout 20 s and check
+  # interval 5 s put the no-heartbeat verdict at ≈25 s; the
+  # progress horizon is its own config (progress_timeout_ms,
+  # 20 s), decoupled from the heartbeat timeout. Overridable via
+  # `config :cybernetic, :zombie_detector, ...`.
+  defp zombie_detector_opts do
+    defaults = [default_timeout_ms: 20_000, check_interval_ms: 5_000, progress_timeout_ms: 20_000]
+    Keyword.merge(defaults, Application.get_env(:cybernetic, :zombie_detector, []))
   end
 
   # The audit log (Phase 1, IP-27): the system's record-keeper. It
