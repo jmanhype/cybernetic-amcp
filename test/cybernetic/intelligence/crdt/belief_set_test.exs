@@ -48,8 +48,12 @@ defmodule Cybernetic.Intelligence.CRDT.BeliefSetTest do
   describe "get/2" do
     test "retrieves added belief" do
       :ok = BeliefSet.add("mykey", %{data: 123}, server: :test_beliefs)
-      {:ok, value} = BeliefSet.get("mykey", server: :test_beliefs)
+
+      {:ok, %{value: value, confidence: confidence}} =
+        BeliefSet.get("mykey", server: :test_beliefs)
+
       assert value == %{data: 123}
+      assert confidence == 1.0
     end
 
     test "returns error for non-existent belief" do
@@ -82,7 +86,12 @@ defmodule Cybernetic.Intelligence.CRDT.BeliefSetTest do
       :ok = BeliefSet.add("c", 3, server: :test_beliefs)
 
       beliefs = BeliefSet.get_all(server: :test_beliefs)
-      assert beliefs == %{"a" => 1, "b" => 2, "c" => 3}
+
+      assert beliefs == %{
+               "a" => %{value: 1, confidence: 1.0},
+               "b" => %{value: 2, confidence: 1.0},
+               "c" => %{value: 3, confidence: 1.0}
+             }
     end
 
     test "excludes tombstoned beliefs" do
@@ -91,7 +100,7 @@ defmodule Cybernetic.Intelligence.CRDT.BeliefSetTest do
       :ok = BeliefSet.remove("removed", server: :test_beliefs)
 
       beliefs = BeliefSet.get_all(server: :test_beliefs)
-      assert beliefs == %{"active" => 1}
+      assert beliefs == %{"active" => %{value: 1, confidence: 1.0}}
     end
   end
 
@@ -156,8 +165,10 @@ defmodule Cybernetic.Intelligence.CRDT.BeliefSetTest do
             id: "remote_key",
             value: "remote_value",
             added_by: "remote_node",
-            added_at: 1,
+            added_at: {1, "remote_node"},
             added_timestamp: System.system_time(:millisecond),
+            confidence: 1.0,
+            updated_at_ms: System.system_time(:millisecond),
             tombstone: false,
             removed_at: nil,
             removed_timestamp: nil
@@ -167,7 +178,7 @@ defmodule Cybernetic.Intelligence.CRDT.BeliefSetTest do
       }
 
       assert :ok = BeliefSet.merge_delta(remote_delta, server: :test_beliefs)
-      {:ok, value} = BeliefSet.get("remote_key", server: :test_beliefs)
+      {:ok, %{value: value}} = BeliefSet.get("remote_key", server: :test_beliefs)
       assert value == "remote_value"
     end
 
@@ -186,9 +197,11 @@ defmodule Cybernetic.Intelligence.CRDT.BeliefSetTest do
             id: "conflict",
             value: "remote",
             added_by: "remote",
-            # Higher version wins
-            added_at: 5,
+            # Higher stamp wins
+            added_at: {5, "remote"},
             added_timestamp: System.system_time(:millisecond),
+            confidence: 1.0,
+            updated_at_ms: System.system_time(:millisecond),
             tombstone: false,
             removed_at: nil,
             removed_timestamp: nil
@@ -199,8 +212,8 @@ defmodule Cybernetic.Intelligence.CRDT.BeliefSetTest do
 
       :ok = BeliefSet.merge_delta(remote_delta, server: :test_beliefs)
 
-      {:ok, value} = BeliefSet.get("conflict", server: :test_beliefs)
-      # Remote wins due to higher version
+      {:ok, %{value: value}} = BeliefSet.get("conflict", server: :test_beliefs)
+      # Remote wins due to higher stamp
       assert value == "remote"
     end
   end
