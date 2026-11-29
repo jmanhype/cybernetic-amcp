@@ -3,7 +3,13 @@ defmodule Cybernetic.VSM.System4.Memory do
   Conversation memory for S4 Intelligence Hub.
 
   Maintains context across episode interactions using an ETS-backed
-  sliding window memory with semantic chunking and CRDT synchronization.
+  sliding window memory with semantic chunking.
+
+  There is no CRDT synchronization: an earlier version of this
+  moduledoc claimed it on the strength of a TODO comment in
+  broadcast_memory_update/2. That claim is struck (Phase 4 §6.3);
+  whether S4 memory should sync at all is Cluster 3's question,
+  not a roadmap entry here.
   """
 
   use GenServer
@@ -142,7 +148,7 @@ defmodule Cybernetic.VSM.System4.Memory do
     new_context = manage_context_window(context ++ [entry])
     new_contexts = Map.put(state.contexts, episode_id, new_context)
 
-    # Broadcast to CRDT for distributed sync
+    # No CRDT broadcast exists behind this call (§6.3).
     broadcast_memory_update(episode_id, entry)
 
     # Update stats
@@ -377,26 +383,12 @@ defmodule Cybernetic.VSM.System4.Memory do
 
   defp estimate_tokens(_), do: 0
 
-  defp broadcast_memory_update(episode_id, entry) do
-    # Broadcast to CRDT for distributed sync
-    _message = %{
-      type: :memory_update,
-      episode_id: episode_id,
-      entry: entry,
-      node: node()
-    }
-
-    # TODO: Implement CRDT integration when ContextGraph.add_event/3 is available
-    # Cybernetic.Core.CRDT.ContextGraph.add_event(
-    #   "s4_memory",
-    #   episode_id,
-    #   message
-    # )
-    :ok
-  rescue
-    # Fail silently if CRDT not available
-    _ -> :ok
-  end
+  # No-op by design (Phase 4 §6.3): there is no CRDT integration
+  # behind this call and none is scheduled here. The function is
+  # kept so the store path's shape is stable; it records nothing
+  # and broadcasts nothing. S4 memory synchronization, if it is
+  # ever built, is Cluster 3's question.
+  defp broadcast_memory_update(_episode_id, _entry), do: :ok
 
   defp update_cache_stats(state, hit?) do
     if hit? do
