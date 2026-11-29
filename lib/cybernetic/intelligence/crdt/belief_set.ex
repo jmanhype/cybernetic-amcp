@@ -1,25 +1,44 @@
 defmodule Cybernetic.Intelligence.CRDT.BeliefSet do
   @moduledoc """
-  Delta-state CRDT for belief propagation across distributed nodes.
+  A convergent belief store: an **LWW element set** with delta
+  propagation across distributed nodes.
 
-  Implements an OR-Set (Observed-Remove Set) with:
-  - Add/remove operations with causal ordering
-  - Delta propagation for efficient sync
-  - Tombstone garbage collection
-  - Conflict-free merging
+  Phase 5 (Cluster 3, §4.1-4.2, WC gate G7): the semantics are
+  named honestly. Every entry's write stamp is a lexicographic
+  `{counter, node_id}` pair (counter = the origin node's local
+  write version, node_id = its stable identity), and conflicts
+  resolve per element by last-writer-wins under that total
+  order: every replica given the same entries resolves every
+  conflict identically, regardless of arrival order. This is
+  **not an OR-Set** — a concurrent, never-observed add can be
+  killed by a higher-stamped remove (add-wins would preserve
+  it); that loss is accepted and stated, per the Phase 5
+  ruling. (The pre-Phase-5 code compared bare per-node counters
+  across nodes, which is not an ordering at all, and could
+  diverge permanently — proven by execution in the WC pass,
+  probe P2.)
+
+  Beliefs carry **confidence** (0.0-1.0, set at `add`, refreshed
+  by re-`add`), and **decay is computed at read, never written**:
+  reads return each belief with its effective confidence
+  `confidence * 0.5^(age / half_life)` when a `half_life_ms` is
+  configured. Stored state is never mutated by decay, so merge
+  order stays unobservable.
 
   ## Usage
 
       # Create belief set for a node
       {:ok, _} = BeliefSet.start_link(node_id: "node_1")
 
-      # Add a belief
+      # Add a belief (optionally with confidence)
       :ok = BeliefSet.add("user_preference", %{theme: "dark"})
+      :ok = BeliefSet.add("user_mood", "calm", confidence: 0.8)
 
       # Remove a belief
       :ok = BeliefSet.remove("user_preference")
 
-      # Get current beliefs
+      # Get beliefs (value + effective confidence)
+      {:ok, %{value: v, confidence: c}} = BeliefSet.get("user_mood")
       beliefs = BeliefSet.get_all()
 
       # Get delta since version
@@ -38,14 +57,18 @@ defmodule Cybernetic.Intelligence.CRDT.BeliefSet do
   @type version :: non_neg_integer()
   @type node_id :: String.t()
 
+  @type stamp :: {version(), node_id()}
+
   @type belief_entry :: %{
           id: belief_id(),
           value: term(),
           added_by: node_id(),
-          added_at: version(),
+          added_at: stamp(),
           added_timestamp: non_neg_integer(),
+          confidence: float(),
+          updated_at_ms: non_neg_integer(),
           tombstone: boolean(),
-          removed_at: version() | nil,
+          removed_at: stamp() | nil,
           removed_timestamp: non_neg_integer() | nil
         }
 
@@ -74,11 +97,18 @@ defmodule Cybernetic.Intelligence.CRDT.BeliefSet do
     GenServer.start_link(__MODULE__, opts, name: name)
   end
 
-  @doc "Add a belief to the set"
+  @doc """
+  Add a belief to the set. Re-adding an existing id is a
+  re-assertion: it refreshes the value, the confidence, and the
+  decay timestamp, under a new write stamp.
+
+  Options: `:server`, `:confidence` (0.0-1.0, default 1.0).
+  """
   @spec add(belief_id(), term(), keyword()) :: :ok | {:error, term()}
   def add(id, value, opts \\ []) do
     server = Keyword.get(opts, :server, __MODULE__)
-    GenServer.call(server, {:add, id, value})
+    confidence = Keyword.get(opts, :confidence, 1.0)
+    GenServer.call(server, {:add, id, value, confidence})
   end
 
   @doc "Remove a belief from the set"
@@ -88,18 +118,26 @@ defmodule Cybernetic.Intelligence.CRDT.BeliefSet do
     GenServer.call(server, {:remove, id})
   end
 
-  @doc "Get a specific belief"
-  @spec get(belief_id(), keyword()) :: {:ok, term()} | {:error, :not_found}
+  @doc """
+  Get a specific belief, with its effective (decayed)
+  confidence. Options: `:server`, `:now_ms` (the read clock —
+  the decay injection seam; defaults to the wall clock).
+  """
+  @spec get(belief_id(), keyword()) ::
+          {:ok, %{value: term(), confidence: float()}} | {:error, :not_found}
   def get(id, opts \\ []) do
     server = Keyword.get(opts, :server, __MODULE__)
-    GenServer.call(server, {:get, id})
+    GenServer.call(server, {:get, id, Keyword.get(opts, :now_ms)})
   end
 
-  @doc "Get all active beliefs"
-  @spec get_all(keyword()) :: %{belief_id() => term()}
+  @doc """
+  Get all active beliefs, each with its effective (decayed)
+  confidence. Options: `:server`, `:now_ms` (see `get/2`).
+  """
+  @spec get_all(keyword()) :: %{belief_id() => %{value: term(), confidence: float()}}
   def get_all(opts \\ []) do
     server = Keyword.get(opts, :server, __MODULE__)
-    GenServer.call(server, :get_all)
+    GenServer.call(server, {:get_all, Keyword.get(opts, :now_ms)})
   end
 
   @doc "Check if belief exists"
@@ -156,6 +194,8 @@ defmodule Cybernetic.Intelligence.CRDT.BeliefSet do
       version_index: version_index,
       max_beliefs: Keyword.get(opts, :max_beliefs, @max_beliefs),
       max_value_size: Keyword.get(opts, :max_value_size, @max_value_size),
+      half_life_ms: Keyword.get(opts, :half_life_ms),
+      confidence_floor: Keyword.get(opts, :confidence_floor, 0.5),
       stats: %{
         adds: 0,
         removes: 0,
@@ -173,7 +213,7 @@ defmodule Cybernetic.Intelligence.CRDT.BeliefSet do
   end
 
   @impl true
-  def handle_call({:add, id, value}, _from, state) do
+  def handle_call({:add, id, value, confidence}, _from, state) do
     # Validate value size
     value_size = estimate_term_size(value)
 
@@ -186,7 +226,7 @@ defmodule Cybernetic.Intelligence.CRDT.BeliefSet do
         {:reply, {:error, :max_beliefs_reached}, state}
 
       true ->
-        do_add(state, id, value)
+        do_add(state, id, value, confidence)
     end
   end
 
@@ -206,7 +246,7 @@ defmodule Cybernetic.Intelligence.CRDT.BeliefSet do
         updated_entry = %{
           entry
           | tombstone: true,
-            removed_at: new_version,
+            removed_at: {new_version, state.node_id},
             removed_timestamp: now_ms
         }
 
@@ -232,7 +272,7 @@ defmodule Cybernetic.Intelligence.CRDT.BeliefSet do
   end
 
   @impl true
-  def handle_call({:get, id}, _from, state) do
+  def handle_call({:get, id, now_ms}, _from, state) do
     case Map.get(state.beliefs, id) do
       nil ->
         {:reply, {:error, :not_found}, state}
@@ -241,16 +281,16 @@ defmodule Cybernetic.Intelligence.CRDT.BeliefSet do
         {:reply, {:error, :not_found}, state}
 
       entry ->
-        {:reply, {:ok, entry.value}, state}
+        {:reply, {:ok, read_view(entry, state, now_ms)}, state}
     end
   end
 
   @impl true
-  def handle_call(:get_all, _from, state) do
+  def handle_call({:get_all, now_ms}, _from, state) do
     active =
       state.beliefs
       |> Enum.reject(fn {_id, entry} -> entry.tombstone end)
-      |> Enum.into(%{}, fn {id, entry} -> {id, entry.value} end)
+      |> Enum.into(%{}, fn {id, entry} -> {id, read_view(entry, state, now_ms)} end)
 
     {:reply, active, state}
   end
@@ -292,6 +332,8 @@ defmodule Cybernetic.Intelligence.CRDT.BeliefSet do
 
   @impl true
   def handle_call({:merge_delta, delta}, _from, state) do
+    delta = %{delta | entries: Enum.map(delta.entries, &normalize_entry/1)}
+
     {new_beliefs, conflicts} =
       Enum.reduce(delta.entries, {state.beliefs, 0}, fn remote_entry, {beliefs, conflict_count} ->
         case Map.get(beliefs, remote_entry.id) do
@@ -306,9 +348,11 @@ defmodule Cybernetic.Intelligence.CRDT.BeliefSet do
       end)
 
     new_clock =
-      Map.update(state.version_clock, delta.node_id, delta.to_version, fn existing ->
+      state.version_clock
+      |> Map.update(delta.node_id, delta.to_version, fn existing ->
         max(existing, delta.to_version)
       end)
+      |> absorb_stamp_clocks(delta.entries)
 
     new_version = max(state.version, delta.to_version)
 
@@ -352,6 +396,7 @@ defmodule Cybernetic.Intelligence.CRDT.BeliefSet do
       |> Map.put(:tombstones, count_tombstones(state.beliefs))
       |> Map.put(:version, state.version)
       |> Map.put(:node_id, state.node_id)
+      |> Map.put(:below_confidence_floor, count_below_floor(state))
 
     {:reply, stats, state}
   end
@@ -437,7 +482,7 @@ defmodule Cybernetic.Intelligence.CRDT.BeliefSet do
 
   # Private Functions
 
-  defp do_add(state, id, value) do
+  defp do_add(state, id, value, confidence) do
     new_version = state.version + 1
     now_ms = System.system_time(:millisecond)
 
@@ -445,8 +490,10 @@ defmodule Cybernetic.Intelligence.CRDT.BeliefSet do
       id: id,
       value: value,
       added_by: state.node_id,
-      added_at: new_version,
+      added_at: {new_version, state.node_id},
       added_timestamp: now_ms,
+      confidence: clamp_confidence(confidence),
+      updated_at_ms: now_ms,
       tombstone: false,
       removed_at: nil,
       removed_timestamp: nil
@@ -472,48 +519,93 @@ defmodule Cybernetic.Intelligence.CRDT.BeliefSet do
      }}
   end
 
+  # LWW under the {counter, node_id} total order (§4.1): an
+  # entry's decisive stamp is its remove stamp when tombstoned,
+  # else its add stamp. The greater stamp wins, wholesale — the
+  # winner carries its value, confidence, and timestamps. Equal
+  # stamps are the same write; not a conflict.
   @spec merge_entries(belief_entry(), belief_entry()) :: {belief_entry(), boolean()}
   defp merge_entries(local, remote) do
+    local_stamp = decisive_stamp(local)
+    remote_stamp = decisive_stamp(remote)
+
     cond do
-      # Both are tombstones - keep the one that was removed later
-      local.tombstone and remote.tombstone ->
-        if (remote.removed_at || 0) > (local.removed_at || 0) do
-          {remote, true}
-        else
-          {local, true}
-        end
-
-      # Remote is tombstone, local is not
-      remote.tombstone and not local.tombstone ->
-        if (remote.removed_at || 0) > local.added_at do
-          {remote, true}
-        else
-          {local, true}
-        end
-
-      # Local is tombstone, remote is not
-      local.tombstone and not remote.tombstone ->
-        if remote.added_at > (local.removed_at || 0) do
-          {remote, true}
-        else
-          {local, true}
-        end
-
-      # Neither is tombstone - LWW
-      remote.added_at > local.added_at ->
-        {remote, true}
-
-      remote.added_at == local.added_at ->
-        # Tie-break by node_id (lexicographic)
-        if remote.added_by > local.added_by do
-          {remote, true}
-        else
-          {local, true}
-        end
-
-      true ->
-        {local, false}
+      remote_stamp > local_stamp -> {remote, true}
+      remote_stamp < local_stamp -> {local, true}
+      true -> {local, false}
     end
+  end
+
+  @spec decisive_stamp(belief_entry()) :: stamp()
+  defp decisive_stamp(%{tombstone: true, removed_at: stamp}) when not is_nil(stamp), do: stamp
+  defp decisive_stamp(entry), do: entry.added_at
+
+  # Entries arriving from a pre-Phase-5 peer (or a hand-built
+  # delta) may carry bare-integer stamps and lack the confidence
+  # fields; normalize them into the current entry shape. A bare
+  # counter `n` from node `m` is the stamp `{n, m}`.
+  @spec normalize_entry(map()) :: belief_entry()
+  defp normalize_entry(entry) do
+    entry
+    |> Map.put_new(:confidence, 1.0)
+    |> Map.put_new(:updated_at_ms, Map.get(entry, :added_timestamp, 0))
+    |> Map.update!(:added_at, &normalize_stamp(&1, entry.added_by))
+    |> Map.update!(:removed_at, fn
+      nil -> nil
+      stamp -> normalize_stamp(stamp, entry.added_by)
+    end)
+  end
+
+  @spec normalize_stamp(stamp() | version(), node_id()) :: stamp()
+  defp normalize_stamp({counter, node}, _added_by), do: {counter, node}
+  defp normalize_stamp(counter, added_by) when is_integer(counter), do: {counter, added_by}
+
+  # Fold every stamp an entry carries into the version clock:
+  # clock[node] is the highest write counter observed from that
+  # node, whatever entry shape it arrived on.
+  @spec absorb_stamp_clocks(map(), [belief_entry()]) :: map()
+  defp absorb_stamp_clocks(clock, entries) do
+    Enum.reduce(entries, clock, fn entry, acc ->
+      stamps = [entry.added_at, entry.removed_at] |> Enum.reject(&is_nil/1)
+
+      Enum.reduce(stamps, acc, fn {counter, node}, acc2 ->
+        Map.update(acc2, node, counter, fn existing -> max(existing, counter) end)
+      end)
+    end)
+  end
+
+  @spec clamp_confidence(number()) :: float()
+  defp clamp_confidence(c) when is_number(c), do: c |> max(0.0) |> min(1.0) |> Kernel.+(0.0)
+
+  # The read view of an entry: value + effective confidence.
+  # Decay is a pure function of stored state + the read clock;
+  # it is never written back (§4.2).
+  @spec read_view(belief_entry(), map(), non_neg_integer() | nil) :: %{
+          value: term(),
+          confidence: float()
+        }
+  defp read_view(entry, state, now_ms) do
+    %{value: entry.value, confidence: effective_confidence(entry, state, now_ms)}
+  end
+
+  @spec effective_confidence(belief_entry(), map(), non_neg_integer() | nil) :: float()
+  defp effective_confidence(entry, %{half_life_ms: half_life_ms}, now_ms)
+       when is_integer(half_life_ms) and half_life_ms > 0 do
+    now = now_ms || System.system_time(:millisecond)
+    age_ms = max(now - entry.updated_at_ms, 0)
+    entry.confidence * :math.pow(0.5, age_ms / half_life_ms)
+  end
+
+  defp effective_confidence(entry, _state, _now_ms), do: entry.confidence
+
+  @spec count_below_floor(map()) :: non_neg_integer()
+  defp count_below_floor(state) do
+    now = System.system_time(:millisecond)
+
+    Enum.count(state.beliefs, fn {_id, entry} ->
+      not entry.tombstone and
+        effective_confidence(entry, state, now) < state.confidence_floor
+    end)
   end
 
   @spec tombstone_age_ms(belief_entry(), non_neg_integer()) :: non_neg_integer()
