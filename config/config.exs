@@ -31,7 +31,9 @@ config :cybernetic, Oban,
     critical: 20,
     analysis: 5,
     notifications: 5,
-    storage: 3
+    storage: 3,
+    ingest: 3,
+    telegram: 10
   ]
 
 # PromEx metrics configuration

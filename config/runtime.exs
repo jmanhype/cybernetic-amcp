@@ -48,7 +48,9 @@ if config_env() == :prod do
       critical: 50,
       analysis: 10,
       notifications: 10,
-      storage: 5
+      storage: 5,
+      ingest: 3,
+      telegram: 10
     ]
 end
 
