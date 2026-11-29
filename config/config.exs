@@ -5,9 +5,14 @@ config :logger, :console,
   metadata: [:request_id, :tenant_id, :trace_id]
 
 # Ecto Repo configuration
+# types: Phase 4 §5 — the pgvector extension types. Without this
+# the Repo cannot encode/decode `vector` columns at all (the
+# dormant semantic_containers table was never queried through
+# the app Repo before this phase).
 config :cybernetic, Cybernetic.Repo,
   migration_primary_key: [name: :id, type: :binary_id],
   migration_timestamps: [type: :utc_datetime_usec],
+  types: Cybernetic.PostgrexTypes,
   priv: "priv/repo"
 
 config :cybernetic,

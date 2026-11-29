@@ -20,7 +20,7 @@ defmodule Cybernetic.Intelligence.EmbeddingsWiringTest do
 
   alias Cybernetic.Capabilities.Registry
   alias Cybernetic.Content.SemanticContainer
-  alias Cybernetic.Intelligence.{Embeddings, HNSW}
+  alias Cybernetic.Intelligence.Embeddings
   alias Cybernetic.TestSupport.EmbeddingsProvider
   alias Cybernetic.VSM.System4.Memory
 
@@ -54,19 +54,18 @@ defmodule Cybernetic.Intelligence.EmbeddingsWiringTest do
     end
   end
 
-  describe "SemanticContainer + HNSW index" do
-    test "stored containers are searchable through the index" do
-      index_name = :"hnsw_wiring_#{System.unique_integer([:positive])}"
+  # Phase 4 §5.4 contract update: the HNSW hop this describe
+  # specified is demoted. Search is pgvector-primary now; the
+  # no-store error is :repo_unavailable. Recorded as a branch-4
+  # deviation in the commit receipts.
+  describe "SemanticContainer + pgvector store" do
+    test "stored containers are searchable through pgvector" do
+      :ok = Ecto.Adapters.SQL.Sandbox.checkout(Cybernetic.Repo)
+      Ecto.Adapters.SQL.Sandbox.mode(Cybernetic.Repo, {:shared, self()})
+
       container_name = :"semantic_wiring_#{System.unique_integer([:positive])}"
 
-      start_supervised!(
-        {HNSW.Index, [name: index_name, dimensions: EmbeddingsProvider.dimensions()]}
-      )
-
-      start_supervised!(
-        {SemanticContainer,
-         [name: container_name, hnsw_index: index_name, storage_adapter: NullStorage]}
-      )
+      start_supervised!({SemanticContainer, [name: container_name, storage_adapter: NullStorage]})
 
       {:ok, ruby} =
         SemanticContainer.create(
@@ -91,15 +90,18 @@ defmodule Cybernetic.Intelligence.EmbeddingsWiringTest do
       assert first_id == ruby.id
     end
 
-    test "without an index the old :hnsw_not_configured error remains explicit" do
+    test "without Repo access the search error is explicit" do
+      # The test process checks out for itself only; the container
+      # process holds no allowance, so its Repo access is
+      # :unavailable by construction.
+      :ok = Ecto.Adapters.SQL.Sandbox.checkout(Cybernetic.Repo)
+
       container_name = :"semantic_noindex_#{System.unique_integer([:positive])}"
 
       start_supervised!({SemanticContainer, [name: container_name, storage_adapter: NullStorage]})
 
-      {:ok, _} = SemanticContainer.create(container_name, "some content", "tenant-a")
-
-      assert {:error, :hnsw_not_configured} =
-               SemanticContainer.search_similar(container_name, "some content")
+      assert {:error, :repo_unavailable} =
+               SemanticContainer.search_similar(container_name, "anything")
     end
   end
 

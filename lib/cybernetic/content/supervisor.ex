@@ -30,15 +30,14 @@ defmodule Cybernetic.Content.Supervisor do
     Logger.info("Content Supervisor starting")
 
     children = [
-      # Content-addressable storage with embeddings
-      {SemanticContainer,
-       [
-         name: SemanticContainer,
-         hnsw_index: Keyword.get(opts, :hnsw_index, Cybernetic.Intelligence.HNSW.Index),
-         embedding_dimensions: Keyword.get(opts, :embedding_dimensions, 1536),
-         max_content_size: Keyword.get(opts, :max_content_size, 100 * 1024 * 1024),
-         max_metadata_size: Keyword.get(opts, :max_metadata_size, 64 * 1024)
-       ]},
+      # Content-addressable storage with embeddings. Write-through
+      # ETS cache over the semantic_containers Repo table,
+      # rehydrated from the Repo at boot (Phase 4 §5.2). The
+      # child's former opts — hnsw_index plus embedding_dimensions
+      # (a stale 1536), max_content_size and max_metadata_size —
+      # were never read by SemanticContainer and are swept
+      # (Phase 4 §5.4).
+      {SemanticContainer, [name: SemanticContainer]},
 
       # Content Bucket Control Protocol
       {CBCP,
@@ -58,7 +57,7 @@ defmodule Cybernetic.Content.Supervisor do
     ]
 
     # one_for_one is appropriate since components can recover independently
-    # SemanticContainer data is in ETS and can be rebuilt from storage
+    # SemanticContainer's ETS cache is rebuilt from the Repo at boot (§5.2)
     Supervisor.init(children, strategy: :one_for_one, max_restarts: 5, max_seconds: 60)
   end
 

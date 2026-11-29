@@ -230,21 +230,12 @@ defmodule Cybernetic.Application do
                {Cybernetic.VSM.System5.PolicyFeed, []},
                # VSM Supervisor (includes S1-S5)
                Cybernetic.VSM.Supervisor,
-               # HNSW vector index - the shared similarity-search DP
-               # (Axiomatic Design coupling #5). It existed and was
-               # fully implemented but never started: its only
-               # supervisor was referenced nowhere. Dimensions come
-               # from the embeddings config so the index matches the
-               # configured provider's vectors.
-               {Cybernetic.Intelligence.HNSW.Index,
-                [
-                  name: Cybernetic.Intelligence.HNSW.Index,
-                  dimensions:
-                    Application.get_env(:cybernetic, :embeddings, [])
-                    |> Keyword.get(:dimensions, 768),
-                  m: 16,
-                  ef_construction: 200
-                ]},
+               # Phase 4 §5.4: the hand-rolled HNSW index is
+               # demoted — no longer booted in the application
+               # tree. pgvector is the primary vector store;
+               # Cybernetic.Intelligence.HNSW.Index is retained
+               # in the tree (test-local uses remain) and its
+               # deletion requires a separate kill ruling.
                # Content subsystem (semantic containers, CBCP buckets,
                # ingest pipeline) - implemented but never started before
                # the 2026-11-23 audit (Issue #86, P0)
