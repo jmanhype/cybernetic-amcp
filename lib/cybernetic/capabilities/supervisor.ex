@@ -5,7 +5,7 @@ defmodule Cybernetic.Capabilities.Supervisor do
   Manages the lifecycle of:
   - Capability Registry
   - Tool Projection (one-way Hermes -> Capabilities bridge)
-  - Planner Collaboration
+  - Plan Board
   - Execution Handoff
   - LLM CDN
 
@@ -42,8 +42,8 @@ defmodule Cybernetic.Capabilities.Supervisor do
       # is absent.
       {Cybernetic.Capabilities.ToolProjection, Keyword.get(opts, :projection_opts, [])},
 
-      # Planner Collaboration
-      {Cybernetic.Capabilities.Planner.Collaboration, Keyword.get(opts, :planner_opts, [])},
+      # Plan Board
+      {Cybernetic.Capabilities.PlanBoard, Keyword.get(opts, :planner_opts, [])},
 
       # Execution Handoff
       {Cybernetic.Capabilities.Execution.Handoff, Keyword.get(opts, :handoff_opts, [])},
