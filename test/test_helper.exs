@@ -110,21 +110,6 @@ exclude =
     [:requires_otel_spans | exclude]
   end
 
-# Defect-blocked (not environment-gated): the S4 analysis tests that
-# call Service.analyze_episode/1 crash in
-# Cybernetic.VSM.System3.RateLimiter.check_budget_limits/3, whose
-# priority case has no :medium clause (CaseClauseError). That is a
-# lib/ defect; fixing it is outside this branch's test-only scope,
-# so the affected tests carry :lib_blocked_rate_limiter_medium and
-# stay visibly excluded here until the lib fix lands.
-IO.puts(
-  "test gate: :lib_blocked_rate_limiter_medium excluded — " <>
-    "Cybernetic.VSM.System3.RateLimiter.check_budget_limits/3 has no " <>
-    ":medium clause and raises CaseClauseError on Service.analyze_episode/1"
-)
-
-exclude = [:lib_blocked_rate_limiter_medium | exclude]
-
 # Integration tests run via `mix test --include integration`
 ExUnit.start(exclude: exclude)
 

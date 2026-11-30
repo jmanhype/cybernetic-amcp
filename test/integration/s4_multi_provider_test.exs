@@ -205,10 +205,6 @@ defmodule Cybernetic.Integration.S4MultiProviderTest do
   end
 
   describe "Complete S4 Analysis Flow" do
-    # Blocked by a lib defect: Service.analyze_episode/1 crashes in
-    # RateLimiter.check_budget_limits/3 (no :medium clause). Gated
-    # in test_helper.exs until the lib fix lands.
-    @tag :lib_blocked_rate_limiter_medium
     test "end-to-end episode analysis with provider fallback", context do
       episode =
         create_test_episode(:policy_review, %{
@@ -335,9 +331,6 @@ defmodule Cybernetic.Integration.S4MultiProviderTest do
   end
 
   describe "Telemetry and Observability" do
-    # Blocked by the same RateLimiter :medium defect as the
-    # end-to-end analysis test; gated in test_helper.exs.
-    @tag :lib_blocked_rate_limiter_medium
     test "telemetry events are emitted during analysis", context do
       # Set up telemetry handler to capture events
       events = []

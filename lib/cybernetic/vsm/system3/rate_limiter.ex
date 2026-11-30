@@ -28,7 +28,7 @@ defmodule Cybernetic.VSM.System3.RateLimiter do
 
   Requests consume tokens based on priority:
   - `:critical` / `:high` - 1 token
-  - `:normal` - 2 tokens
+  - `:medium` / `:normal` - 2 tokens
   - `:low` - 4 tokens
 
   This allows high-priority requests to succeed when budgets are near limits.
@@ -46,7 +46,7 @@ defmodule Cybernetic.VSM.System3.RateLimiter do
   ]
 
   @type budget_key :: atom() | {atom(), term()}
-  @type priority :: :low | :normal | :high | :critical
+  @type priority :: :low | :medium | :normal | :high | :critical
 
   # Public API
 
@@ -305,6 +305,7 @@ defmodule Cybernetic.VSM.System3.RateLimiter do
       case priority do
         :critical -> 1
         :high -> 1
+        :medium -> 2
         :normal -> 2
         :low -> 4
       end
@@ -323,6 +324,7 @@ defmodule Cybernetic.VSM.System3.RateLimiter do
       case priority do
         :critical -> 1
         :high -> 1
+        :medium -> 2
         :normal -> 2
         :low -> 4
       end
