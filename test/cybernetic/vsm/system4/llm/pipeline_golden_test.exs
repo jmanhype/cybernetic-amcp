@@ -13,18 +13,20 @@ defmodule Cybernetic.VSM.System4.LLM.PipelineGoldenTest do
   @moduletag :golden_test
   @moduletag :integration
 
-  # Skip these tests if API keys are not configured
+  # Gated by :skip_if_no_api_keys, consumed in test_helper.exs:
+  # the module is excluded unless at least one of
+  # ANTHROPIC_API_KEY / OPENAI_API_KEY / TOGETHER_API_KEY is set.
   @moduletag :skip_if_no_api_keys
 
   setup do
-    # Check if RateLimiter is available (required for Router)
-    rate_limiter_pid = Process.whereis(Cybernetic.VSM.System3.RateLimiter)
-
-    if rate_limiter_pid == nil do
-      {:ok, skip: true}
-    else
-      :ok
+    # Start the RateLimiter if the application did not (required
+    # for Router; pure GenServer, starts brokerless, supervised
+    # per test).
+    if Process.whereis(Cybernetic.VSM.System3.RateLimiter) == nil do
+      start_supervised!(Cybernetic.VSM.System3.RateLimiter)
     end
+
+    :ok
   end
 
   @test_episodes [
@@ -63,36 +65,30 @@ defmodule Cybernetic.VSM.System4.LLM.PipelineGoldenTest do
   ]
 
   describe "response structure parity" do
-    @tag :skip
     test "both stacks return consistent response structure", context do
-      if Map.get(context, :skip) do
-        :ok
-      else
-        # Test with a simple episode
-        episode = %Episode{
-          id: "structure_test",
-          kind: :classification,
-          priority: :normal,
-          source_system: :test,
-          created_at: DateTime.utc_now(),
-          data: "Classify this text: 'The product arrived damaged'"
-        }
+      # Test with a simple episode
+      episode = %Episode{
+        id: "structure_test",
+        kind: :classification,
+        priority: :normal,
+        source_system: :test,
+        created_at: DateTime.utc_now(),
+        data: "Classify this text: 'The product arrived damaged'"
+      }
 
-        # Get result from legacy stack
-        Application.put_env(:cybernetic, :llm_stack, stack: :legacy_httpoison)
-        {:ok, legacy_result, _info} = Router.route(episode, max_tokens: 50)
+      # Get result from legacy stack
+      Application.put_env(:cybernetic, :llm_stack, stack: :legacy_httpoison)
+      {:ok, legacy_result, _info} = Router.route(episode, max_tokens: 50)
 
-        # Get result from req_llm pipeline
-        Application.put_env(:cybernetic, :llm_stack, stack: :req_llm_pipeline)
-        {:ok, pipeline_result, _info} = Router.route(episode, max_tokens: 50)
+      # Get result from req_llm pipeline
+      Application.put_env(:cybernetic, :llm_stack, stack: :req_llm_pipeline)
+      {:ok, pipeline_result, _info} = Router.route(episode, max_tokens: 50)
 
-        # Verify structure compatibility
-        assert_response_structure(legacy_result, pipeline_result)
-      end
+      # Verify structure compatibility
+      assert_response_structure(legacy_result, pipeline_result)
     end
 
     # Skip by default to avoid API costs
-    @tag :skip
     test "all episode kinds produce valid responses" do
       for episode <- @test_episodes do
         # Test legacy stack
@@ -112,89 +108,74 @@ defmodule Cybernetic.VSM.System4.LLM.PipelineGoldenTest do
 
   describe "telemetry events parity" do
     @tag :capture_log
-    @tag :skip
     test "both stacks emit equivalent telemetry events", context do
-      if Map.get(context, :skip) do
-        :ok
-      else
-        episode = List.first(@test_episodes)
+      episode = List.first(@test_episodes)
 
-        # Capture telemetry for legacy stack
-        legacy_events =
-          capture_telemetry(fn ->
-            Application.put_env(:cybernetic, :llm_stack, stack: :legacy_httpoison)
-            Router.route(episode, max_tokens: 50)
-          end)
+      # Capture telemetry for legacy stack
+      legacy_events =
+        capture_telemetry(fn ->
+          Application.put_env(:cybernetic, :llm_stack, stack: :legacy_httpoison)
+          Router.route(episode, max_tokens: 50)
+        end)
 
-        # Capture telemetry for req_llm pipeline
-        pipeline_events =
-          capture_telemetry(fn ->
-            Application.put_env(:cybernetic, :llm_stack, stack: :req_llm_pipeline)
-            Router.route(episode, max_tokens: 50)
-          end)
+      # Capture telemetry for req_llm pipeline
+      pipeline_events =
+        capture_telemetry(fn ->
+          Application.put_env(:cybernetic, :llm_stack, stack: :req_llm_pipeline)
+          Router.route(episode, max_tokens: 50)
+        end)
 
-        # Verify key telemetry events are present in both
-        assert_telemetry_parity(legacy_events, pipeline_events)
-      end
+      # Verify key telemetry events are present in both
+      assert_telemetry_parity(legacy_events, pipeline_events)
     end
   end
 
   describe "error handling parity" do
-    @tag :skip
     test "both stacks handle missing API keys consistently", context do
-      if Map.get(context, :skip) do
-        :ok
-      else
-        episode = List.first(@test_episodes)
+      episode = List.first(@test_episodes)
 
-        # Remove API keys temporarily
-        original_anthropic_key = System.get_env("ANTHROPIC_API_KEY")
-        System.delete_env("ANTHROPIC_API_KEY")
+      # Remove API keys temporarily
+      original_anthropic_key = System.get_env("ANTHROPIC_API_KEY")
+      System.delete_env("ANTHROPIC_API_KEY")
 
-        # Test legacy stack
-        Application.put_env(:cybernetic, :llm_stack, stack: :legacy_httpoison)
-        legacy_result = Router.route(episode, override_chain: [:anthropic])
+      # Test legacy stack
+      Application.put_env(:cybernetic, :llm_stack, stack: :legacy_httpoison)
+      legacy_result = Router.route(episode, override_chain: [:anthropic])
 
-        # Test req_llm pipeline
-        Application.put_env(:cybernetic, :llm_stack, stack: :req_llm_pipeline)
-        pipeline_result = Router.route(episode, override_chain: [:anthropic])
+      # Test req_llm pipeline
+      Application.put_env(:cybernetic, :llm_stack, stack: :req_llm_pipeline)
+      pipeline_result = Router.route(episode, override_chain: [:anthropic])
 
-        # Both should fail with authentication errors
-        assert {:error, _} = legacy_result
-        assert {:error, _} = pipeline_result
+      # Both should fail with authentication errors
+      assert {:error, _} = legacy_result
+      assert {:error, _} = pipeline_result
 
-        # Restore API key
-        if original_anthropic_key do
-          System.put_env("ANTHROPIC_API_KEY", original_anthropic_key)
-        end
+      # Restore API key
+      if original_anthropic_key do
+        System.put_env("ANTHROPIC_API_KEY", original_anthropic_key)
       end
     end
 
-    @tag :skip
     test "both stacks handle timeouts consistently", context do
-      if Map.get(context, :skip) do
-        :ok
-      else
-        episode = List.first(@test_episodes)
+      episode = List.first(@test_episodes)
 
-        # Use very short timeout to force failure
-        opts = [timeout: 1, max_tokens: 50]
+      # Use very short timeout to force failure
+      opts = [timeout: 1, max_tokens: 50]
 
-        # Test legacy stack
-        Application.put_env(:cybernetic, :llm_stack, stack: :legacy_httpoison)
-        legacy_result = Router.route(episode, opts)
+      # Test legacy stack
+      Application.put_env(:cybernetic, :llm_stack, stack: :legacy_httpoison)
+      legacy_result = Router.route(episode, opts)
 
-        # Test req_llm pipeline
-        Application.put_env(:cybernetic, :llm_stack, stack: :req_llm_pipeline)
-        pipeline_result = Router.route(episode, opts)
+      # Test req_llm pipeline
+      Application.put_env(:cybernetic, :llm_stack, stack: :req_llm_pipeline)
+      pipeline_result = Router.route(episode, opts)
 
-        # Both should timeout
-        case {legacy_result, pipeline_result} do
-          {{:error, :timeout}, {:error, :timeout}} -> :ok
-          # Any error is acceptable for timeout test
-          {{:error, _}, {:error, _}} -> :ok
-          _ -> flunk("Expected both stacks to fail with timeout")
-        end
+      # Both should timeout
+      case {legacy_result, pipeline_result} do
+        {{:error, :timeout}, {:error, :timeout}} -> :ok
+        # Any error is acceptable for timeout test
+        {{:error, _}, {:error, _}} -> :ok
+        _ -> flunk("Expected both stacks to fail with timeout")
       end
     end
   end
