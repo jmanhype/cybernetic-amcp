@@ -7,17 +7,17 @@ defmodule Cybernetic.Core.Resilience.CircuitBreakerAlertsTest do
 
   What characterization found (executed, not just read — see the
   branch report): provider-state tracking, handler registration, and
-  both telemetry consumption paths all work. **Dispatch does not.**
-  `send_alert_if_needed/3` compares `System.monotonic_time(:millisecond)`
-  against a `last_sent` default of `0`; Erlang monotonic time is a
-  large negative number on any realistically-uptimed machine, so
-  `now - 0 > 300_000` is never true, the cooldown branch is always
-  taken, and no alert — not even via the default handler — is ever
-  dispatched. The dispatch tests below are therefore DEFECT PINS:
-  they assert the current no-dispatch behaviour, and branch 4 (whose
-  sink bars require a delivered alert) must fix the sentinel and flip
-  these pins into positive dispatch tests, including the severity-band
-  and cooldown assertions that are unobservable until dispatch lives.
+  both telemetry consumption paths all work. Dispatch originally did
+  not: `send_alert_if_needed/3` compared
+  `System.monotonic_time(:millisecond)` against a `last_sent` default
+  of `0`, and since Erlang monotonic time is a large negative number
+  on any realistically-uptimed machine, the cooldown branch was
+  always taken and no alert — not even via the default handler — was
+  ever dispatched. The dispatch tests below began as DEFECT PINS of
+  that no-dispatch behaviour; branch 4 (Q-16, merge `cec4d2a`) fixed
+  the sentinel — a missing history entry now always sends — and on
+  2026-11-30 the pins were rewritten as the positive dispatch tests
+  they are today (severity bands, payload shapes, per-key cooldown).
   """
   use ExUnit.Case, async: false
 
@@ -87,18 +87,14 @@ defmodule Cybernetic.Core.Resilience.CircuitBreakerAlertsTest do
     assert status.provider_states[:llm_gateway].health_score == 0.05
   end
 
-  # DEFECT PIN — current behaviour, expected to change in branch 4.
-  #
-  # Every alert condition in the module funnels into
-  # send_alert_if_needed/3, whose cooldown check compares a negative
+  # Was a DEFECT PIN for Q-16 ("no alert condition ever dispatches
+  # to a registered handler"): every alert condition funnels into
+  # send_alert_if_needed/3, whose cooldown check compared a negative
   # monotonic timestamp against a 0 "never sent" sentinel, so the
-  # dispatch branch is unreachable: registered handlers are never
-  # invoked, the default handler never logs or re-emits, and
-  # active_alerts stays 0 no matter what arrives. Branch 4's sink
-  # bars cannot pass until this is fixed; when it is, this pin must
-  # be replaced by positive dispatch tests (severity bands, payload
-  # shapes, per-key cooldown).
-  test "PIN (current behaviour): no alert condition ever dispatches to a registered handler" do
+  # dispatch branch was unreachable. Merge `cec4d2a` (branch 4) fixed
+  # the sentinel — a missing history entry now always sends — which
+  # flipped the pin; rewritten 2026-11-30 as this positive test.
+  test "alert conditions dispatch to registered handlers across all severity bands" do
     register_capture_handler()
 
     # Single-breaker conditions across all three severity bands.
@@ -119,30 +115,69 @@ defmodule Cybernetic.Core.Resilience.CircuitBreakerAlertsTest do
 
     status = sync()
 
-    refute_received {:alert_dispatched, _, _}, 50
-    assert status.active_alerts == 0
-    # The events were processed — only the dispatch is dead.
+    assert_received {:alert_dispatched, {:critical_circuit_breaker, :crit_provider}, crit}
+    assert crit.severity == :critical
+    assert crit.provider == :crit_provider
+    assert crit.health_score == 0.1
+
+    assert_received {:alert_dispatched, {:warning_circuit_breaker, :warn_provider}, warn}
+    assert warn.severity == :warning
+    assert warn.provider == :warn_provider
+
+    assert_received {:alert_dispatched, {:info_circuit_breaker, :info_provider}, info}
+    assert info.severity == :info
+    assert info.provider == :info_provider
+
+    assert_received {:alert_dispatched, :multiple_critical_providers, multi}
+    assert multi.severity == :critical
+    assert multi.critical_count == 3
+    assert multi.total_count == 3
+
+    assert_received {:alert_dispatched, :providers_recovered, recovered}
+    assert recovered.severity == :info
+
+    # Every dispatched key is now an active alert.
+    assert status.active_alerts == 5
     assert Map.has_key?(status.provider_states, :crit_provider)
     assert Process.alive?(Process.whereis(CircuitBreakerAlerts))
+
+    # Per-key cooldown: the same condition inside the cooldown window
+    # does not dispatch a second time.
+    breaker_event(:crit_provider, :opened, %{health_score: 0.1, state: :open})
+    sync()
+    refute_received {:alert_dispatched, {:critical_circuit_breaker, :crit_provider}, _}, 50
+    assert sync().active_alerts == 5
   end
 
-  # DEFECT PIN — the default handler's telemetry re-emission
-  # ([:cybernetic, :alerts, :circuit_breaker]) is behind the same
-  # unreachable dispatch, so it never fires either.
-  test "PIN (current behaviour): the default handler never re-emits alert telemetry" do
+  # Was a DEFECT PIN for Q-16 ("the default handler never re-emits
+  # alert telemetry"): the default handler's telemetry re-emission
+  # ([:cybernetic, :alerts, :circuit_breaker]) sits behind the same
+  # dispatch the dead cooldown sentinel made unreachable. Merge
+  # `cec4d2a` (branch 4) flipped the pin; rewritten 2026-11-30 as
+  # this positive test.
+  test "the default handler re-emits dispatched alerts on [:cybernetic, :alerts, :circuit_breaker]" do
     capture_telemetry([:cybernetic, :alerts, :circuit_breaker])
 
     breaker_event(:default_provider, :opened, %{health_score: 0.1, state: :open})
     sync()
 
-    refute_received {:telemetry_event, [:cybernetic, :alerts, :circuit_breaker], _, _}, 50
+    assert_received {:telemetry_event, [:cybernetic, :alerts, :circuit_breaker], measurements,
+                     metadata}
+
+    assert measurements.severity_numeric == 3
+    assert metadata.alert_key == {:critical_circuit_breaker, :default_provider}
+    assert metadata.severity == :critical
+    assert metadata.provider == :default_provider
   end
 
-  test "health updates on the [:cybernetic, :health, :circuit_breakers] telemetry event are consumed" do
-    # Nothing in the tree emits this event yet (branch 4's B9 adds the
-    # producer in Health.Monitor); this pins that the consumer side —
-    # the module's telemetry handler and health-update processing —
-    # accepts it without error and the alerter stays alive.
+  test "health updates on the [:cybernetic, :health, :circuit_breakers] telemetry event are consumed and register an alert" do
+    # The event's producer is Health.Monitor (branch 4's B9); this
+    # pins the consumer side — the module's telemetry handler and
+    # health-update processing — registering the alert the update
+    # raises. The original version asserted active_alerts == 0,
+    # which only held while dispatch was dead (Q-16 defect pin);
+    # merge `cec4d2a` flipped it and the assertion was rewritten
+    # positive on 2026-11-30.
     :telemetry.execute(
       [:cybernetic, :health, :circuit_breakers],
       %{critical_count: 3, degraded_count: 0, total_count: 3},
@@ -150,7 +185,7 @@ defmodule Cybernetic.Core.Resilience.CircuitBreakerAlertsTest do
     )
 
     status = sync()
-    assert status.active_alerts == 0
+    assert status.active_alerts == 1
     assert Process.alive?(Process.whereis(CircuitBreakerAlerts))
   end
 
