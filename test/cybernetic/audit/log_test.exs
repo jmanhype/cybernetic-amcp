@@ -215,4 +215,68 @@ defmodule Cybernetic.Audit.LogTest do
       capture_io(fn -> Mix.Tasks.Cyb.AuditVerify.run(["--dir", dir]) end)
     end
   end
+
+  describe "struct payloads (mop-up M4, Q-03)" do
+    test "temporal, Decimal, and other struct values record instead of crashing the log",
+         %{dir: dir} do
+      pid = start_log(dir)
+
+      # The closing audit's crash payload, plus one of each named type,
+      # nested inside a list and a nested map for depth.
+      Log.record(:struct_probe, %{
+        "at" => ~U[2026-01-02 03:04:05Z],
+        "day" => ~D[2026-01-02],
+        "tod" => ~T[03:04:05],
+        "naive" => ~N[2026-01-02 03:04:05],
+        "amount" => Decimal.new("1.50"),
+        "uri" => %URI{host: "example.com", path: "/x"},
+        "nested" => %{"when" => [~D[2025-12-31]]}
+      })
+
+      # entries_between is a call: ordered after the cast, and proof the
+      # process survived the payload that used to kill it.
+      assert Process.alive?(pid)
+      [entry] = Log.entries_between()
+      payload = entry["payload"]
+
+      assert payload["at"] == "2026-01-02T03:04:05Z"
+      assert payload["day"] == "2026-01-02"
+      assert payload["tod"] == "03:04:05"
+      assert payload["naive"] == "2026-01-02T03:04:05"
+      assert payload["amount"] == "1.50"
+      assert payload["uri"] =~ "%URI{"
+      assert payload["nested"] == %{"when" => ["2025-12-31"]}
+
+      # The stored line round-trips: JSON-decoding it reproduces the
+      # sanitized entry exactly (the hash invariant in §0.3 of the
+      # design).
+      file = Path.join(dir, Log.file_name(Date.utc_today()))
+      [line] = File.read!(file) |> String.split("\n", trim: true)
+      assert Jason.decode!(line) == entry
+
+      assert {:ok, %{entries: 1}} = Log.verify_file(file)
+    end
+
+    test "hash chain verifies over a mixed pre/post-fix file", %{dir: dir} do
+      # Lines a pre-fix writer could produce (plain payloads), then a
+      # restart and post-fix struct payloads in the same file (bar (f),
+      # advisory A5).
+      pid = start_log(dir)
+      Log.record(:plain_event, %{n: 1})
+      Log.record(:plain_event, %{n: 2})
+      Log.entries_between()
+      GenServer.stop(pid)
+
+      start_log(dir)
+      Log.record(:struct_event, %{"at" => ~U[2026-01-02 03:04:05Z]})
+      entries = Log.entries_between()
+
+      assert length(entries) == 3
+      assert Enum.map(entries, & &1["seq"]) == [1, 2, 3]
+
+      file = Path.join(dir, Log.file_name(Date.utc_today()))
+      assert {:ok, %{entries: 3}} = Log.verify_file(file)
+      assert {:ok, %{files: 1, entries: 3}} = Log.verify_dir(dir)
+    end
+  end
 end
