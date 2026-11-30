@@ -22,11 +22,45 @@ defmodule Cybernetic.Security.Passwords do
   Verify a password against a hash.
 
   Uses pepper from PASSWORD_SALT environment variable if available.
+  Emits the `[:cybernetic, :security, :passwords]` telemetry event
+  (operation `:verify_pass`) on every invocation — the test seam the
+  auth-hardening invocation-count bar counts (design v2 B4/G2).
   """
   @spec verify(String.t(), String.t()) :: boolean()
-  def verify(password, hash) when is_binary(password) and is_binary(hash) and byte_size(password) > 0 and byte_size(hash) > 0 do
+  def verify(password, hash)
+      when is_binary(password) and is_binary(hash) and byte_size(password) > 0 and
+             byte_size(hash) > 0 do
+    count_invocation(:verify_pass)
     pepper = get_pepper()
     Argon2.verify_pass(password <> pepper, hash)
+  end
+
+  @doc """
+  Perform a dummy Argon2 verification at the same cost as a real
+  one, for code paths where no user (and therefore no stored hash)
+  exists — e.g. authentication attempts for unknown usernames.
+
+  Without this, the unknown-user path returns immediately while the
+  known-user path pays a full Argon2 verification, and response
+  timing enumerates valid usernames (design v2 B4). Always returns
+  `false`. Emits the `[:cybernetic, :security, :passwords]`
+  telemetry event (operation `:no_user_verify`) on every invocation.
+  """
+  @spec no_user_verify() :: false
+  def no_user_verify do
+    count_invocation(:no_user_verify)
+    Argon2.no_user_verify(argon2_opts())
+  end
+
+  # Test seam (design v2 G2): count Argon2-cost operations via
+  # telemetry so tests can assert invocation counts instead of
+  # wall-clock timings.
+  defp count_invocation(operation) do
+    :telemetry.execute(
+      [:cybernetic, :security, :passwords],
+      %{count: 1},
+      %{operation: operation}
+    )
   end
 
   @doc """
