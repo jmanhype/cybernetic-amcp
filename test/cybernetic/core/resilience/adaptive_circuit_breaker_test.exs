@@ -6,10 +6,12 @@ defmodule Cybernetic.Core.Resilience.AdaptiveCircuitBreakerTest do
   values, health scoring, telemetry — so the alert-sink branch (branch 4)
   lands against a suite that can catch regressions.
 
-  One test is an explicit defect pin: the call path probes at
+  One test began as an explicit defect pin: the call path probed at
   `timeout_ms` regardless of the much longer scheduled recovery backoff
-  (design B10). Branch 4 fixes that behaviour; when it does, the pin
-  test is expected to be rewritten, not silently deleted.
+  (design B10). Branch 4 (Q-16, merge `cec4d2a`) fixed that behaviour
+  by storing a `recovery_deadline` the call path gates on, and on
+  2026-11-30 the pin was rewritten — not silently deleted — as the
+  positive deadline test it is today.
   """
   use ExUnit.Case, async: false
 
@@ -161,16 +163,16 @@ defmodule Cybernetic.Core.Resilience.AdaptiveCircuitBreakerTest do
     assert AdaptiveCircuitBreaker.get_state(breaker).failure_count == 2
   end
 
-  # DEFECT PIN — current behaviour, expected to change in branch 4 (B10).
-  #
-  # transition_to_open/1 schedules :attempt_recovery at the exponential
-  # backoff (here 100 ms * 2^4 = 1600 ms, ±10% jitter, so no earlier
-  # than ~1440 ms). But the call path ignores that schedule:
-  # should_attempt_recovery?/1 gates on the base timeout_ms alone, so
-  # under traffic the breaker probes at timeout_ms no matter how large
-  # the scheduled backoff is. This test pins that behaviour as-is;
-  # branch 4's deadline fix must visibly flip it.
-  test "PIN (current behaviour, B10): call path probes at timeout_ms, ignoring the scheduled backoff",
+  # Was a DEFECT PIN for Q-16 (design B10): "call path probes at
+  # timeout_ms, ignoring the scheduled backoff" —
+  # should_attempt_recovery?/1 gated on the base timeout_ms alone, so
+  # under traffic the breaker probed at timeout_ms no matter how far
+  # the exponential backoff had pushed the scheduled recovery. Merge
+  # `cec4d2a` (branch 4) stored a recovery_deadline at
+  # transition_to_open/1 — the same instant the :attempt_recovery
+  # timer fires — and made the call path gate on it, which flipped
+  # the pin; rewritten 2026-11-30 as this positive test.
+  test "call path respects the scheduled backoff deadline: rejected before it, allowed after it",
        %{breaker: breaker} do
     start_breaker!(breaker, failure_threshold: 5, success_threshold: 1, timeout_ms: 100)
 
@@ -178,16 +180,33 @@ defmodule Cybernetic.Core.Resilience.AdaptiveCircuitBreakerTest do
       assert {:error, _} = AdaptiveCircuitBreaker.call(breaker, fn -> raise "boom" end)
     end
 
-    assert AdaptiveCircuitBreaker.get_state(breaker).state == :open
-    opened_at = System.monotonic_time(:millisecond)
+    stats = AdaptiveCircuitBreaker.get_state(breaker)
+    assert stats.state == :open
 
-    # Well past timeout_ms (100 ms), far short of the scheduled backoff
-    # (>= ~1440 ms): the recovery timer has not fired.
+    # Backoff for five failures on a 100 ms base is 100 ms * 2^4 =
+    # 1600 ms, ±10% jitter computed once at scheduling, so the stored
+    # deadline lands no earlier than ~1440 ms after the last failure —
+    # far beyond the bare timeout_ms the call path used to gate on.
+    # Measured against the breaker's own timestamps so VM load cannot
+    # eat the margin.
+    assert is_integer(stats.recovery_deadline)
+    assert stats.recovery_deadline - stats.last_failure_time > 1_000
+
+    # Well past timeout_ms (100 ms), far short of the deadline: the
+    # recovery timer has not fired and the call path must NOT probe.
     Process.sleep(250)
     assert AdaptiveCircuitBreaker.get_state(breaker).state == :open
 
-    # The call path probes anyway — the function executes.
     test_pid = self()
+
+    assert {:error, :circuit_breaker_open} =
+             AdaptiveCircuitBreaker.call(breaker, fn -> send(test_pid, :probe_executed) end)
+
+    refute_received :probe_executed
+
+    # Once the deadline passes, the scheduled timer half-opens the
+    # breaker and the call path probes again.
+    assert_eventually(fn -> breaker_state(breaker) == :half_open end, 3_000)
 
     assert {:ok, :probed} =
              AdaptiveCircuitBreaker.call(breaker, fn ->
@@ -196,10 +215,6 @@ defmodule Cybernetic.Core.Resilience.AdaptiveCircuitBreakerTest do
              end)
 
     assert_received :probe_executed
-
-    # Proof the probe did not wait for the backoff: it completed far
-    # inside the ~1440 ms minimum the timer was scheduled with.
-    assert System.monotonic_time(:millisecond) - opened_at < 1_000
   end
 
   test "reset restores the initial closed state", %{breaker: breaker} do
