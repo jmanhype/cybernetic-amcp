@@ -19,23 +19,25 @@ defmodule Cybernetic.MCP.Tools.DatabaseToolTest do
     Ecto.Adapters.SQL.Sandbox.mode(Repo, {:shared, self()})
 
     # Create a test table for queries
-    {:ok, _} = Repo.query("""
-      CREATE TABLE IF NOT EXISTS test_users (
-        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-        name TEXT NOT NULL,
-        email TEXT NOT NULL,
-        created_at TIMESTAMP DEFAULT NOW()
-      )
-    """)
+    {:ok, _} =
+      Repo.query("""
+        CREATE TABLE IF NOT EXISTS test_users (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          name TEXT NOT NULL,
+          email TEXT NOT NULL,
+          created_at TIMESTAMP DEFAULT NOW()
+        )
+      """)
 
     # Insert test data
-    {:ok, _} = Repo.query("""
-      INSERT INTO test_users (name, email)
-      VALUES
-        ('Alice', 'alice@example.com'),
-        ('Bob', 'bob@example.com'),
-        ('Charlie', 'charlie@example.com')
-    """)
+    {:ok, _} =
+      Repo.query("""
+        INSERT INTO test_users (name, email)
+        VALUES
+          ('Alice', 'alice@example.com'),
+          ('Bob', 'bob@example.com'),
+          ('Charlie', 'charlie@example.com')
+      """)
 
     on_exit(fn ->
       # Shared mode handles cleanup for us or we can do it explicitly
@@ -163,14 +165,19 @@ defmodule Cybernetic.MCP.Tools.DatabaseToolTest do
     end
 
     test "allows WITH (CTE) queries" do
-      params = %{"sql" => "WITH ranked AS (SELECT *, ROW_NUMBER() OVER () AS rn FROM test_users) SELECT * FROM ranked"}
+      params = %{
+        "sql" =>
+          "WITH ranked AS (SELECT *, ROW_NUMBER() OVER () AS rn FROM test_users) SELECT * FROM ranked"
+      }
 
       assert {:ok, result} = DatabaseTool.execute("query", params, @valid_context)
       assert is_list(result.result.rows)
     end
 
     test "rejects INSERT queries" do
-      params = %{"sql" => "INSERT INTO test_users (name, email) VALUES ('Eve', 'eve@example.com')"}
+      params = %{
+        "sql" => "INSERT INTO test_users (name, email) VALUES ('Eve', 'eve@example.com')"
+      }
 
       assert {:ok, result} = DatabaseTool.execute("query", params, @valid_context)
       assert result.result.error == "Write operations are not allowed"
@@ -218,7 +225,9 @@ defmodule Cybernetic.MCP.Tools.DatabaseToolTest do
 
     test "handles UNION-based queries" do
       # UNION-based queries are allowed if they're SELECT-only
-      malicious_sql = "SELECT * FROM test_users WHERE name = 'Alice' UNION SELECT * FROM test_users"
+      malicious_sql =
+        "SELECT * FROM test_users WHERE name = 'Alice' UNION SELECT * FROM test_users"
+
       params = %{"sql" => malicious_sql}
 
       assert {:ok, result} = DatabaseTool.execute("query", params, @valid_context)
@@ -307,68 +316,146 @@ defmodule Cybernetic.MCP.Tools.DatabaseToolTest do
       assert is_list(result.result.schemas)
       assert is_list(result.result.tables)
       assert "public" in result.result.schemas
+      # Computed from the live catalog: the fixture table is really there
+      assert "test_users" in result.result.tables
     end
 
     test "describes table structure" do
-      params = %{"action" => "describe", "table" => "users"}
+      params = %{"action" => "describe", "table" => "test_users"}
 
       assert {:ok, result} = DatabaseTool.execute("schema", params, @valid_context)
-      assert result.result.table == "users"
-      assert is_list(result.result.columns)
-      assert is_list(result.result.indexes)
-      assert is_list(result.result.constraints)
+      assert result.result.table == "test_users"
+
+      columns = Map.new(result.result.columns, &{&1.name, &1})
+      assert Map.keys(columns) |> Enum.sort() == ["created_at", "email", "id", "name"]
+      assert columns["id"].type == "uuid"
+      assert columns["id"].nullable == false
+      assert columns["name"].type == "text"
+      assert columns["email"].type == "text"
+      assert columns["created_at"].type == "timestamp without time zone"
+
+      assert "test_users_pkey" in result.result.indexes
+      assert "test_users_pkey" in result.result.constraints
     end
 
-    test "creates new schema" do
+    test "describing a nonexistent table is an error, not a fabricated structure" do
+      params = %{"action" => "describe", "table" => "no_such_table_xyz"}
+
+      assert {:error, :table_not_found} = DatabaseTool.execute("schema", params, @valid_context)
+    end
+
+    test "create is withdrawn: returns not_implemented and changes nothing" do
       params = %{
         "action" => "create",
         "schema_definition" => %{"name" => "test_schema"}
       }
 
-      assert {:ok, result} = DatabaseTool.execute("schema", params, @valid_context)
-      assert result.result.status == "created"
-      assert result.result.schema == params["schema_definition"]
+      assert {:error, :not_implemented} = DatabaseTool.execute("schema", params, @valid_context)
     end
 
-    test "drops table" do
-      params = %{"action" => "drop", "table" => "old_table"}
+    test "drop is withdrawn: returns not_implemented and the table survives with its rows" do
+      params = %{"action" => "drop", "table" => "test_users"}
 
-      assert {:ok, result} = DatabaseTool.execute("schema", params, @valid_context)
-      assert result.result.status == "dropped"
-      assert result.result.table == "old_table"
+      assert {:error, :not_implemented} = DatabaseTool.execute("schema", params, @valid_context)
+
+      assert {:ok, %{rows: [[3]]}} = Repo.query("SELECT count(*) FROM test_users")
     end
   end
 
   describe "transactions" do
-    test "executes multiple operations in transaction" do
+    test "executes operations sequentially and reports per-operation results" do
       operations = [
-        %{"type" => "query", "params" => %{"sql" => "INSERT INTO users VALUES (1, 'test')"}},
-        %{"type" => "query", "params" => %{"sql" => "UPDATE users SET name = 'updated'"}}
+        %{"type" => "query", "params" => %{"sql" => "SELECT name FROM test_users LIMIT 1"}},
+        %{"type" => "query", "params" => %{"sql" => "SELECT count(*) AS n FROM test_users"}}
       ]
 
       params = %{"operations" => operations}
 
       assert {:ok, result} = DatabaseTool.execute("transaction", params, @valid_context)
-      assert String.starts_with?(result.result.transaction_id, "txn_")
+      # Re-claimed honestly: no transaction id is minted and no commit is
+      # claimed — the operations ran sequentially, each on its own.
+      refute Map.has_key?(result.result, :transaction_id)
       assert result.result.operations_count == 2
-      assert result.result.status == "committed"
-      assert is_list(result.result.results)
+      assert result.result.status == "completed"
+      assert length(result.result.results) == 2
+    end
+
+    test "a failed sub-operation makes the overall status partial" do
+      operations = [
+        %{"type" => "query", "params" => %{"sql" => "SELECT 1"}},
+        %{"type" => "query", "params" => %{"sql" => "INSERT INTO test_users (name) VALUES ('x')"}}
+      ]
+
+      params = %{"operations" => operations}
+
+      assert {:ok, result} = DatabaseTool.execute("transaction", params, @valid_context)
+      assert result.result.status == "partial"
+      assert length(result.result.results) == 2
     end
   end
 
   describe "analysis" do
     test "analyzes table metrics" do
       params = %{
-        "table" => "users",
-        "metrics" => ["row_count", "size", "indexes"]
+        "table" => "test_users",
+        "metrics" => [
+          "row_count",
+          "size_bytes",
+          "table_size",
+          "indexes_size",
+          "indexes",
+          "estimated_rows",
+          "seq_scans",
+          "index_scans"
+        ]
       }
 
       assert {:ok, result} = DatabaseTool.execute("analyze", params, @valid_context)
-      assert result.result.table == "users"
-      assert is_integer(result.result.row_count)
+      assert result.result.table == "test_users"
+
+      # Fixture truth: the setup inserted exactly 3 rows
+      assert result.result.row_count == 3
+      assert result.result.metrics["row_count"] == 3
+
+      # Real relation sizes, internally ordered
       assert is_integer(result.result.size_bytes)
-      assert is_map(result.result.metrics)
-      assert is_map(result.result.statistics)
+      assert result.result.size_bytes > 0
+      assert result.result.metrics["size_bytes"] == result.result.size_bytes
+      assert result.result.metrics["table_size"] > 0
+      assert result.result.metrics["table_size"] <= result.result.size_bytes
+      assert result.result.metrics["indexes_size"] > 0
+
+      # Indexes computed from pg_indexes
+      assert result.result.metrics["indexes"].count >= 1
+      assert "test_users_pkey" in result.result.metrics["indexes"].names
+
+      # Collector-lagged pg_stat values: present, never value-asserted (G3)
+      assert is_integer(result.result.metrics["estimated_rows"])
+      assert is_integer(result.result.metrics["seq_scans"])
+      assert is_integer(result.result.metrics["index_scans"])
+
+      # The fabricated statistics block is gone
+      refute Map.has_key?(result.result, :statistics)
+    end
+
+    test "unknown metric is an error from execute/3, not a value inside a success" do
+      params = %{"table" => "test_users", "metrics" => ["replication_lag"]}
+
+      assert {:error, {:unknown_metric, "replication_lag"}} =
+               DatabaseTool.execute("analyze", params, @valid_context)
+    end
+
+    test "the retired ambiguous metric name \"size\" is an unknown-metric error" do
+      params = %{"table" => "test_users", "metrics" => ["size"]}
+
+      assert {:error, {:unknown_metric, "size"}} =
+               DatabaseTool.execute("analyze", params, @valid_context)
+    end
+
+    test "analyzing a nonexistent table is an error, not a fabricated success" do
+      params = %{"table" => "no_such_table_xyz", "metrics" => ["row_count"]}
+
+      assert {:error, :table_not_found} = DatabaseTool.execute("analyze", params, @valid_context)
     end
   end
 
@@ -401,7 +488,7 @@ defmodule Cybernetic.MCP.Tools.DatabaseToolTest do
             "query" -> %{"sql" => "SELECT 1"}
             "schema" -> %{"action" => "list"}
             "transaction" -> %{"operations" => []}
-            "analyze" -> %{"table" => "test", "metrics" => []}
+            "analyze" -> %{"table" => "test_users", "metrics" => ["row_count"]}
           end
 
         assert {:ok, _} = DatabaseTool.execute(op, params, @valid_context)

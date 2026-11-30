@@ -272,6 +272,13 @@ defmodule Cybernetic.MCP.Tools.CodeAnalysisToolTest do
       assert {:ok, result} = CodeAnalysisTool.execute("security_scan", params, @test_context)
       assert result.result.vulnerabilities == []
     end
+
+    test "directory scanning is not implemented and errors honestly" do
+      params = %{"directory" => "/src"}
+
+      assert {:error, :not_implemented} =
+               CodeAnalysisTool.execute("security_scan", params, @test_context)
+    end
   end
 
   describe "complexity analysis" do

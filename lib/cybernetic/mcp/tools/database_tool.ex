@@ -18,7 +18,8 @@ defmodule Cybernetic.MCP.Tools.DatabaseTool do
   # Configuration from runtime.exs
   @query_timeout Application.compile_env(:cybernetic, :database_tool)[:query_timeout_ms] || 15_000
   @max_result_rows Application.compile_env(:cybernetic, :database_tool)[:max_result_rows] || 1000
-  @read_only_enforced Application.compile_env(:cybernetic, :database_tool)[:read_only_enforced] != false
+  @read_only_enforced Application.compile_env(:cybernetic, :database_tool)[:read_only_enforced] !=
+                        false
 
   @tool_info %{
     name: "database",
@@ -39,19 +40,25 @@ defmodule Cybernetic.MCP.Tools.DatabaseTool do
       # Log the operation (AuditLogger disabled for now)
       Logger.info("Database tool: #{operation} by #{context[:actor]}")
 
-      # Execute the operation
-      result = perform_operation(operation, params, context)
+      # Execute the operation. An {:error, ...} from perform_operation
+      # propagates as the tool's error — it is never wrapped inside a
+      # successful result (mop-up M1/G2).
+      case perform_operation(operation, params, context) do
+        {:error, reason} ->
+          {:error, reason}
 
-      # Return result with metadata
-      {:ok,
-       %{
-         result: result,
-         metadata: %{
-           tool: "database",
-           operation: operation,
-           timestamp: DateTime.utc_now()
-         }
-       }}
+        result ->
+          # Return result with metadata
+          {:ok,
+           %{
+             result: result,
+             metadata: %{
+               tool: "database",
+               operation: operation,
+               timestamp: DateTime.utc_now()
+             }
+           }}
+      end
     else
       {:error, reason} -> {:error, reason}
     end
@@ -166,86 +173,278 @@ defmodule Cybernetic.MCP.Tools.DatabaseTool do
   end
 
   defp perform_operation("schema", params, _context) do
-    action = params["action"]
-
-    case action do
+    case params["action"] do
       "list" ->
-        # List all tables/schemas
-        %{
-          schemas: ["public", "cybernetic", "audit"],
-          tables: [
-            "vsm_events",
-            "policies",
-            "audit_log",
-            "crdt_state"
-          ]
-        }
+        list_schemas_and_tables()
 
       "describe" ->
-        # Describe a specific table
-        table = params["table"]
+        describe_table(params["table"])
 
-        %{
-          table: table,
-          columns: [
-            %{name: "id", type: "uuid", nullable: false},
-            %{name: "data", type: "jsonb", nullable: true},
-            %{name: "created_at", type: "timestamp", nullable: false}
-          ],
-          indexes: ["id_idx", "created_at_idx"],
-          constraints: ["pk_id"]
-        }
-
+      # Withdrawn as claims (mop-up M2/G1): this tool performs no DDL.
+      # Create/drop return an honest error and change nothing, rather than
+      # echoing the request and claiming the deed.
       "create" ->
-        # Create new table/schema
-        %{
-          status: "created",
-          schema: params["schema_definition"]
-        }
+        {:error, :not_implemented}
 
       "drop" ->
-        # Drop table/schema
-        %{
-          status: "dropped",
-          table: params["table"]
-        }
+        {:error, :not_implemented}
     end
   end
 
   defp perform_operation("transaction", params, context) do
     operations = params["operations"]
 
-    # Execute operations in transaction
+    # Re-claimed (mop-up M2/G1): this is sequential execution, NOT an atomic
+    # transaction. Each sub-operation runs (and, where applicable, commits)
+    # independently. The result carries per-operation outcomes and an overall
+    # completed/partial status — no "committed" claim, no minted transaction
+    # id.
     results =
-      operations
-      |> Enum.map(fn op ->
+      Enum.map(operations, fn op ->
         perform_operation(op["type"], op["params"], context)
       end)
 
+    status =
+      if Enum.all?(results, &operation_succeeded?/1) do
+        "completed"
+      else
+        "partial"
+      end
+
     %{
-      transaction_id: generate_transaction_id(),
       operations_count: length(operations),
       results: results,
-      status: "committed"
+      status: status
     }
   end
 
+  defp operation_succeeded?({:error, _}), do: false
+  defp operation_succeeded?(%{error: _}), do: false
+  defp operation_succeeded?(_), do: true
+
+  # Closed metric vocabulary for analyze (mop-up M1/G3). "estimated_rows",
+  # "seq_scans" and "index_scans" are collector-lagged pg_stat snapshots
+  # (labelled as such on the served surface); every other entry is computed
+  # exactly from the catalogs at call time.
+  @analyze_metrics [
+    "row_count",
+    "size_bytes",
+    "table_size",
+    "indexes_size",
+    "indexes",
+    "estimated_rows",
+    "seq_scans",
+    "index_scans"
+  ]
+
   defp perform_operation("analyze", params, _context) do
     table = params["table"]
-    metrics = params["metrics"]
+    metrics = params["metrics"] || []
 
-    # Perform analysis
-    %{
-      table: table,
-      row_count: 10000,
-      size_bytes: 1_048_576,
-      metrics: calculate_metrics(table, metrics),
-      statistics: %{
-        mean: 42.5,
-        median: 40,
-        std_dev: 12.3
+    with :ok <- validate_metric_vocabulary(metrics),
+         {:ok, rel} <- resolve_table(table),
+         {:ok, row_count} <- relation_row_count(rel),
+         {:ok, sizes} <- relation_sizes(table),
+         {:ok, metric_values} <- compute_metrics(rel, metrics, row_count, sizes) do
+      %{
+        table: table,
+        row_count: row_count,
+        size_bytes: sizes.total,
+        metrics: metric_values
       }
-    }
+    end
+  end
+
+  defp validate_metric_vocabulary(metrics) do
+    case Enum.find(metrics, &(&1 not in @analyze_metrics)) do
+      nil -> :ok
+      unknown -> {:error, {:unknown_metric, unknown}}
+    end
+  end
+
+  # ========== CATALOG (schema / analyze) ==========
+
+  # Resolve a client-supplied table name to {schema, relation} via the
+  # server. The client string is only ever bound as a parameter into
+  # to_regclass/1 (mop-up M1/G2); it is never interpolated into SQL. A nil
+  # regclass means the table does not exist (or is not visible).
+  defp resolve_table(table) when is_binary(table) do
+    case Repo.query(
+           """
+           SELECT n.nspname, c.relname
+           FROM pg_class c
+           JOIN pg_namespace n ON n.oid = c.relnamespace
+           WHERE c.oid = to_regclass($1)
+           """,
+           [table],
+           timeout: @query_timeout
+         ) do
+      {:ok, %{rows: [[schema, name]]}} -> {:ok, {schema, name}}
+      {:ok, _} -> {:error, :table_not_found}
+      {:error, _} -> {:error, :table_not_found}
+    end
+  end
+
+  defp resolve_table(_), do: {:error, :table_not_found}
+
+  defp quote_ident(name), do: "\"" <> String.replace(name, "\"", "\"\"") <> "\""
+
+  # The only interpolation into SQL in the catalog path: the server's own
+  # canonical schema/relation names, identifier-quoted (mop-up M1/G2).
+  defp relation_row_count({schema, name}) do
+    sql = "SELECT count(*) FROM #{quote_ident(schema)}.#{quote_ident(name)}"
+
+    case Repo.query(sql, [], timeout: @query_timeout) do
+      {:ok, %{rows: [[count]]}} -> {:ok, count}
+      {:error, _} -> {:error, :query_failed}
+    end
+  end
+
+  defp relation_sizes(table) do
+    case Repo.query(
+           """
+           SELECT pg_total_relation_size(to_regclass($1)),
+                  pg_relation_size(to_regclass($1)),
+                  pg_indexes_size(to_regclass($1))
+           """,
+           [table],
+           timeout: @query_timeout
+         ) do
+      {:ok, %{rows: [[total, table_size, indexes_size]]}} ->
+        {:ok, %{total: total, table: table_size, indexes: indexes_size}}
+
+      {:error, _} ->
+        {:error, :query_failed}
+    end
+  end
+
+  defp compute_metrics({schema, name}, metrics, row_count, sizes) do
+    Enum.reduce_while(metrics, {:ok, %{}}, fn metric, {:ok, acc} ->
+      case metric_value(metric, schema, name, row_count, sizes) do
+        {:ok, value} -> {:cont, {:ok, Map.put(acc, metric, value)}}
+        {:error, _} = error -> {:halt, error}
+      end
+    end)
+  end
+
+  defp metric_value("row_count", _schema, _name, row_count, _sizes), do: {:ok, row_count}
+  defp metric_value("size_bytes", _schema, _name, _rc, sizes), do: {:ok, sizes.total}
+  defp metric_value("table_size", _schema, _name, _rc, sizes), do: {:ok, sizes.table}
+  defp metric_value("indexes_size", _schema, _name, _rc, sizes), do: {:ok, sizes.indexes}
+
+  defp metric_value("indexes", schema, name, _rc, _sizes) do
+    case catalog_indexes(schema, name) do
+      {:ok, names} -> {:ok, %{count: length(names), names: names}}
+      {:error, _} = error -> error
+    end
+  end
+
+  defp metric_value(metric, schema, name, _rc, _sizes)
+       when metric in ["estimated_rows", "seq_scans", "index_scans"] do
+    # Collector-lagged pg_stat counters: updated asynchronously by the stats
+    # collector and may read 0 for a live table (mop-up M1/G3). Column names
+    # come from this fixed internal map, never from client input.
+    column =
+      %{
+        "estimated_rows" => "n_live_tup",
+        "seq_scans" => "seq_scan",
+        "index_scans" => "idx_scan"
+      }[metric]
+
+    case Repo.query(
+           "SELECT #{column} FROM pg_stat_user_tables WHERE schemaname = $1 AND relname = $2",
+           [schema, name],
+           timeout: @query_timeout
+         ) do
+      {:ok, %{rows: [[value]]}} -> {:ok, value || 0}
+      {:ok, _} -> {:ok, 0}
+      {:error, _} -> {:error, :query_failed}
+    end
+  end
+
+  defp list_schemas_and_tables do
+    with {:ok, schemas} <-
+           catalog_column(
+             "SELECT schema_name FROM information_schema.schemata ORDER BY schema_name"
+           ),
+         {:ok, tables} <-
+           catalog_column("""
+           SELECT table_name FROM information_schema.tables
+           WHERE table_type = 'BASE TABLE'
+             AND table_schema NOT IN ('pg_catalog', 'information_schema')
+           ORDER BY table_schema, table_name
+           """) do
+      %{schemas: schemas, tables: tables}
+    end
+  end
+
+  defp describe_table(table) do
+    with {:ok, {schema, name}} <- resolve_table(table),
+         {:ok, columns} <- catalog_columns(schema, name),
+         {:ok, indexes} <- catalog_indexes(schema, name),
+         {:ok, constraints} <- catalog_constraints(schema, name) do
+      %{
+        table: table,
+        columns: columns,
+        indexes: indexes,
+        constraints: constraints
+      }
+    end
+  end
+
+  defp catalog_columns(schema, name) do
+    case Repo.query(
+           """
+           SELECT column_name, data_type, is_nullable
+           FROM information_schema.columns
+           WHERE table_schema = $1 AND table_name = $2
+           ORDER BY ordinal_position
+           """,
+           [schema, name],
+           timeout: @query_timeout
+         ) do
+      {:ok, %{rows: rows}} ->
+        {:ok,
+         Enum.map(rows, fn [column, type, nullable] ->
+           %{name: column, type: type, nullable: nullable == "YES"}
+         end)}
+
+      {:error, _} ->
+        {:error, :query_failed}
+    end
+  end
+
+  defp catalog_indexes(schema, name) do
+    case Repo.query(
+           "SELECT indexname FROM pg_indexes WHERE schemaname = $1 AND tablename = $2 ORDER BY indexname",
+           [schema, name],
+           timeout: @query_timeout
+         ) do
+      {:ok, %{rows: rows}} -> {:ok, Enum.map(rows, fn [index] -> index end)}
+      {:error, _} -> {:error, :query_failed}
+    end
+  end
+
+  defp catalog_constraints(schema, name) do
+    case Repo.query(
+           """
+           SELECT constraint_name FROM information_schema.table_constraints
+           WHERE table_schema = $1 AND table_name = $2
+           ORDER BY constraint_name
+           """,
+           [schema, name],
+           timeout: @query_timeout
+         ) do
+      {:ok, %{rows: rows}} -> {:ok, Enum.map(rows, fn [constraint] -> constraint end)}
+      {:error, _} -> {:error, :query_failed}
+    end
+  end
+
+  defp catalog_column(sql) do
+    case Repo.query(sql, [], timeout: @query_timeout) do
+      {:ok, %{rows: rows}} -> {:ok, Enum.map(rows, fn [value] -> value end)}
+      {:error, _} -> {:error, :query_failed}
+    end
   end
 
   defp execute_query(sql, _database, context) do
@@ -285,9 +484,19 @@ defmodule Cybernetic.MCP.Tools.DatabaseTool do
 
   defp contains_dangerous_keyword?(sql) do
     dangerous_keywords = [
-      "INSERT", "UPDATE", "DELETE", "DROP", "TRUNCATE",
-      "ALTER", "CREATE", "GRANT", "REVOKE", "COMMENT",
-      "COPY", "LOCK", "REFRESH MATERIALIZED VIEW"
+      "INSERT",
+      "UPDATE",
+      "DELETE",
+      "DROP",
+      "TRUNCATE",
+      "ALTER",
+      "CREATE",
+      "GRANT",
+      "REVOKE",
+      "COMMENT",
+      "COPY",
+      "LOCK",
+      "REFRESH MATERIALIZED VIEW"
     ]
 
     # Use word boundary matching to avoid false positives
@@ -342,6 +551,7 @@ defmodule Cybernetic.MCP.Tools.DatabaseTool do
 
     if tenant_id do
       Logger.debug("Executing query within tenant context: #{tenant_id}")
+
       Repo.with_tenant(tenant_id, fn ->
         Repo.query(sql, [], timeout: @query_timeout)
       end)
@@ -375,16 +585,5 @@ defmodule Cybernetic.MCP.Tools.DatabaseTool do
 
   defp format_query_error(%Postgrex.Error{}) do
     "Query execution failed"
-  end
-
-  defp calculate_metrics(_table, metrics) do
-    Enum.map(metrics, fn metric ->
-      {metric, :rand.uniform(100)}
-    end)
-    |> Map.new()
-  end
-
-  defp generate_transaction_id do
-    "txn_" <> (:crypto.strong_rand_bytes(8) |> Base.encode16())
   end
 end
