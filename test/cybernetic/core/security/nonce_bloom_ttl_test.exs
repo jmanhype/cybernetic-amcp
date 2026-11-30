@@ -41,39 +41,49 @@ defmodule Cybernetic.Core.Security.NonceBloomTTLTest do
     assert NonceBloom.ttl_ms() > 0
   end
 
-  test "validate_message with TTL tracking" do
+  # Build a message signed the way the lib signs: HMAC-SHA256 over
+  # NonceBloom.canonical_string/3 with the configured secret.
+  defp signed_message(payload) do
     nonce = Base.encode64(:crypto.strong_rand_bytes(16))
     timestamp = System.system_time(:millisecond)
 
-    # Create a message with proper security headers
-    message = %{
-      "_nonce" => nonce,
-      "_timestamp" => timestamp,
-      "_site" => node(),
-      "_signature" => "test_signature",
-      "payload" => %{"test" => "data"}
-    }
-
-    # Mock the signature validation by using a proper signature
-    # In real usage, this would be generated with the HMAC secret
     secret =
       Application.get_env(:cybernetic, :security)[:hmac_secret] ||
         "test_secret_key_for_hmac_validation"
 
-    data = Jason.encode!({message["payload"], nonce, timestamp})
+    data = NonceBloom.canonical_string(payload, nonce, timestamp)
     signature = :crypto.mac(:hmac, :sha256, secret, data) |> Base.encode16(case: :lower)
 
-    message = Map.put(message, "_signature", signature)
+    Map.merge(payload, %{
+      "_nonce" => nonce,
+      "_timestamp" => timestamp,
+      "_site" => node(),
+      "_signature" => signature
+    })
+  end
 
-    # First validation should succeed
-    case NonceBloom.validate_message(message) do
-      {:ok, _} ->
-        assert true
+  test "validate_message accepts a correctly signed message, then rejects its replay" do
+    payload = %{"payload" => %{"test" => "data"}}
+    message = signed_message(payload)
 
-      {:error, reason} ->
-        # If it fails due to signature, that's expected in test env
-        assert reason in [:invalid_signature, :replay]
-    end
+    # First validation succeeds and returns the payload with the
+    # security headers stripped.
+    assert {:ok, stripped} = NonceBloom.validate_message(message)
+    assert stripped == payload
+
+    # The nonce is now consumed: the same message is a replay.
+    assert {:error, :replay} = NonceBloom.validate_message(message)
+  end
+
+  test "validate_message rejects a tampered signature" do
+    payload = %{"payload" => %{"test" => "data"}}
+
+    message =
+      payload
+      |> signed_message()
+      |> Map.put("_signature", String.duplicate("0", 64))
+
+    assert {:error, :invalid_signature} = NonceBloom.validate_message(message)
   end
 
   test "prune removes expired nonces from bloom filter" do
