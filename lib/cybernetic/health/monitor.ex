@@ -6,10 +6,16 @@ defmodule Cybernetic.Health.Monitor do
   use GenServer
   require Logger
 
+  alias Cybernetic.Core.Resilience.AdaptiveCircuitBreaker
+
   # 5 seconds
   @check_interval 5_000
   # Number of failed checks before marking unhealthy
   @unhealthy_threshold 3
+  # Breaker health-score bands, matching the alert thresholds in
+  # Cybernetic.Core.Resilience.CircuitBreakerAlerts
+  @breaker_critical_health 0.2
+  @breaker_warning_health 0.5
 
   defstruct [
     :checks,
@@ -91,6 +97,12 @@ defmodule Cybernetic.Health.Monitor do
 
   @impl true
   def handle_info(:perform_checks, state) do
+    # Emit the circuit breaker health event (Q-16 / design B9) first:
+    # the producer the alert correlation logic and the Prometheus
+    # series were written against, supplied on this existing check
+    # cycle. It is independent of the component checks below.
+    emit_circuit_breaker_health()
+
     # Perform all health checks
     new_checks = %{
       rabbitmq: check_rabbitmq(),
@@ -129,6 +141,86 @@ defmodule Cybernetic.Health.Monitor do
   end
 
   # Private Functions
+
+  # Emits [:cybernetic, :health, :circuit_breakers] with the union key
+  # set both consumers were written against (design G8): the five
+  # count measurements the Prometheus definitions at
+  # telemetry/prometheus.ex expect, plus overall and per-breaker
+  # status metadata for CircuitBreakerAlerts.process_health_update/1.
+  # Counts are computed from the breakers' own status surface
+  # (AdaptiveCircuitBreaker.get_state/1) over every breaker in the
+  # breaker Registry.
+  defp emit_circuit_breaker_health do
+    individual_status =
+      breaker_names()
+      |> Enum.map(fn name -> {name, classify_breaker(breaker_stats(name))} end)
+      |> Enum.reject(fn {_name, status} -> status == :unknown end)
+      |> Map.new()
+
+    counts =
+      Enum.reduce(
+        individual_status,
+        %{healthy: 0, warning: 0, degraded: 0, critical: 0},
+        fn {_name, status}, acc -> Map.update!(acc, status, &(&1 + 1)) end
+      )
+
+    measurements = %{
+      healthy_count: counts.healthy,
+      warning_count: counts.warning,
+      degraded_count: counts.degraded,
+      critical_count: counts.critical,
+      total_count: map_size(individual_status)
+    }
+
+    :telemetry.execute(
+      [:cybernetic, :health, :circuit_breakers],
+      measurements,
+      %{
+        overall_status: breaker_overall_status(counts),
+        individual_status: individual_status
+      }
+    )
+  end
+
+  defp breaker_names do
+    registry = AdaptiveCircuitBreaker.Registry
+
+    if Process.whereis(registry) do
+      Registry.select(registry, [{{:"$1", :_, :_}, [], [:"$1"]}])
+    else
+      []
+    end
+  end
+
+  defp breaker_stats(name) do
+    AdaptiveCircuitBreaker.get_state(name)
+  catch
+    # The breaker died between listing and lookup; it is simply not
+    # counted this cycle.
+    :exit, _ -> nil
+  end
+
+  # A breaker's status, state first: open is critical, half-open is
+  # the degraded/recovering state; a closed breaker is classified by
+  # its health score against the alert thresholds.
+  defp classify_breaker(nil), do: :unknown
+  defp classify_breaker(%{state: :open}), do: :critical
+  defp classify_breaker(%{state: :half_open}), do: :degraded
+
+  defp classify_breaker(%{health_score: score}) when score < @breaker_critical_health,
+    do: :critical
+
+  defp classify_breaker(%{health_score: score}) when score < @breaker_warning_health, do: :warning
+  defp classify_breaker(_stats), do: :healthy
+
+  defp breaker_overall_status(counts) do
+    cond do
+      counts.critical > 0 -> :critical
+      counts.degraded > 0 -> :degraded
+      counts.warning > 0 -> :warning
+      true -> :healthy
+    end
+  end
 
   defp check_rabbitmq do
     try do
