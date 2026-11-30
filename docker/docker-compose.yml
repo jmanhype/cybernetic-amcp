@@ -22,12 +22,12 @@ services:
 
   # PostgreSQL for persistent storage
   postgres:
-    image: pgvector/pgvector:pg16
+    image: pgvector/pgvector:pg17
     container_name: cyb-postgres
     environment:
       POSTGRES_DB: cybernetic
       POSTGRES_USER: cybernetic
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
       PGDATA: /var/lib/postgresql/data/pgdata
     ports:
       - "5433:5432"
@@ -46,13 +46,15 @@ services:
   redis:
     image: redis:7-alpine
     container_name: cyb-redis
-    command: redis-server --appendonly yes --requirepass ${REDIS_PASSWORD:-changeme}
+    command: redis-server --appendonly yes --requirepass ${REDIS_PASSWORD:?REDIS_PASSWORD must be set}
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD must be set}
     ports:
       - "6379:6379"
     volumes:
       - redis_data:/data
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" ping"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -85,7 +87,9 @@ services:
     container_name: cyb-grafana
     environment:
       GF_SECURITY_ADMIN_USER: admin
-      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-changeme}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:?GRAFANA_PASSWORD must be set}
+      # Used by the provisioned Redis datasource (grafana/provisioning)
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD must be set}
       GF_INSTALL_PLUGINS: redis-datasource
     ports:
       - "3000:3000"
@@ -158,10 +162,10 @@ services:
       AMQP_URL: amqp://cybernetic:${RABBITMQ_PASSWORD:?RABBITMQ_PASSWORD must be set}@rabbitmq:5672
       
       # Database Configuration
-      DATABASE_URL: postgres://cybernetic:${POSTGRES_PASSWORD:-changeme}@postgres:5432/cybernetic
+      DATABASE_URL: postgres://cybernetic:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/cybernetic
       
       # Redis Configuration
-      REDIS_URL: redis://default:${REDIS_PASSWORD:-changeme}@redis:6379
+      REDIS_URL: redis://default:${REDIS_PASSWORD:?REDIS_PASSWORD must be set}@redis:6379
       
       # AI Provider Keys
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
