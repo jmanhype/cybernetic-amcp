@@ -1,9 +1,11 @@
-defmodule Cybernetic.Capabilities.Planner.Collaboration do
+defmodule Cybernetic.Capabilities.PlanBoard do
   @moduledoc """
-  Collaborative planning system using AMQP topic routing.
+  Shared plan board using AMQP topic routing.
 
   Enables multiple systems (S1-S5) to contribute to a shared plan
-  through publish/subscribe messaging patterns.
+  through publish/subscribe messaging patterns. The board collects
+  contributed steps and assembles them into a finalized plan; it
+  authors no steps of its own and executes nothing.
 
   ## Topics
 
@@ -15,20 +17,20 @@ defmodule Cybernetic.Capabilities.Planner.Collaboration do
   ## Example
 
       # Request a new plan
-      {:ok, plan_id} = Collaboration.request_plan(
+      {:ok, plan_id} = PlanBoard.request_plan(
         "Analyze episode for policy violations",
         %{episode_id: "...", tenant_id: "..."}
       )
 
       # Systems subscribe and contribute
-      Collaboration.submit_contribution(plan_id, %{
+      PlanBoard.submit_contribution(plan_id, %{
         system: :s4,
         steps: [...],
         resources: [...]
       })
 
       # Finalize when ready
-      {:ok, plan} = Collaboration.finalize_plan(plan_id)
+      {:ok, plan} = PlanBoard.finalize_plan(plan_id)
   """
   use GenServer
 
@@ -80,7 +82,7 @@ defmodule Cybernetic.Capabilities.Planner.Collaboration do
 
   # Client API
 
-  @doc "Start the planner collaboration server"
+  @doc "Start the plan board server"
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts \\ []) do
     name = Keyword.get(opts, :name, __MODULE__)
@@ -138,7 +140,7 @@ defmodule Cybernetic.Capabilities.Planner.Collaboration do
 
   @impl true
   def init(opts) do
-    Logger.info("Planner Collaboration starting")
+    Logger.info("PlanBoard starting")
 
     state = %{
       plans: %{},
