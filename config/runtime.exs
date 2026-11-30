@@ -30,6 +30,26 @@ config :cybernetic, :database_tool,
   query_timeout_ms: String.to_integer(System.get_env("DB_TOOL_QUERY_TIMEOUT_MS") || "15000"),
   read_only_enforced: System.get_env("DB_TOOL_READ_ONLY") != "false"
 
+# Circuit Breaker Alert Webhook (Q-16/B8)
+# The webhook alert handler registers only when a URL is configured.
+if alert_webhook_url = System.get_env("ALERT_WEBHOOK_URL") do
+  config :cybernetic, :circuit_breaker_alerts, webhook_url: alert_webhook_url
+end
+
+case System.get_env("ALERT_WEBHOOK_MIN_SEVERITY") do
+  "info" ->
+    config :cybernetic, :circuit_breaker_alerts, webhook_min_severity: :info
+
+  "warning" ->
+    config :cybernetic, :circuit_breaker_alerts, webhook_min_severity: :warning
+
+  "critical" ->
+    config :cybernetic, :circuit_breaker_alerts, webhook_min_severity: :critical
+
+  _unset_or_invalid ->
+    :ok
+end
+
 # Oban production configuration
 if config_env() == :prod do
   config :cybernetic, Oban,

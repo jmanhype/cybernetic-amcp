@@ -29,6 +29,10 @@ config :opentelemetry, traces_exporter: :none
 # Disable AMQP during tests
 config :cybernetic, :amqp, enabled: false
 
+# Circuit breaker alert sinks are off by default in tests (Q-16/B8);
+# the alert-sink tests opt in per test via Application.put_env/3.
+config :cybernetic, :circuit_breaker_alerts, audit_handler: false
+
 # Embeddings in tests use a deterministic bag-of-words provider so
 # semantic-search tests need no live Ollama/OpenAI (see
 # Cybernetic.Intelligence.Embeddings).
