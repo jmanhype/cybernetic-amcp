@@ -202,6 +202,14 @@ defmodule Cybernetic.Application do
                # clock keys, and (from branch 4) its snapshot.
                {Cybernetic.Intelligence.CRDT.BeliefSet,
                 node_id: Cybernetic.Intelligence.NodeIdentity.id(), sync: true, persistence: true},
+               # Recursive VSM Supervisor (mop-up M6, Jay's ruling:
+               # BOOT): the supervisor Phase 5 repaired is booted in
+               # the full tree as a :permanent root child — a crash
+               # here terminates live child VSMs; that blast radius
+               # was stated in the design and accepted with the
+               # ruling. The on-demand start alternative is NOT
+               # built.
+               {Cybernetic.VSM.Recursive.Supervisor, []},
                # Central Aggregator (must be before S4 Bridge)
                {Cybernetic.Core.Aggregator.CentralAggregator, []},
                # S5 SOP Engine (must be before S4 Bridge so it can receive messages)
@@ -213,6 +221,11 @@ defmodule Cybernetic.Application do
                # findings, drafts SOPs; never promotes or executes.
                # Full tree only, beside PolicyIntelligence.
                {Cybernetic.VSM.System5.ReviewCycle, []},
+               # S5 Algedonic Witness (mop-up M7): holds the bounded
+               # seen-signal-id set behind the S5 handler's algedonic
+               # recognition; first arrivals are witnessed into the
+               # audit log, repeats as duplicates — never counted.
+               {Cybernetic.VSM.System5.AlgedonicWitness, []},
                # S4 Intelligence Layer
                Cybernetic.VSM.System4.LLMBridge,
                # S4 Multi-Provider Intelligence Service

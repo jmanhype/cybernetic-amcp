@@ -20,11 +20,19 @@ defmodule Cybernetic.VSM.System5.MessageHandler do
   DSL's atom allowlist, and a role or action outside the allowlist
   makes the evaluation `:unevaluable` — recorded as a verdict with
   the reason — rather than minting atoms from wire data.
+
+  Mop-up (M7): algedonic arrivals are recognised at classification —
+  a pre-case on the payload's `"type"` before operation dispatch —
+  and witnessed through `Cybernetic.VSM.System5.AlgedonicWitness`
+  into the same `:algedonic_signal` audit stream S3 writes, so
+  ReviewCycle's storm derivation sees S5-addressed signals too.
+  Recognition never intervenes and never touches policy state.
   """
   require Logger
 
   alias Cybernetic.Audit.Log
   alias Cybernetic.Intelligence.Policy.{DSL, Pipeline}
+  alias Cybernetic.VSM.System5.AlgedonicWitness
 
   def handle_message(operation, payload, meta) do
     # Wrap in telemetry span for dynamic tracing
@@ -42,6 +50,20 @@ defmodule Cybernetic.VSM.System5.MessageHandler do
   end
 
   defp do_handle_message(operation, payload, meta) do
+    case algedonic_arrival(operation, payload, meta) do
+      {:ok, signal_type, intensity, source, signal_id} ->
+        AlgedonicWitness.witness(signal_type, intensity, source, signal_id)
+
+      :not_algedonic ->
+        dispatch_operation(operation, payload, meta)
+    end
+  rescue
+    error ->
+      Logger.error("Error in System5 message handler: #{inspect(error)}")
+      {:error, error}
+  end
+
+  defp dispatch_operation(operation, payload, meta) do
     case operation do
       "policy_update" ->
         handle_policy_update(payload, meta)
@@ -62,10 +84,6 @@ defmodule Cybernetic.VSM.System5.MessageHandler do
         Logger.warning("Unknown operation for System5: #{operation}")
         {:error, :unknown_operation}
     end
-  rescue
-    error ->
-      Logger.error("Error in System5 message handler: #{inspect(error)}")
-      {:error, error}
   end
 
   defp handle_policy_update(payload, _meta) do
@@ -93,6 +111,130 @@ defmodule Cybernetic.VSM.System5.MessageHandler do
   defp handle_default(payload, _meta) do
     Logger.debug("System5: Default handler - #{inspect(payload)}")
     :ok
+  end
+
+  # Algedonic recognition at classification (mop-up M7, gate G8): a
+  # pre-case on the payload's "type" BEFORE operation dispatch,
+  # because both delivery paths funnel through handle_message/3 with
+  # the payload intact and the algedonic identity survives only
+  # there — on the AMQP consumer path the extracted operation for a
+  # type-carrying message is "default"; on the System5.Policy path it
+  # is "unknown". A clause in the operation case alone could never
+  # fire on the broker path. An "algedonic" operation is also
+  # recognised, for the in-process shape that carries it as one.
+  #
+  # Field extraction mirrors S3's dispatch discipline
+  # (ControlSupervisor): the kind is named by the payload type, a
+  # payload's signal_id is preserved, intensity is the explicit
+  # number or the shared severity-level scale, and provenance is the
+  # source_system whitelist. Recognition witnesses ONLY, through
+  # AlgedonicWitness — it never calls S3's report_algedonic, never
+  # intervenes or escalates, and never mutates policy state.
+  defp algedonic_arrival(operation, payload, meta) when is_map(payload) do
+    type = payload_field(payload, "type", :type)
+
+    signal_type =
+      cond do
+        type == "algedonic.pain" -> :pain
+        type == "algedonic.pleasure" -> :pleasure
+        operation == "algedonic" -> algedonic_kind(payload)
+        true -> nil
+      end
+
+    if signal_type do
+      {:ok, signal_type, algedonic_intensity(payload, meta), algedonic_source(payload),
+       payload_field(payload, "signal_id", :signal_id)}
+    else
+      :not_algedonic
+    end
+  end
+
+  defp algedonic_arrival(_operation, _payload, _meta), do: :not_algedonic
+
+  # The "algedonic" operation shape carries its kind in the payload's
+  # signal_type field; absent one, the arrival is witnessed as :pain
+  # — the override kind the operation names (FR5).
+  defp algedonic_kind(payload) do
+    case payload_field(payload, "signal_type", :signal_type) do
+      kind when kind in ["pleasure", :pleasure] -> :pleasure
+      _other -> :pain
+    end
+  end
+
+  defp algedonic_intensity(payload, meta) do
+    explicit = payload_field(payload, "intensity", :intensity)
+
+    if is_number(explicit) do
+      explicit * 1.0
+    else
+      data = payload_field(payload, "data", :data)
+      data = if is_map(data), do: data, else: %{}
+
+      level =
+        payload_field(payload, "severity", :severity) ||
+          explicit ||
+          payload_field(data, "severity", :severity) ||
+          payload_field(data, "intensity", :intensity) ||
+          routing_key_level(meta)
+
+      algedonic_level_intensity(level)
+    end
+  end
+
+  defp routing_key_level(meta) when is_map(meta) do
+    case Map.get(meta, :routing_key) || Map.get(meta, "routing_key") do
+      key when is_binary(key) -> key |> String.split(".") |> List.last()
+      _other -> nil
+    end
+  end
+
+  defp routing_key_level(_meta), do: nil
+
+  # The algedonic intensity scale shared with S3's ControlSupervisor,
+  # S4's MessageHandler and the Goldrush TelemetryAlgedonic plugin.
+  defp algedonic_level_intensity(level) do
+    case level && to_string(level) do
+      "critical" -> 0.95
+      "euphoric" -> 0.95
+      "severe" -> 0.85
+      "high" -> 0.85
+      "moderate" -> 0.75
+      _other -> 0.5
+    end
+  end
+
+  defp algedonic_source(payload) do
+    case payload_field(payload, "source_system", :source_system) do
+      "s1" ->
+        :s1
+
+      "s2" ->
+        :s2
+
+      "s3" ->
+        :s3
+
+      "s4" ->
+        :s4
+
+      "s5" ->
+        :s5
+
+      _other ->
+        # Goldrush TelemetryAlgedonic signals carry metrics and no
+        # source; anything else arrived with no provenance in it.
+        if Map.has_key?(payload, "metrics") or Map.has_key?(payload, :metrics) do
+          :goldrush_telemetry
+        else
+          :amqp_ingress
+        end
+    end
+  end
+
+  # Payloads arrive JSON-decoded (string keys) from AMQP, but
+  # in-process senders may use atom keys; accept both (S3's field/3).
+  defp payload_field(map, string_key, atom_key) when is_map(map) do
+    Map.get(map, string_key) || Map.get(map, atom_key)
   end
 
   # The shadow evaluation (§6.4.2): verdicts are recorded for every
