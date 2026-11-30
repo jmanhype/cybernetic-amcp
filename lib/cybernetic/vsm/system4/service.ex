@@ -53,8 +53,11 @@ defmodule Cybernetic.VSM.System4.Service do
     GenServer.call(__MODULE__, {:route_episode, episode_map}, @default_timeout)
   catch
     :exit, {:noproc, _} ->
-      # Service not started, use null provider
-      {:ok, %{provider: :null, content: "Service not available", episode_id: episode_map[:id]}}
+      # Service not running: report the outage honestly (mop-up M3). The
+      # catch is deliberately NOT widened — timeouts and other exits keep
+      # propagating, exactly as before.
+      Logger.warning("S4 Service not running: route_episode/1 returning :service_unavailable")
+      {:error, :service_unavailable}
   end
 
   @doc """
@@ -64,8 +67,11 @@ defmodule Cybernetic.VSM.System4.Service do
     GenServer.call(__MODULE__, {:analyze, episode, opts}, @default_timeout)
   catch
     :exit, {:noproc, _} ->
-      # Service not started, use null provider
-      {:ok, %{provider: :null, content: "Service not available", episode_id: episode.id}}
+      # Service not running: report the outage honestly (mop-up M3). The
+      # catch is deliberately NOT widened — timeouts and other exits keep
+      # propagating, exactly as before.
+      Logger.warning("S4 Service not running: analyze_episode/1 returning :service_unavailable")
+      {:error, :service_unavailable}
   end
 
   @doc """

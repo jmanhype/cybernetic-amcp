@@ -31,17 +31,23 @@ defmodule Cybernetic.MCP.Tools.CodeAnalysisTool do
       # Log the operation (AuditLogger disabled for now)
       Logger.info("Code analysis tool: #{operation} by #{context[:actor]}")
 
-      result = perform_operation(operation, params, context)
+      # An {:error, ...} from perform_operation propagates as the tool's
+      # error — never wrapped inside a successful result (mop-up M2/G1).
+      case perform_operation(operation, params, context) do
+        {:error, reason} ->
+          {:error, reason}
 
-      {:ok,
-       %{
-         result: result,
-         metadata: %{
-           tool: "code_analysis",
-           operation: operation,
-           timestamp: DateTime.utc_now()
-         }
-       }}
+        result ->
+          {:ok,
+           %{
+             result: result,
+             metadata: %{
+               tool: "code_analysis",
+               operation: operation,
+               timestamp: DateTime.utc_now()
+             }
+           }}
+      end
     else
       {:error, reason} -> {:error, reason}
     end
@@ -148,15 +154,20 @@ defmodule Cybernetic.MCP.Tools.CodeAnalysisTool do
   end
 
   defp perform_operation("security_scan", params, _context) do
-    code = Map.get(params, "code") || scan_directory(params["directory"])
+    if is_binary(params["code"]) do
+      vulnerabilities = scan_for_vulnerabilities(params["code"])
 
-    vulnerabilities = scan_for_vulnerabilities(code)
-
-    %{
-      vulnerabilities: vulnerabilities,
-      severity_summary: summarize_severity(vulnerabilities),
-      recommendations: generate_security_recommendations(vulnerabilities)
-    }
+      %{
+        vulnerabilities: vulnerabilities,
+        severity_summary: summarize_severity(vulnerabilities),
+        recommendations: generate_security_recommendations(vulnerabilities)
+      }
+    else
+      # Directory scanning is not implemented (mop-up M2/G1). It previously
+      # scanned a placeholder string and reported the result as a real,
+      # clean scan of the directory; it now errors honestly instead.
+      {:error, :not_implemented}
+    end
   end
 
   # ========== LANGUAGE DETECTION ==========
@@ -567,11 +578,6 @@ defmodule Cybernetic.MCP.Tools.CodeAnalysisTool do
       {:ok, content} -> content
       {:error, _} -> ""
     end
-  end
-
-  defp scan_directory(_directory) do
-    # Simplified directory scanning
-    "# Directory scanning not implemented"
   end
 
   defp count_lines(code) do

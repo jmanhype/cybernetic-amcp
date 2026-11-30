@@ -19,7 +19,8 @@ defmodule Cybernetic.Integrations.OhMyOpencode.MCPProvider do
     "code_analysis.analyze" => %{
       tool: CodeAnalysisTool,
       operation: "analyze",
-      description: "Analyze code and return metrics, complexity, and patterns.",
+      description:
+        "Analyze code and return metrics, complexity, and patterns. Metrics and complexity values are heuristic estimates computed from the input, not measured values.",
       requires_auth?: false,
       input_schema: %{
         code: {:string, description: "Source code to analyze."},
@@ -53,7 +54,8 @@ defmodule Cybernetic.Integrations.OhMyOpencode.MCPProvider do
     "code_analysis.security_scan" => %{
       tool: CodeAnalysisTool,
       operation: "security_scan",
-      description: "Scan code for common security issues.",
+      description:
+        "Scan a code string for common security issues. Directory scanning is not implemented and returns an error.",
       requires_auth?: false,
       input_schema: %{
         code: {:string, description: "Source code to scan."},
@@ -73,7 +75,8 @@ defmodule Cybernetic.Integrations.OhMyOpencode.MCPProvider do
     "database.schema" => %{
       tool: DatabaseTool,
       operation: "schema",
-      description: "Inspect or modify schema (admin-only).",
+      description:
+        "Inspect schema (admin-only). list/describe are computed from the live catalog; create/drop are not implemented and return an error.",
       requires_auth?: true,
       input_schema: %{
         action:
@@ -86,7 +89,8 @@ defmodule Cybernetic.Integrations.OhMyOpencode.MCPProvider do
     "database.transaction" => %{
       tool: DatabaseTool,
       operation: "transaction",
-      description: "Execute multiple database operations in a transaction.",
+      description:
+        "Execute multiple database operations sequentially (not an atomic transaction); returns per-operation results with a completed/partial status.",
       requires_auth?: true,
       input_schema: %{
         operations:
@@ -96,7 +100,8 @@ defmodule Cybernetic.Integrations.OhMyOpencode.MCPProvider do
     "database.analyze" => %{
       tool: DatabaseTool,
       operation: "analyze",
-      description: "Analyze a table (requires read access).",
+      description:
+        "Analyze a table (requires read access). Returns the exact row count and real relation sizes; metrics come from a closed vocabulary (row_count, size_bytes, table_size, indexes_size, indexes, estimated_rows, seq_scans, index_scans) and unknown names are errors. estimated_rows, seq_scans, and index_scans are collector-lagged pg_stat snapshots that may read 0 for a live table.",
       requires_auth?: true,
       input_schema: %{
         table: {:required, :string, description: "Table name."},
