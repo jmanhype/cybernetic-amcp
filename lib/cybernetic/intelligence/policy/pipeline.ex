@@ -193,11 +193,10 @@ defmodule Cybernetic.Intelligence.Policy.Pipeline do
   1. at least one `:policy_shadow_verdict` recorded for this
      artifact version;
   2. at least 24 hours between the `:draft → :shadow` audit entry
-     and the promotion attempt, by audit timestamps. The attempt
-     instant is `opts[:now]` when supplied (an operator/test clock
-     injection: it changes no state and the real attempt time is
-     what the `:policy_mode_changed` entry records), defaulting to
-     now;
+     and the promotion attempt, by audit timestamps against the
+     real clock. There is deliberately no clock injection in this
+     gate (Q-07): a caller-supplied attempt instant would let any
+     caller backdate the floor;
   3. `recommend_governance/2` runs against the artifact and its
      output is recorded first as `:policy_detector_findings`; a
      conflict refuses promotion unless opts carry
@@ -1005,7 +1004,7 @@ defmodule Cybernetic.Intelligence.Policy.Pipeline do
     reasons =
       []
       |> add_reason(verdicts == [], :no_shadow_verdicts)
-      |> add_reason(not time_floor_met?(entries, artifact, opts), :time_floor)
+      |> add_reason(not time_floor_met?(entries, artifact), :time_floor)
 
     if reasons != [] do
       {:refuse, Enum.reverse(reasons)}
@@ -1017,7 +1016,7 @@ defmodule Cybernetic.Intelligence.Policy.Pipeline do
   defp add_reason(reasons, true, reason), do: [reason | reasons]
   defp add_reason(reasons, false, _reason), do: reasons
 
-  defp time_floor_met?(entries, artifact, opts) do
+  defp time_floor_met?(entries, artifact) do
     shadow_ts =
       entries
       |> Enum.filter(fn entry ->
@@ -1030,7 +1029,7 @@ defmodule Cybernetic.Intelligence.Policy.Pipeline do
       |> Enum.reject(&is_nil/1)
       |> Enum.max(DateTime, fn -> nil end)
 
-    now = Keyword.get(opts, :now, DateTime.utc_now())
+    now = DateTime.utc_now()
 
     case shadow_ts do
       nil -> false
