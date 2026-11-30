@@ -7,9 +7,27 @@ defmodule Cybernetic.Core.Resilience.CircuitBreakerAlerts do
   - Multiple providers become unhealthy simultaneously
   - Provider recovery patterns indicate instability
   - Health scores drop below operational thresholds
+
+  ## Alert sinks (Q-16 / design B8)
+
+  At boot, the handlers from `Cybernetic.Core.Resilience.AlertHandlers`
+  are registered alongside the built-in default handler (log line plus
+  telemetry re-emit), gated by `config :cybernetic,
+  :circuit_breaker_alerts`:
+
+  - the audit handler (alerts recorded into `Cybernetic.Audit.Log`) is
+    registered unless `:audit_handler` is set to `false` (it is off in
+    the test environment's config);
+  - the webhook handler is registered only when `:webhook_url` is set
+    (via the `ALERT_WEBHOOK_URL` environment variable).
+
+  With neither handler configured, only the default handler runs —
+  the behaviour the system had before the sinks were added.
   """
   use GenServer
   require Logger
+
+  alias Cybernetic.Core.Resilience.AlertHandlers
 
   # 5 minutes between duplicate alerts
   @alert_cooldown_ms 300_000
@@ -48,7 +66,7 @@ defmodule Cybernetic.Core.Resilience.CircuitBreakerAlerts do
     state = %__MODULE__{
       alert_history: %{},
       provider_states: %{},
-      alert_handlers: [&default_alert_handler/2]
+      alert_handlers: [&default_alert_handler/2] ++ configured_handlers()
     }
 
     # Subscribe to circuit breaker telemetry
@@ -97,6 +115,30 @@ defmodule Cybernetic.Core.Resilience.CircuitBreakerAlerts do
   end
 
   # Private Functions
+
+  # The config-gated built-in sinks (design B8): the audit handler is
+  # registered unless explicitly disabled; the webhook handler only
+  # when a URL is configured. With neither, only the default handler
+  # runs — the pre-sink behaviour.
+  defp configured_handlers do
+    config = Application.get_env(:cybernetic, :circuit_breaker_alerts, [])
+
+    audit_handlers =
+      if Keyword.get(config, :audit_handler, true) do
+        [&AlertHandlers.audit_handler/2]
+      else
+        []
+      end
+
+    webhook_handlers =
+      if Keyword.get(config, :webhook_url) do
+        [&AlertHandlers.webhook_handler/2]
+      else
+        []
+      end
+
+    audit_handlers ++ webhook_handlers
+  end
 
   defp attach_telemetry_handlers do
     # Listen for circuit breaker state changes
@@ -239,9 +281,13 @@ defmodule Cybernetic.Core.Resilience.CircuitBreakerAlerts do
 
   defp send_alert_if_needed(state, alert_key, alert_data) do
     current_time = System.monotonic_time(:millisecond)
-    last_sent = Map.get(state.alert_history, alert_key, 0)
+    last_sent = Map.get(state.alert_history, alert_key)
 
-    if current_time - last_sent > @alert_cooldown_ms do
+    # A missing entry means this alert has never fired: always send.
+    # (The previous default of 0 suppressed every first alert wherever
+    # monotonic time is negative — the common case, since Erlang's
+    # monotonic clock starts at an arbitrary, often negative, point.)
+    if is_nil(last_sent) or current_time - last_sent > @alert_cooldown_ms do
       # Send alert to all registered handlers
       Enum.each(state.alert_handlers, fn handler ->
         try do

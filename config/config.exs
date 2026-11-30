@@ -71,6 +71,13 @@ config :cybernetic, :transport, Cybernetic.Transport.AMQP
 # from disk, without the running system.
 config :cybernetic, :audit_log_dir, "priv/audit"
 
+# Circuit breaker alert sinks (Q-16/B8): the audit handler is on by
+# default; the webhook handler registers only when a URL is set —
+# see config/runtime.exs (ALERT_WEBHOOK_URL / ALERT_WEBHOOK_MIN_SEVERITY).
+config :cybernetic, :circuit_breaker_alerts,
+  audit_handler: true,
+  webhook_min_severity: :warning
+
 # CEP workflow hooks MFA whitelist (Phase 3 §5): {:mfa} hook
 # actions may call only these modules. The inherited default
 # (Kernel, GenServer, Task, Oban, ...) is deliberately NOT carried

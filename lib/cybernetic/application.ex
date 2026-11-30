@@ -389,6 +389,10 @@ defmodule Cybernetic.Application do
     if Application.get_env(:cybernetic, :enable_health_monitoring, true) do
       [
         Cybernetic.Health.Supervisor,
+        # Alert webhook delivery (Q-16/B8, G7): the supervised task
+        # pool the webhook alert handler dispatches into, so a slow
+        # or hanging endpoint can never stall CircuitBreakerAlerts.
+        {Task.Supervisor, name: Cybernetic.Core.Resilience.AlertDeliverySupervisor},
         Cybernetic.Core.Resilience.CircuitBreakerAlerts
       ]
     else

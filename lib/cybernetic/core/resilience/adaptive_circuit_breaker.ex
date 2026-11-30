@@ -36,6 +36,11 @@ defmodule Cybernetic.Core.Resilience.AdaptiveCircuitBreaker do
     :success_history,
     :adaptive_threshold,
     :recovery_timer,
+    # Monotonic-ms instant at which recovery may next be attempted.
+    # Set once at transition_to_open/1 from the same backoff that
+    # schedules the recovery timer, so the timer and the call path
+    # share one deadline (Q-16 / design B10).
+    :recovery_deadline,
     # UUID for atomic transition checking
     :transition_ref
   ]
@@ -64,6 +69,7 @@ defmodule Cybernetic.Core.Resilience.AdaptiveCircuitBreaker do
       success_history: :queue.new(),
       adaptive_threshold: Keyword.get(opts, :failure_threshold, @default_failure_threshold),
       recovery_timer: nil,
+      recovery_deadline: nil,
       transition_ref: nil
     }
 
@@ -167,7 +173,8 @@ defmodule Cybernetic.Core.Resilience.AdaptiveCircuitBreaker do
       health_score: state.health_score,
       adaptive_threshold: state.adaptive_threshold,
       last_failure_time: state.last_failure_time,
-      timeout_ms: state.timeout_ms
+      timeout_ms: state.timeout_ms,
+      recovery_deadline: state.recovery_deadline
     }
 
     {:reply, stats, state}
@@ -190,7 +197,10 @@ defmodule Cybernetic.Core.Resilience.AdaptiveCircuitBreaker do
       state
       | state: new_state_value,
         # Clear transition ref when forcing state
-        transition_ref: nil
+        transition_ref: nil,
+        # A forced state carries no scheduled backoff; a forced-open
+        # breaker falls back to the base-timeout recovery check.
+        recovery_deadline: nil
     }
 
     {:noreply, new_state}
@@ -209,6 +219,7 @@ defmodule Cybernetic.Core.Resilience.AdaptiveCircuitBreaker do
         failure_history: :queue.new(),
         success_history: :queue.new(),
         recovery_timer: cancel_recovery_timer(state.recovery_timer),
+        recovery_deadline: nil,
         transition_ref: nil
     }
 
@@ -357,22 +368,39 @@ defmodule Cybernetic.Core.Resilience.AdaptiveCircuitBreaker do
     state.failure_count >= state.adaptive_threshold
   end
 
+  # One clock governs recovery (design B10): the backoff deadline
+  # stored at transition_to_open/1. Before this fix the call path
+  # compared elapsed time against the bare `timeout_ms`, so under
+  # traffic the breaker probed at the base timeout no matter how far
+  # the exponential backoff had pushed the scheduled recovery.
   defp should_attempt_recovery?(state) do
-    case state.last_failure_time do
+    case state.recovery_deadline do
       nil ->
-        true
+        # No backoff was scheduled (e.g. the state was forced open):
+        # fall back to the base-timeout check against the last failure.
+        case state.last_failure_time do
+          nil ->
+            true
 
-      last_failure ->
-        elapsed = System.monotonic_time(:millisecond) - last_failure
-        elapsed >= state.timeout_ms
+          last_failure ->
+            elapsed = System.monotonic_time(:millisecond) - last_failure
+            elapsed >= state.timeout_ms
+        end
+
+      deadline ->
+        System.monotonic_time(:millisecond) >= deadline
     end
   end
 
   defp transition_to_open(state) do
     Logger.warning("Circuit breaker '#{state.name}' opening (failures: #{state.failure_count})")
 
-    # Schedule recovery attempt with exponential backoff
+    # Schedule recovery attempt with exponential backoff. The jitter
+    # is computed once, here: the stored deadline and the timer are
+    # the same instant, and the call path gates on the deadline.
     backoff_time = calculate_backoff(state.failure_count, state.timeout_ms)
+    recovery_deadline = System.monotonic_time(:millisecond) + backoff_time
+    _ = cancel_recovery_timer(state.recovery_timer)
     recovery_timer = Process.send_after(self(), :attempt_recovery, backoff_time)
 
     emit_circuit_breaker_telemetry(state, :opened)
@@ -388,6 +416,7 @@ defmodule Cybernetic.Core.Resilience.AdaptiveCircuitBreaker do
       | state: :open,
         success_count: 0,
         recovery_timer: recovery_timer,
+        recovery_deadline: recovery_deadline,
         # Clear transition ref when opening
         transition_ref: nil
     }
@@ -401,7 +430,9 @@ defmodule Cybernetic.Core.Resilience.AdaptiveCircuitBreaker do
       state
       | state: :half_open,
         success_count: 0,
-        recovery_timer: cancel_recovery_timer(state.recovery_timer)
+        recovery_timer: cancel_recovery_timer(state.recovery_timer),
+        # The deadline is consumed by the transition
+        recovery_deadline: nil
         # Keep transition_ref until success/failure clears it
     }
   end
@@ -421,6 +452,7 @@ defmodule Cybernetic.Core.Resilience.AdaptiveCircuitBreaker do
       | state: :closed,
         failure_count: 0,
         success_count: 0,
+        recovery_deadline: nil,
         # Clear transition ref when closing
         transition_ref: nil
     }
