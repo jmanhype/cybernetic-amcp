@@ -654,6 +654,22 @@ defmodule Cybernetic.Audit.Log do
   # preserved), tuples become lists, and opaque terms (pids, refs)
   # become their inspect strings. The hash is computed over this
   # form, and JSON decoding a stored line reproduces it exactly.
+  #
+  # Struct clauses come first (mop-up M4): every struct is a map, so
+  # without them a struct value enters the map clause and raises
+  # (structs do not implement Enumerable) inside this process.
+  # Temporal and Decimal values take the same string forms Jason
+  # emits, so the sanitized form is decode-stable; any other struct
+  # becomes its inspect string, like other opaque terms. This covers
+  # struct VALUES; a struct in map-key position still flows into
+  # to_string(key) in the map clause (design §3, advisory A2).
+  defp json_safe(%DateTime{} = term), do: DateTime.to_iso8601(term)
+  defp json_safe(%Date{} = term), do: Date.to_iso8601(term)
+  defp json_safe(%Time{} = term), do: Time.to_iso8601(term)
+  defp json_safe(%NaiveDateTime{} = term), do: NaiveDateTime.to_iso8601(term)
+  defp json_safe(%Decimal{} = term), do: Decimal.to_string(term)
+  defp json_safe(%_struct{} = term), do: inspect(term)
+
   defp json_safe(term) when is_map(term) do
     Map.new(term, fn {key, value} -> {to_string(key), json_safe(value)} end)
   end

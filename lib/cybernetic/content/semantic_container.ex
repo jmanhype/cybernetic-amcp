@@ -268,8 +268,16 @@ defmodule Cybernetic.Content.SemanticContainer do
         with :ok <- validate_metadata(new_metadata) do
           merged = Map.merge(container.metadata, new_metadata)
           updated = %{container | metadata: merged, updated_at: DateTime.utc_now()}
-          :ets.insert(state.table, {id, updated})
-          {:reply, {:ok, updated}, state}
+
+          # Write-through (mop-up M5): Repo first, ETS as the commit
+          # point — a Repo error replies {:error, ...} with ETS holding
+          # the pre-mutation value.
+          with :ok <- persist_mutation(updated, :metadata) do
+            :ets.insert(state.table, {id, updated})
+            {:reply, {:ok, updated}, state}
+          else
+            {:error, _} = error -> {:reply, error, state}
+          end
         end
 
       [] ->
@@ -288,8 +296,13 @@ defmodule Cybernetic.Content.SemanticContainer do
             {:reply, {:error, :too_many_capabilities}, state}
           else
             updated = %{container | capabilities: merged, updated_at: DateTime.utc_now()}
-            :ets.insert(state.table, {id, updated})
-            {:reply, {:ok, updated}, state}
+
+            with :ok <- persist_mutation(updated, :capabilities) do
+              :ets.insert(state.table, {id, updated})
+              {:reply, {:ok, updated}, state}
+            else
+              {:error, _} = error -> {:reply, error, state}
+            end
           end
         end
 
@@ -303,8 +316,13 @@ defmodule Cybernetic.Content.SemanticContainer do
     case :ets.lookup(state.table, id) do
       [{^id, container}] ->
         updated = %{container | policy: policy_ref, updated_at: DateTime.utc_now()}
-        :ets.insert(state.table, {id, updated})
-        {:reply, {:ok, updated}, state}
+
+        with :ok <- persist_mutation(updated, :policy) do
+          :ets.insert(state.table, {id, updated})
+          {:reply, {:ok, updated}, state}
+        else
+          {:error, _} = error -> {:reply, error, state}
+        end
 
       [] ->
         {:reply, {:error, :not_found}, state}
@@ -763,6 +781,61 @@ defmodule Cybernetic.Content.SemanticContainer do
 
         :ok
     end
+  end
+
+  # Mutation write-through (mop-up M5/G4). Persists ONLY the mutated
+  # column through the schema's partial-update changesets, so a mutation
+  # never re-derives the stored derived fields (indexed_at,
+  # embedding_model, status) the way the create-path row_attrs/1 would.
+  # Failure policy is create's, adopted not reinvented: a Repo error
+  # fails the mutation (the caller leaves ETS untouched); Repo
+  # unavailable degrades to ETS-only with a warning log — in that mode
+  # the mutation replies {:ok, updated} but is exactly as lossy as the
+  # pre-mop-up behaviour: it does not survive restart.
+  @spec persist_mutation(t(), :metadata | :capabilities | :policy) :: :ok | {:error, term()}
+  defp persist_mutation(container, field) do
+    case attempt_repo(fn -> update_container_columns(container, field) end) do
+      {:ok, :ok} ->
+        :ok
+
+      {:ok, {:error, _} = error} ->
+        error
+
+      :unavailable ->
+        Logger.warning(
+          "Semantic Container: Repo unavailable, mutation of container #{container.id} is ETS-only and will not survive restart"
+        )
+
+        :ok
+    end
+  end
+
+  @spec update_container_columns(t(), :metadata | :capabilities | :policy) ::
+          :ok | {:error, term()}
+  defp update_container_columns(container, field) do
+    case Repo.get(ContainerRow, container.id) do
+      nil ->
+        # No row exists: the container was created while the Repo was
+        # unavailable. Its first successful persist is the
+        # create-equivalent full-row write (design §4's stated
+        # exception) — a first write, not a re-derivation.
+        insert_container_row(container)
+
+      row ->
+        changeset =
+          case field do
+            :metadata -> ContainerRow.changeset(row, %{metadata: container.metadata})
+            :capabilities -> ContainerRow.capabilities_changeset(row, container.capabilities)
+            :policy -> ContainerRow.policy_changeset(row, container.policy)
+          end
+
+        case Repo.update(changeset) do
+          {:ok, _row} -> :ok
+          {:error, changeset} -> {:error, {:repo_update_failed, changeset}}
+        end
+    end
+  rescue
+    e in Postgrex.Error -> {:error, {:repo_update_failed, Postgrex.Error.message(e)}}
   end
 
   @spec insert_container_row(t()) :: :ok | {:error, term()}
