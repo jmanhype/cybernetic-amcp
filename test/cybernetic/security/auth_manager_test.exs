@@ -220,7 +220,13 @@ defmodule Cybernetic.Security.AuthManagerTest do
 
   defp reset_auth_manager_state(pid) do
     # Clear ETS-backed state between tests (prevents cross-test coupling).
-    for table <- [:auth_sessions, :auth_session_expiry, :api_keys, :refresh_tokens] do
+    for table <- [
+          :auth_sessions,
+          :auth_session_expiry,
+          :api_keys,
+          :refresh_tokens,
+          :auth_lockouts
+        ] do
       try do
         :ets.delete_all_objects(table)
       rescue

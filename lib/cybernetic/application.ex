@@ -242,6 +242,9 @@ defmodule Cybernetic.Application do
                {Cybernetic.VSM.System3.RateLimiter, []},
                # JWKS Cache for JWT/OIDC verification (must start before AuthManager)
                {Cybernetic.Security.JWKSCache, []},
+               # LockoutStore owns the :auth_lockouts ETS table and
+               # must start before AuthManager (design v2 B5/G1)
+               {Cybernetic.Security.LockoutStore, []},
                # Security AuthManager for MCP tools
                {Cybernetic.Security.AuthManager, []},
                # Edge WASM Validator is stateless - use Cybernetic.Edge.WASM.Validator.load/2 where needed
@@ -444,6 +447,8 @@ defmodule Cybernetic.Application do
       Cybernetic.Core.Security.NonceBloom,
       # JWKS Cache (for JWT tests)
       {Cybernetic.Security.JWKSCache, []},
+      # LockoutStore (owns the lockout ETS table; before AuthManager)
+      {Cybernetic.Security.LockoutStore, []},
       # AuthManager (for auth tests)
       {Cybernetic.Security.AuthManager, []},
       # MCP Registry (for capability tests)

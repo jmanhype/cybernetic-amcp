@@ -17,6 +17,7 @@ defmodule Cybernetic.Security.AuthManager do
   alias Cybernetic.Security.Passwords
   alias Cybernetic.Security.ApiKeys
   alias Cybernetic.Security.Sessions
+  alias Cybernetic.Security.LockoutStore
 
   @typedoc "User role for RBAC authorization"
   @type role :: :admin | :operator | :viewer | :agent | :system
@@ -90,10 +91,7 @@ defmodule Cybernetic.Security.AuthManager do
       api_keys: %{},
       refresh_tokens: %{},
       users: users,
-      users_by_id: users_by_id,
-      # Track failed auth attempts
-      failed_attempts: %{},
-      rate_limits: %{}
+      users_by_id: users_by_id
     }
 
     Logger.info("AuthManager started with JWT auth and RBAC")
@@ -200,9 +198,10 @@ defmodule Cybernetic.Security.AuthManager do
 
   @impl true
   def handle_call({:authenticate, username, password, tenant_id}, _from, state) do
-    # Check rate limiting
-    case check_rate_limit(username, state) do
-      {:ok, state} ->
+    # Check rate limiting (lockout state lives in LockoutStore's ETS
+    # table, so it survives this process's restart — design v2 B5/G1)
+    case check_rate_limit(username) do
+      :ok ->
         # Verify credentials (in production, check against secure store)
         case verify_credentials(username, password, state.users) do
           {:ok, user} ->
@@ -213,7 +212,13 @@ defmodule Cybernetic.Security.AuthManager do
             # Store session via Sessions module
             Sessions.create(user, jwt, refresh, tenant_id)
 
-            # Audit log (disabled for now)
+            # Audit log (design v2 B6)
+            Cybernetic.Audit.Log.record(:login_succeeded, %{
+              actor: username,
+              subject: user.id,
+              method: :password
+            })
+
             Logger.info("User authenticated: #{username}")
 
             # Emit telemetry
@@ -223,12 +228,19 @@ defmodule Cybernetic.Security.AuthManager do
               %{user: username, method: :password}
             )
 
-            {:reply, {:ok, %{token: jwt, refresh_token: refresh, expires_in: Sessions.jwt_ttl_seconds()}},
+            {:reply,
+             {:ok, %{token: jwt, refresh_token: refresh, expires_in: Sessions.jwt_ttl_seconds()}},
              state}
 
           {:error, reason} ->
             # Track failed attempt
-            state = track_failed_attempt(username, state)
+            track_failed_attempt(username)
+
+            # Audit log (design v2 B6)
+            Cybernetic.Audit.Log.record(:login_failed, %{
+              actor: username,
+              reason: reason
+            })
 
             # Telemetry for security monitoring (attack detection)
             :telemetry.execute(
@@ -243,6 +255,13 @@ defmodule Cybernetic.Security.AuthManager do
         end
 
       {:error, :rate_limited} ->
+        # Audit log (design v2 B6): the lockout trip itself
+        Cybernetic.Audit.Log.record(:rate_limited, %{
+          actor: username,
+          max_failed_attempts: @max_failed_attempts,
+          window_seconds: @rate_limit_window_seconds
+        })
+
         # Telemetry for rate limit monitoring (brute force detection)
         :telemetry.execute(
           [:cybernetic, :auth, :rate_limited],
@@ -282,27 +301,40 @@ defmodule Cybernetic.Security.AuthManager do
   def handle_call({:refresh_token, refresh_token}, _from, state) do
     case Sessions.lookup_refresh_token(refresh_token) do
       {:ok, {user_id, tenant_id}} ->
-        # Generate new tokens
-        user =
-          Map.get(state.users_by_id, user_id) ||
-            %{
-              id: user_id,
-              username: user_id,
-              roles: [:viewer]
-            }
+        case Map.fetch(state.users_by_id, user_id) do
+          {:ok, user} ->
+            # Generate new tokens
+            new_jwt = generate_jwt(user)
+            new_refresh = generate_refresh_token(user)
 
-        new_jwt = generate_jwt(user)
-        new_refresh = generate_refresh_token(user)
+            # Delete old refresh token and create new session
+            Sessions.delete_refresh_token(refresh_token)
+            Sessions.create(user, new_jwt, new_refresh, tenant_id)
 
-        # Delete old refresh token and create new session
-        Sessions.delete_refresh_token(refresh_token)
-        Sessions.create(user, new_jwt, new_refresh, tenant_id)
+            # Audit log (design v2 B6)
+            Cybernetic.Audit.Log.record(:token_refreshed, %{
+              actor: user.username,
+              subject: user_id
+            })
 
-        Logger.info("Token refreshed for user: #{user_id}")
+            Logger.info("Token refreshed for user: #{user_id}")
 
-        {:reply,
-         {:ok, %{token: new_jwt, refresh_token: new_refresh, expires_in: Sessions.jwt_ttl_seconds()}},
-         state}
+            {:reply,
+             {:ok,
+              %{
+                token: new_jwt,
+                refresh_token: new_refresh,
+                expires_in: Sessions.jwt_ttl_seconds()
+              }}, state}
+
+          :error ->
+            # B7 rider (Jay's ruling, design v2 §8): a refresh token
+            # that outlives its user definition must not authenticate.
+            # The previous fallback synthesized a :viewer user here
+            # and minted a fresh session for a dead user; it is struck.
+            Logger.warning("Refresh rejected for unknown user: #{user_id}")
+            {:reply, {:error, :invalid_refresh_token}, state}
+        end
 
       {:error, :not_found} ->
         {:reply, {:error, :invalid_refresh_token}, state}
@@ -328,6 +360,13 @@ defmodule Cybernetic.Security.AuthManager do
 
       {:reply, :ok, state}
     else
+      # Audit log (design v2 B6)
+      Cybernetic.Audit.Log.record(:authorization_denied, %{
+        actor: auth_context.user_id,
+        resource: resource,
+        action: action
+      })
+
       # Telemetry for unauthorized access attempts (security monitoring)
       :telemetry.execute(
         [:cybernetic, :auth, :authorization_denied],
@@ -371,12 +410,10 @@ defmodule Cybernetic.Security.AuthManager do
     # Delegate session cleanup to Sessions module
     Sessions.cleanup_expired()
 
-    # Reset rate limit counters older than 1 hour
-    state = %{
-      state
-      | failed_attempts: clean_old_attempts(state.failed_attempts),
-        rate_limits: %{}
-    }
+    # Prune lockout attempts older than 1 hour (the lockout table is
+    # owned by LockoutStore — design v2 B5/G1)
+    cutoff = DateTime.add(DateTime.utc_now(), -@attempt_cleanup_seconds, :second)
+    LockoutStore.prune(cutoff)
 
     # Schedule next cleanup
     Process.send_after(self(), :cleanup_sessions, @cleanup_interval_ms)
@@ -423,7 +460,8 @@ defmodule Cybernetic.Security.AuthManager do
     case :fuse.ask(@jwt_verify_fuse, :sync) do
       :ok -> :ok
       :blown -> :blown
-      {:error, :not_found} -> :ok  # Fuse not installed, allow through
+      # Fuse not installed, allow through
+      {:error, :not_found} -> :ok
     end
   end
 
@@ -436,6 +474,11 @@ defmodule Cybernetic.Security.AuthManager do
   defp verify_credentials(username, password, users) when is_map(users) do
     case Map.get(users, username) do
       nil ->
+        # Constant-work (design v2 B4): pay the same Argon2 cost as a
+        # real verification, so response timing does not enumerate
+        # valid usernames. The reply already collapses both reasons
+        # to :invalid_credentials; this closes the timing side.
+        Passwords.no_user_verify()
         {:error, :user_not_found}
 
       user ->
@@ -449,7 +492,7 @@ defmodule Cybernetic.Security.AuthManager do
 
   @spec load_users(atom()) :: map()
   defp load_users(env) do
-    users = get_configured_users()
+    users = get_configured_users(env)
 
     if map_size(users) == 0 and env in [:dev, :test] do
       %{
@@ -484,7 +527,8 @@ defmodule Cybernetic.Security.AuthManager do
       "username" => user.username,
       "roles" => user.roles,
       "iat" => DateTime.to_unix(DateTime.utc_now()),
-      "exp" => DateTime.to_unix(DateTime.add(DateTime.utc_now(), Sessions.jwt_ttl_seconds(), :second))
+      "exp" =>
+        DateTime.to_unix(DateTime.add(DateTime.utc_now(), Sessions.jwt_ttl_seconds(), :second))
     }
 
     jwk = JOSE.JWK.from_oct(get_jwt_secret())
@@ -499,7 +543,6 @@ defmodule Cybernetic.Security.AuthManager do
   defp generate_refresh_token(_user) do
     :crypto.strong_rand_bytes(32) |> Base.encode64()
   end
-
 
   @spec auth_context_from_claims(map()) :: {:ok, auth_context()} | {:error, :missing_sub}
   defp auth_context_from_claims(claims) when is_map(claims) do
@@ -559,12 +602,14 @@ defmodule Cybernetic.Security.AuthManager do
     end)
   end
 
-  @spec check_rate_limit(String.t(), map()) :: {:ok, map()} | {:error, :rate_limited}
-  defp check_rate_limit(username, state) do
-    attempts = Map.get(state.failed_attempts, username, [])
-
+  # Lockout state lives in LockoutStore's ETS table (design v2
+  # B5/G1), not in this process's state: it survives an AuthManager
+  # restart. The 5-per-300 s semantics are unchanged.
+  @spec check_rate_limit(String.t()) :: :ok | {:error, :rate_limited}
+  defp check_rate_limit(username) do
     recent_attempts =
-      attempts
+      username
+      |> LockoutStore.attempts()
       |> Enum.filter(fn time ->
         # 5 minutes
         DateTime.diff(DateTime.utc_now(), time, :second) < @rate_limit_window_seconds
@@ -573,74 +618,145 @@ defmodule Cybernetic.Security.AuthManager do
     if length(recent_attempts) >= @max_failed_attempts do
       {:error, :rate_limited}
     else
-      {:ok, state}
+      :ok
     end
   end
 
-  @spec track_failed_attempt(String.t(), map()) :: map()
-  defp track_failed_attempt(username, state) do
-    attempts = Map.get(state.failed_attempts, username, [])
-    new_attempts = [DateTime.utc_now() | attempts] |> Enum.take(@failed_attempts_history_size)
+  @spec track_failed_attempt(String.t()) :: :ok
+  defp track_failed_attempt(username) do
+    new_attempts =
+      [DateTime.utc_now() | LockoutStore.attempts(username)]
+      |> Enum.take(@failed_attempts_history_size)
 
-    %{state | failed_attempts: Map.put(state.failed_attempts, username, new_attempts)}
+    LockoutStore.record_attempts(username, new_attempts)
   end
 
-  @spec clean_old_attempts(map()) :: map()
-  defp clean_old_attempts(failed_attempts) do
-    cutoff = DateTime.add(DateTime.utc_now(), -@attempt_cleanup_seconds, :second)
+  # Load users from environment variables (design v2 B7).
+  #
+  # Two formats, per username:
+  #   CYBERNETIC_USER_<NAME>_HASH=<argon2 hash>:<role1,role2>  (preferred)
+  #   CYBERNETIC_USER_<NAME>=<password>:<role1,role2>          (plaintext)
+  # Example: CYBERNETIC_USER_ADMIN=secure_pass:admin,operator
+  #
+  # The pre-hashed form keeps plaintext passwords out of the process
+  # environment (where they are visible via /proc/<pid>/environ,
+  # container inspect, and crash dumps). It is preferred when both
+  # forms are present for the same username. The plaintext form keeps
+  # working (dev ergonomics) but logs a startup warning in :prod
+  # naming the exposure — Jay's B7 ruling: keep + warning.
+  @spec get_configured_users(atom()) :: map()
+  defp get_configured_users(env) do
+    env_vars =
+      Enum.filter(System.get_env(), fn {key, _value} ->
+        String.starts_with?(key, "CYBERNETIC_USER_")
+      end)
 
-    failed_attempts
-    |> Enum.map(fn {username, attempts} ->
-      filtered =
-        Enum.filter(attempts, fn time ->
-          DateTime.compare(time, cutoff) == :gt
-        end)
+    hashed_users =
+      Enum.reduce(env_vars, %{}, fn {key, value}, acc ->
+        if String.ends_with?(key, "_HASH") do
+          username =
+            key
+            |> String.trim_leading("CYBERNETIC_USER_")
+            |> String.trim_trailing("_HASH")
+            |> String.downcase()
 
-      {username, filtered}
-    end)
-    |> Enum.reject(fn {_username, attempts} -> Enum.empty?(attempts) end)
-    |> Map.new()
-  end
-
-  @spec get_configured_users() :: map()
-  defp get_configured_users do
-    # Load users from environment variables
-    # Format: CYBERNETIC_USER_<USERNAME>=<password>:<role1,role2>
-    # Example: CYBERNETIC_USER_ADMIN=secure_pass:admin,operator
-
-    System.get_env()
-    |> Enum.filter(fn {key, _value} -> String.starts_with?(key, "CYBERNETIC_USER_") end)
-    |> Enum.reduce(%{}, fn {key, value}, acc ->
-      username = String.replace(key, "CYBERNETIC_USER_", "") |> String.downcase()
-
-      case String.split(value, ":", parts: 2) do
-        [password, roles_str] ->
-          roles =
-            roles_str
-            |> String.split(",", trim: true)
-            |> Enum.map(&String.downcase/1)
-            |> Enum.map(&RBAC.parse_role/1)
-            |> Enum.reject(&is_nil/1)
-
-          if roles == [] do
-            Logger.warning("No valid roles configured for #{key}")
-            acc
-          else
-            user = %{
-              id: "user_#{username}",
-              username: username,
-              password_hash: Passwords.hash(password),
-              roles: roles
-            }
-
-            Map.put(acc, username, user)
-          end
-
-        _ ->
-          Logger.warning("Invalid user config format for #{key}")
+          put_parsed_user(acc, username, value, :hash, key)
+        else
           acc
+        end
+      end)
+
+    Enum.reduce(env_vars, hashed_users, fn {key, value}, acc ->
+      username =
+        key
+        |> String.trim_leading("CYBERNETIC_USER_")
+        |> String.downcase()
+
+      if String.ends_with?(key, "_HASH") or Map.has_key?(acc, username) do
+        acc
+      else
+        case parse_env_user(username, value, :plaintext) do
+          {:ok, user} ->
+            warn_plaintext_user(username, env)
+            Map.put(acc, username, user)
+
+          :error ->
+            Logger.warning("Invalid user config format for #{key}")
+            acc
+        end
       end
     end)
   end
 
+  defp put_parsed_user(acc, username, value, format, key) do
+    case parse_env_user(username, value, format) do
+      {:ok, user} ->
+        Map.put(acc, username, user)
+
+      :error ->
+        Logger.warning("Invalid user config format for #{key}")
+        acc
+    end
+  end
+
+  # Parses "<secret>:<role1,role2>", where the secret is a plaintext
+  # password (:plaintext — hashed here, at startup) or a pre-computed
+  # Argon2 hash (:hash — used as-is).
+  @spec parse_env_user(String.t(), String.t(), :plaintext | :hash) :: {:ok, map()} | :error
+  defp parse_env_user(username, value, format) do
+    case String.split(value, ":", parts: 2) do
+      [secret, roles_str] ->
+        roles =
+          roles_str
+          |> String.split(",", trim: true)
+          |> Enum.map(&String.downcase/1)
+          |> Enum.map(&RBAC.parse_role/1)
+          |> Enum.reject(&is_nil/1)
+
+        cond do
+          roles == [] ->
+            :error
+
+          format == :hash and not String.starts_with?(secret, "$argon2") ->
+            :error
+
+          true ->
+            password_hash =
+              case format do
+                :hash -> secret
+                :plaintext -> Passwords.hash(secret)
+              end
+
+            {:ok,
+             %{
+               id: "user_#{username}",
+               username: username,
+               password_hash: password_hash,
+               roles: roles
+             }}
+        end
+
+      _ ->
+        :error
+    end
+  end
+
+  # The B7 warning shot: a plaintext-format user loaded in :prod
+  # means a plaintext password sits in the process environment for
+  # the life of the deployment. Name it at startup.
+  @spec warn_plaintext_user(String.t(), atom()) :: :ok
+  defp warn_plaintext_user(username, env) do
+    if env == :prod do
+      env_name = "CYBERNETIC_USER_#{String.upcase(username)}"
+
+      Logger.warning(
+        "SECURITY: user #{username} is configured with a plaintext password " <>
+          "(#{env_name}); the plaintext sits in the process environment for the " <>
+          "life of the deployment. Prefer the pre-hashed #{env_name}_HASH form " <>
+          "(design v2 B7)."
+      )
+    end
+
+    :ok
+  end
 end
