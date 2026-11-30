@@ -252,6 +252,21 @@ defmodule Cybernetic.Core.Resilience.AdaptiveCircuitBreaker do
     {:noreply, new_state}
   end
 
+  # Catch-all (Q-27 / design gate G1): an unknown message must never
+  # be fatal to a resilience process. Before this clause existed, any
+  # stray message — e.g. a telemetry handler executing in this
+  # process and sending to its own mailbox — killed the breaker with
+  # FunctionClauseError, and the Service linked to it died with it.
+  # Unknown messages are logged and ignored; they are never treated
+  # as health or recovery signals.
+  def handle_info(message, state) do
+    Logger.warning(
+      "Adaptive circuit breaker '#{state.name}' ignoring unknown message: #{inspect(message)}"
+    )
+
+    {:noreply, state}
+  end
+
   def terminate(_reason, state) do
     # Clean up resources on termination
     cancel_recovery_timer(state.recovery_timer)
@@ -305,6 +320,40 @@ defmodule Cybernetic.Core.Resilience.AdaptiveCircuitBreaker do
         emit_circuit_breaker_telemetry(new_state, :failure, %{exit_reason: reason})
 
         {:reply, {:error, {:exit, reason}}, new_state}
+
+      # Q-27: the wrapped fun may signal failure by throwing (the S4
+      # Service throws the provider's `{:error, _}` return to route it
+      # around the success wrapper). Before this clause existed, a
+      # throw matched neither rescue nor catch :exit, escaped
+      # handle_call, and OTP killed the breaker with
+      # bad_return_value. A thrown `{:error, reason}` is the caller's
+      # error signal: record the failure and reply it verbatim. Any
+      # other thrown value is likewise recorded as a failure and
+      # replied as `{:error, {:throw, value}}` — preserved, never
+      # mistaken for a provider error, never a success.
+      :throw, {:error, reason} ->
+        duration = System.monotonic_time(:microsecond) - start_time
+
+        new_state = handle_failure(state, {:error, reason})
+
+        emit_circuit_breaker_telemetry(new_state, :failure, %{
+          duration_us: duration,
+          error_type: safe_error_type(reason)
+        })
+
+        {:reply, {:error, reason}, new_state}
+
+      :throw, value ->
+        duration = System.monotonic_time(:microsecond) - start_time
+
+        new_state = handle_failure(state, {:throw, value})
+
+        emit_circuit_breaker_telemetry(new_state, :failure, %{
+          duration_us: duration,
+          error_type: :throw
+        })
+
+        {:reply, {:error, {:throw, value}}, new_state}
     end
   end
 
