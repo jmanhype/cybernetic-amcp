@@ -7,16 +7,17 @@ defmodule Cybernetic.VSM.System4.LLMBridgeTest do
       do: {:ok, %{summary: "ok #{ep["id"]}", recommendations: [], sop_suggestions: []}}
   end
 
-  test "consumes episode and calls provider" do
-    # SOPEngine already started by application
-    # LLMBridge also already started, just test that it's running
-    pid = Process.whereis(Cybernetic.VSM.System4.LLMBridge)
+  test "LLMBridge process is running" do
+    # Start the bridge if the application did not (it was
+    # previously allowed to be silently absent: an if/else that
+    # asserted nothing in the absent branch).
+    pid =
+      case Process.whereis(Cybernetic.VSM.System4.LLMBridge) do
+        nil -> start_supervised!(Cybernetic.VSM.System4.LLMBridge)
+        pid -> pid
+      end
 
-    if is_pid(pid) do
-      assert is_pid(pid)
-    else
-      # LLMBridge not available in test environment
-      :ok
-    end
+    assert is_pid(pid)
+    assert Process.alive?(pid)
   end
 end
