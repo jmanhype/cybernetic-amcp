@@ -28,4 +28,6 @@ datasources:
     jsonData:
       client: standalone
     secureJsonData:
-      password: changeme
+      # Expanded by Grafana from its own environment at provisioning time;
+      # REDIS_PASSWORD is passed into the grafana service in docker-compose.yml
+      password: $REDIS_PASSWORD
