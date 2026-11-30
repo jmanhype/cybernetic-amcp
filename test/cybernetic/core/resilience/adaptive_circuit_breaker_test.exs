@@ -1,0 +1,307 @@
+defmodule Cybernetic.Core.Resilience.AdaptiveCircuitBreakerTest do
+  @moduledoc """
+  Characterization tests for `Cybernetic.Core.Resilience.AdaptiveCircuitBreaker`
+  (backlog branch 3, Q-17/T7b). These tests pin the breaker's CURRENT
+  behaviour at the time they were written — state transitions, return
+  values, health scoring, telemetry — so the alert-sink branch (branch 4)
+  lands against a suite that can catch regressions.
+
+  One test is an explicit defect pin: the call path probes at
+  `timeout_ms` regardless of the much longer scheduled recovery backoff
+  (design B10). Branch 4 fixes that behaviour; when it does, the pin
+  test is expected to be rewritten, not silently deleted.
+  """
+  use ExUnit.Case, async: false
+
+  alias Cybernetic.Core.Resilience.AdaptiveCircuitBreaker
+
+  @moduletag capture_log: true
+
+  setup do
+    # The full supervision tree provides the breakers' via Registry;
+    # minimal test mode does not (same guard as the gateway plug test).
+    if Process.whereis(AdaptiveCircuitBreaker.Registry) == nil do
+      start_supervised!({Registry, keys: :unique, name: AdaptiveCircuitBreaker.Registry})
+    end
+
+    breaker = :"breaker_test_#{System.unique_integer([:positive])}"
+    {:ok, breaker: breaker}
+  end
+
+  test "starts closed with zeroed counters, full health, and the configured timeout",
+       %{breaker: breaker} do
+    start_breaker!(breaker, failure_threshold: 3, timeout_ms: 1_234)
+
+    stats = AdaptiveCircuitBreaker.get_state(breaker)
+
+    assert stats.name == breaker
+    assert stats.state == :closed
+    assert stats.failure_count == 0
+    assert stats.success_count == 0
+    assert stats.health_score == 1.0
+    assert stats.timeout_ms == 1_234
+    assert stats.adaptive_threshold == 3
+    assert stats.last_failure_time == nil
+  end
+
+  test "call/3 returns the function result and counts a success", %{breaker: breaker} do
+    start_breaker!(breaker, [])
+
+    assert {:ok, :done} = AdaptiveCircuitBreaker.call(breaker, fn -> :done end)
+
+    stats = AdaptiveCircuitBreaker.get_state(breaker)
+    assert stats.state == :closed
+    assert stats.success_count == 1
+    assert stats.failure_count == 0
+    # Health is already at the 1.0 cap; a success cannot push it above.
+    assert stats.health_score == 1.0
+  end
+
+  test "call/3 returns the raised error, counts a failure, and drops health by 0.2",
+       %{breaker: breaker} do
+    start_breaker!(breaker, failure_threshold: 5)
+
+    assert {:error, %RuntimeError{message: "boom"}} =
+             AdaptiveCircuitBreaker.call(breaker, fn -> raise "boom" end)
+
+    stats = AdaptiveCircuitBreaker.get_state(breaker)
+    assert stats.state == :closed
+    assert stats.failure_count == 1
+    assert stats.success_count == 0
+    assert_in_delta stats.health_score, 0.8, 0.001
+    assert is_integer(stats.last_failure_time)
+  end
+
+  test "record_failure/2 and record_success/1 casts update the counters",
+       %{breaker: breaker} do
+    start_breaker!(breaker, failure_threshold: 5)
+
+    AdaptiveCircuitBreaker.record_failure(breaker, :timeout)
+    AdaptiveCircuitBreaker.record_success(breaker)
+
+    stats = AdaptiveCircuitBreaker.get_state(breaker)
+    assert stats.failure_count == 1
+    assert stats.success_count == 1
+    assert_in_delta stats.health_score, 0.9, 0.001
+  end
+
+  test "opens after failure_threshold failures and emits the :opened telemetry event",
+       %{breaker: breaker} do
+    capture_telemetry([:cyb, :circuit_breaker, :opened])
+    start_breaker!(breaker, failure_threshold: 2)
+
+    assert {:error, _} = AdaptiveCircuitBreaker.call(breaker, fn -> raise "boom" end)
+    assert AdaptiveCircuitBreaker.get_state(breaker).state == :closed
+
+    assert {:error, _} = AdaptiveCircuitBreaker.call(breaker, fn -> raise "boom" end)
+
+    stats = AdaptiveCircuitBreaker.get_state(breaker)
+    assert stats.state == :open
+    assert stats.failure_count == 2
+    assert stats.success_count == 0
+
+    assert_received {:telemetry_event, [:cyb, :circuit_breaker, :opened], measurements, metadata}
+
+    assert measurements.failure_count == 2
+    assert metadata.circuit_breaker == breaker
+    assert_in_delta metadata.health_score, 0.6, 0.001
+  end
+
+  test "while open, calls are rejected with :circuit_breaker_open and the function is not executed",
+       %{breaker: breaker} do
+    start_breaker!(breaker, failure_threshold: 1, timeout_ms: 60_000)
+
+    assert {:error, _} = AdaptiveCircuitBreaker.call(breaker, fn -> raise "boom" end)
+    assert AdaptiveCircuitBreaker.get_state(breaker).state == :open
+
+    test_pid = self()
+
+    assert {:error, :circuit_breaker_open} =
+             AdaptiveCircuitBreaker.call(breaker, fn -> send(test_pid, :probe_executed) end)
+
+    refute_received :probe_executed
+  end
+
+  test "the recovery timer half-opens the breaker, and successful probes close it",
+       %{breaker: breaker} do
+    start_breaker!(breaker, failure_threshold: 1, success_threshold: 2, timeout_ms: 100)
+
+    assert {:error, _} = AdaptiveCircuitBreaker.call(breaker, fn -> raise "boom" end)
+    assert AdaptiveCircuitBreaker.get_state(breaker).failure_count == 1
+
+    # Backoff for one failure on a 100 ms base is ~100 ms; the breaker's
+    # own :attempt_recovery timer moves it to half-open. (The :open
+    # state itself is asserted in the threshold test above, where the
+    # 60 s default timeout leaves no timer race.)
+    assert_eventually(fn -> breaker_state(breaker) == :half_open end)
+
+    # First successful probe: counted, but below the success threshold.
+    assert {:ok, :probe} = AdaptiveCircuitBreaker.call(breaker, fn -> :probe end)
+    stats = AdaptiveCircuitBreaker.get_state(breaker)
+    assert stats.state == :half_open
+    assert stats.success_count == 1
+
+    # Second successful probe reaches the threshold: breaker closes and
+    # the failure count resets.
+    assert {:ok, :probe} = AdaptiveCircuitBreaker.call(breaker, fn -> :probe end)
+    stats = AdaptiveCircuitBreaker.get_state(breaker)
+    assert stats.state == :closed
+    assert stats.failure_count == 0
+  end
+
+  test "a failing probe in half-open re-opens the breaker", %{breaker: breaker} do
+    start_breaker!(breaker, failure_threshold: 1, success_threshold: 3, timeout_ms: 200)
+
+    assert {:error, _} = AdaptiveCircuitBreaker.call(breaker, fn -> raise "boom" end)
+    assert_eventually(fn -> breaker_state(breaker) == :half_open end)
+
+    assert {:error, _} = AdaptiveCircuitBreaker.call(breaker, fn -> raise "still down" end)
+
+    assert_eventually(fn -> breaker_state(breaker) == :open end)
+    assert AdaptiveCircuitBreaker.get_state(breaker).failure_count == 2
+  end
+
+  # DEFECT PIN — current behaviour, expected to change in branch 4 (B10).
+  #
+  # transition_to_open/1 schedules :attempt_recovery at the exponential
+  # backoff (here 100 ms * 2^4 = 1600 ms, ±10% jitter, so no earlier
+  # than ~1440 ms). But the call path ignores that schedule:
+  # should_attempt_recovery?/1 gates on the base timeout_ms alone, so
+  # under traffic the breaker probes at timeout_ms no matter how large
+  # the scheduled backoff is. This test pins that behaviour as-is;
+  # branch 4's deadline fix must visibly flip it.
+  test "PIN (current behaviour, B10): call path probes at timeout_ms, ignoring the scheduled backoff",
+       %{breaker: breaker} do
+    start_breaker!(breaker, failure_threshold: 5, success_threshold: 1, timeout_ms: 100)
+
+    for _ <- 1..5 do
+      assert {:error, _} = AdaptiveCircuitBreaker.call(breaker, fn -> raise "boom" end)
+    end
+
+    assert AdaptiveCircuitBreaker.get_state(breaker).state == :open
+    opened_at = System.monotonic_time(:millisecond)
+
+    # Well past timeout_ms (100 ms), far short of the scheduled backoff
+    # (>= ~1440 ms): the recovery timer has not fired.
+    Process.sleep(250)
+    assert AdaptiveCircuitBreaker.get_state(breaker).state == :open
+
+    # The call path probes anyway — the function executes.
+    test_pid = self()
+
+    assert {:ok, :probed} =
+             AdaptiveCircuitBreaker.call(breaker, fn ->
+               send(test_pid, :probe_executed)
+               :probed
+             end)
+
+    assert_received :probe_executed
+
+    # Proof the probe did not wait for the backoff: it completed far
+    # inside the ~1440 ms minimum the timer was scheduled with.
+    assert System.monotonic_time(:millisecond) - opened_at < 1_000
+  end
+
+  test "reset restores the initial closed state", %{breaker: breaker} do
+    start_breaker!(breaker, failure_threshold: 5)
+
+    assert {:error, _} = AdaptiveCircuitBreaker.call(breaker, fn -> raise "boom" end)
+    assert {:error, _} = AdaptiveCircuitBreaker.call(breaker, fn -> raise "boom" end)
+    assert AdaptiveCircuitBreaker.get_state(breaker).failure_count == 2
+
+    AdaptiveCircuitBreaker.reset(breaker)
+
+    stats = AdaptiveCircuitBreaker.get_state(breaker)
+    assert stats.state == :closed
+    assert stats.failure_count == 0
+    assert stats.success_count == 0
+    assert stats.health_score == 1.0
+    assert stats.last_failure_time == nil
+  end
+
+  test "force_state sets the state directly; a forced-open breaker with no recorded failure probes on the next call",
+       %{breaker: breaker} do
+    start_breaker!(breaker, failure_threshold: 5, success_threshold: 3, timeout_ms: 60_000)
+
+    AdaptiveCircuitBreaker.force_state(breaker, :open)
+    assert AdaptiveCircuitBreaker.get_state(breaker).state == :open
+
+    # Current behaviour, pinned as-is: force_state does not set
+    # last_failure_time, and should_attempt_recovery?/1 treats a nil
+    # last failure as immediately recovery-eligible — so the forced
+    # open does not hold against traffic. The first call probes,
+    # lands in half-open, and counts toward the success threshold.
+    assert {:ok, :ran} = AdaptiveCircuitBreaker.call(breaker, fn -> :ran end)
+    stats = AdaptiveCircuitBreaker.get_state(breaker)
+    assert stats.state == :half_open
+    assert stats.success_count == 1
+
+    AdaptiveCircuitBreaker.force_state(breaker, :closed)
+    assert AdaptiveCircuitBreaker.get_state(breaker).state == :closed
+    assert {:ok, :ran} = AdaptiveCircuitBreaker.call(breaker, fn -> :ran end)
+  end
+
+  test "health updates adapt the failure threshold toward system health",
+       %{breaker: breaker} do
+    pid = start_breaker!(breaker, failure_threshold: 5)
+
+    # Drives the handle_info({:health_update, _}) callback directly.
+    # Healthy system, no errors: suggested threshold 5 * 1.2 * 1.0 = 6.0,
+    # blended at the 0.1 adaptation rate: 5 * 0.9 + 6.0 * 0.1 = 5.1.
+    send(pid, {:health_update, %{overall_health: 1.0, error_rate: 0.0}})
+    stats = AdaptiveCircuitBreaker.get_state(breaker)
+    assert_in_delta stats.adaptive_threshold, 5.1, 0.001
+
+    # Degraded system: suggested 5 * 0.8 * 0.5 = 2.0,
+    # blended: 5.1 * 0.9 + 2.0 * 0.1 = 4.79.
+    send(pid, {:health_update, %{overall_health: 0.5, error_rate: 0.5}})
+    stats = AdaptiveCircuitBreaker.get_state(breaker)
+    assert_in_delta stats.adaptive_threshold, 4.79, 0.001
+  end
+
+  # Helpers
+
+  defp start_breaker!(breaker, opts) do
+    start_supervised!({AdaptiveCircuitBreaker, [name: breaker] ++ opts})
+  end
+
+  defp breaker_state(breaker), do: AdaptiveCircuitBreaker.get_state(breaker).state
+
+  defp capture_telemetry(event) do
+    test_pid = self()
+    handler_id = {__MODULE__, System.unique_integer([:positive])}
+
+    :telemetry.attach(
+      handler_id,
+      event,
+      fn e, measurements, metadata, _config ->
+        send(test_pid, {:telemetry_event, e, measurements, metadata})
+      end,
+      %{}
+    )
+
+    on_exit(fn -> :telemetry.detach(handler_id) end)
+  end
+
+  # Cast/timer-driven transitions are asynchronous, so poll with a
+  # deadline instead of sleeping fixed durations (the gateway plug
+  # test's pattern).
+  defp assert_eventually(fun, timeout \\ 2_000) do
+    deadline = System.monotonic_time(:millisecond) + timeout
+    do_assert_eventually(fun, deadline)
+  end
+
+  defp do_assert_eventually(fun, deadline) do
+    cond do
+      fun.() ->
+        :ok
+
+      System.monotonic_time(:millisecond) > deadline ->
+        flunk("breaker condition not met within deadline")
+
+      true ->
+        Process.sleep(10)
+        do_assert_eventually(fun, deadline)
+    end
+  end
+end
