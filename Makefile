@@ -7,6 +7,7 @@ DOCKER_REGISTRY ?= ghcr.io
 DOCKER_IMAGE ?= your-org/cybernetic
 VERSION ?= $(shell git describe --tags --always --dirty)
 DOCKER_TAG = $(DOCKER_REGISTRY)/$(DOCKER_IMAGE):$(VERSION)
+COMPOSE_FILE := docker/docker-compose.yml
 
 # Colors for output
 RED := \033[0;31m
@@ -62,19 +63,19 @@ docker-run: ## Run Docker container locally
 
 # Docker Compose
 up: ## Start all services with docker-compose
-	docker-compose up -d
+	docker compose -f $(COMPOSE_FILE) up -d
 
 down: ## Stop all services
-	docker-compose down
+	docker compose -f $(COMPOSE_FILE) down
 
 logs: ## Show logs from all services
-	docker-compose logs -f
+	docker compose -f $(COMPOSE_FILE) logs -f
 
 restart: ## Restart all services
-	docker-compose restart
+	docker compose -f $(COMPOSE_FILE) restart
 
 ps: ## Show running services
-	docker-compose ps
+	docker compose -f $(COMPOSE_FILE) ps
 
 # Testing specific services
 test-rabbitmq: ## Test RabbitMQ connectivity
@@ -124,14 +125,14 @@ release-docker: docker-build docker-push ## Build and push Docker release
 # Utilities
 clean: ## Clean build artifacts
 	rm -rf _build deps .elixir_ls cover doc
-	docker-compose down -v
+	docker compose -f $(COMPOSE_FILE) down -v
 
 setup: ## Initial project setup
 	@echo "$(GREEN)Setting up Cybernetic VSM Framework...$(NC)"
 	cp .env.example .env
 	@echo "$(YELLOW)Please edit .env with your configuration$(NC)"
 	mix deps.get
-	docker-compose pull
+	docker compose -f $(COMPOSE_FILE) pull
 	@echo "$(GREEN)Setup complete!$(NC)"
 
 verify: ## Verify system is working

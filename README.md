@@ -48,7 +48,7 @@ Requires PostgreSQL, RabbitMQ, and Redis.
 git clone https://github.com/jmanhype/cybernetic-amcp
 cd cybernetic-amcp
 cp .env.example .env   # Configure API keys
-docker-compose -f config/docker/docker-compose.yml up -d
+docker compose -f docker/docker-compose.yml up -d
 mix deps.get
 mix ecto.create && mix ecto.migrate
 iex -S mix
