@@ -21,8 +21,8 @@ defmodule Cybernetic.Intelligence.Policy.PolicyArtifactsTest do
     run records its findings, per §6.3 floor 3);
   - shadow :access verdicts are recorded over live permission
     requests while every response remains :ok;
-  - the governance rules are seeded as a corpus artifact and read
-    back through the Pipeline;
+  - the governance rules are seeded as a corpus artifact, born
+    in :shadow like every other artifact (Q-08);
   - D9: S3's resource readings are real :os_mon fractions.
   """
   use ExUnit.Case, async: false
@@ -280,17 +280,32 @@ defmodule Cybernetic.Intelligence.Policy.PolicyArtifactsTest do
     assert hd(unevaluable)["payload"]["reason"] =~ "role_not_allowlisted"
   end
 
-  test "governance rules are seeded as a corpus artifact and read back" do
-    assert {:ok, rules} = Pipeline.governance_rules()
-    assert is_list(rules) and rules != []
-    assert Enum.any?(rules, fn rule -> Map.get(rule, :rule) == "no_conflicting_authority" end)
+  test "governance seed is born in shadow — no boot bypass around the floors (Q-08)" do
+    # PolicyIntelligence's boot seeding registered the corpus
+    # artifact, but in :shadow like every other artifact: it is
+    # absent from the active corpus, and governance_rules/0 reads
+    # it only after an honest §6.3 promotion.
+    assert {:ok, seed} = Pipeline.get_artifact("governance_rules", 1)
+    assert seed.status == :shadow
+    assert seed.author == "system"
+    assert seed.kind == :corpus
+    assert seed.compiled != []
+
+    assert Enum.any?(seed.compiled, fn rule ->
+             Map.get(rule, :rule) == "no_conflicting_authority"
+           end)
+
+    assert Pipeline.governance_rules() == :unavailable
 
     assert {:ok, corpus} = Pipeline.active_corpus()
+    refute Enum.any?(corpus, fn artifact -> artifact.id == "governance_rules" end)
 
-    assert Enum.any?(corpus, fn artifact ->
-             artifact.id == "governance_rules" and artifact.author == "system" and
-               artifact.kind == :corpus
-           end)
+    seed_transitions =
+      entries_of_type("policy_mode_changed")
+      |> Enum.filter(&(&1["payload"]["artifact_id"] == "governance_rules"))
+      |> Enum.map(& &1["payload"]["to"])
+
+    assert seed_transitions == ["shadow"]
   end
 
   test "D9: resource readings are real :os_mon fractions" do

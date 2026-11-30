@@ -478,10 +478,14 @@ defmodule Cybernetic.Intelligence.Policy.Pipeline do
 
   @doc """
   Seed the governance rules as a corpus artifact (author
-  `"system"`, §6.2), active from boot: the seed is the detector
-  corpus, not an enforcement policy — it is never fed to S3 and
-  never evaluated — so its activation is a recorded system act,
-  not a §6.3 promotion. Idempotent.
+  `"system"`, §6.2). The seed is born `:shadow`, like every
+  other artifact (Q-08): there is no boot bypass around the
+  §6.3 floors, so the detectors read it through
+  `governance_rules/0` only once it has been promoted like
+  anything else; until then PolicyIntelligence falls back to
+  its built-in defaults, which carry the same content. The
+  seed is the detector corpus, not an enforcement policy — it
+  is never fed to S3 and never evaluated. Idempotent.
   """
   @spec seed_governance_rules(list()) :: {:ok, version()} | {:ok, :already_seeded}
   def seed_governance_rules(rules) when is_list(rules) do
@@ -490,8 +494,9 @@ defmodule Cybernetic.Intelligence.Policy.Pipeline do
 
   @doc """
   The active governance rules (the seed artifact's compiled form),
-  or `:unavailable` when the store or the seed is absent. Direct
-  ETS read — safe to call from PolicyIntelligence's detectors.
+  or `:unavailable` when the store is absent or the seed has not
+  been promoted out of `:shadow`. Direct ETS read — safe to call
+  from PolicyIntelligence's detectors.
   """
   @spec governance_rules() :: {:ok, list()} | :unavailable
   def governance_rules do
@@ -734,13 +739,10 @@ defmodule Cybernetic.Intelligence.Policy.Pipeline do
             author: "system",
             provenance: %{seed: true}
           },
-          status: :active,
-          ever_active: true
+          status: :shadow
         )
 
-      :ets.insert(@active_table, {@governance_id, artifact.version})
-
-      record_mode_changed(artifact, nil, :active, "system", %{seed: true}, nil)
+      record_mode_changed(artifact, nil, :shadow, "system", %{seed: true}, nil)
 
       {:reply, {:ok, artifact.version}, state}
     end
