@@ -4,13 +4,13 @@ defmodule Cybernetic.VSM.System5.SOPEngineTest do
   alias Cybernetic.VSM.System5.SOPEngine
 
   setup do
-    sop_engine_pid = Process.whereis(Cybernetic.VSM.System5.SOPEngine)
-
-    if sop_engine_pid == nil do
-      {:ok, skip: true}
-    else
-      :ok
+    # Start the SOP engine if the application did not (pure
+    # GenServer; starts brokerless, supervised per test).
+    if Process.whereis(Cybernetic.VSM.System5.SOPEngine) == nil do
+      start_supervised!(Cybernetic.VSM.System5.SOPEngine)
     end
+
+    :ok
   end
 
   # Phase 3 (§3/§4/§6.3): execution is gated. The pre-Phase-3 version of
@@ -18,33 +18,29 @@ defmodule Cybernetic.VSM.System5.SOPEngineTest do
   # now a draft and drafts execute nothing — the flow is create →
   # dry-run → promote → execute.
   test "create, update, dry-run, promote, execute", context do
-    if Map.get(context, :skip) do
-      :ok
-    else
-      # SOPEngine already started by application
-      {:ok, %{id: id, version: 1}} =
-        SOPEngine.create(%{
-          "name" => "Block IP",
-          "steps" => [%{"action" => "tag", "key" => "blocked", "value" => true}]
-        })
+    # SOPEngine already started by application
+    {:ok, %{id: id, version: 1}} =
+      SOPEngine.create(%{
+        "name" => "Block IP",
+        "steps" => [%{"action" => "tag", "key" => "blocked", "value" => true}]
+      })
 
-      # A draft cannot execute live.
-      assert {:error, :not_approved} = SOPEngine.execute(id, %{"ip" => "1.2.3.4"})
+    # A draft cannot execute live.
+    assert {:error, :not_approved} = SOPEngine.execute(id, %{"ip" => "1.2.3.4"})
 
-      {:ok, %{id: ^id, version: 2}} = SOPEngine.update(id, %{"description" => "v2"})
+    {:ok, %{id: ^id, version: 2}} = SOPEngine.update(id, %{"description" => "v2"})
 
-      # The update created a new version; the dry-run floor applies to it.
-      assert {:error, :no_dry_run} = SOPEngine.promote(id)
+    # The update created a new version; the dry-run floor applies to it.
+    assert {:error, :no_dry_run} = SOPEngine.promote(id)
 
-      {:ok, %{result: dry_result}} =
-        SOPEngine.execute(id, %{"ip" => "1.2.3.4"}, dry_run: true)
+    {:ok, %{result: dry_result}} =
+      SOPEngine.execute(id, %{"ip" => "1.2.3.4"}, dry_run: true)
 
-      assert dry_result["blocked"] == true
+    assert dry_result["blocked"] == true
 
-      {:ok, %{id: ^id, status: "approved"}} = SOPEngine.promote(id)
+    {:ok, %{id: ^id, status: "approved"}} = SOPEngine.promote(id)
 
-      {:ok, %{exec_id: _, result: r}} = SOPEngine.execute(id, %{"ip" => "1.2.3.4"})
-      assert r["blocked"] == true
-    end
+    {:ok, %{exec_id: _, result: r}} = SOPEngine.execute(id, %{"ip" => "1.2.3.4"})
+    assert r["blocked"] == true
   end
 end

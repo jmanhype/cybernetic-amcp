@@ -30,8 +30,9 @@ defmodule Cybernetic.VSM.System4.AnthropicIntegrationTest do
       %{episode: episode}
     end
 
-    # Skip by default to avoid API calls during normal testing
-    @tag :skip
+    # Gated by :skip_if_no_api_keys (consumed in test_helper.exs):
+    # live API calls only run when a provider key is configured.
+    @tag :skip_if_no_api_keys
     test "end-to-end analysis with real Anthropic API", %{episode: episode} do
       # Only run if API key is available
       api_key = System.get_env("ANTHROPIC_API_KEY")
@@ -89,7 +90,7 @@ defmodule Cybernetic.VSM.System4.AnthropicIntegrationTest do
       end
     end
 
-    @tag :skip
+    @tag :skip_if_no_api_keys
     test "LLM Bridge integration with mocked Anthropic provider", %{episode: episode} do
       # Create a mock provider module that behaves like Anthropic
       defmodule MockProvider do
@@ -210,7 +211,7 @@ defmodule Cybernetic.VSM.System4.AnthropicIntegrationTest do
       end
     end
 
-    @tag :skip
+    @tag :skip_if_no_api_keys
     test "handles Anthropic provider errors gracefully", %{episode: episode} do
       # Create a provider module that fails
       defmodule FailingProvider do

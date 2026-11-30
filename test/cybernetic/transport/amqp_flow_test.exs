@@ -1,9 +1,9 @@
 defmodule Cybernetic.Transport.AMQPFlowTest do
   use ExUnit.Case
 
-  # Skip these tests in test environment where AMQP is disabled
+  # Gated by :amqp_required, consumed in test_helper.exs via a
+  # broker probe: excluded unless RabbitMQ answers on AMQP_HOST:5672.
   @moduletag :amqp_required
-  @moduletag :skip
 
   alias Cybernetic.Transport.Message
 
@@ -12,20 +12,24 @@ defmodule Cybernetic.Transport.AMQPFlowTest do
   @rabbit_host System.get_env("AMQP_HOST", "localhost")
 
   setup_all do
-    # Check if RabbitMQ is available
-    case :gen_tcp.connect(String.to_charlist(@rabbit_host), 5672, [:binary, active: false], 250) do
-      {:ok, sock} ->
-        :gen_tcp.close(sock)
+    # The :amqp_required gate in test_helper.exs has already probed
+    # the broker, so this setup only runs when RabbitMQ answered.
+    # If the connection still fails, fail loud with the reason
+    # instead of discarding it and crashing on a MatchError.
+    conn =
+      case AMQP.Connection.open(
+             Application.get_env(
+               :cybernetic,
+               :amqp_url,
+               "amqp://guest:guest@#{@rabbit_host}:5672"
+             )
+           ) do
+        {:ok, conn} ->
+          conn
 
-      {:error, _} ->
-        {:skip, "RabbitMQ not available at #{@rabbit_host}:5672"}
-    end
-
-    # Ensure AMQP connection is available
-    {:ok, conn} =
-      AMQP.Connection.open(
-        Application.get_env(:cybernetic, :amqp_url, "amqp://guest:guest@#{@rabbit_host}:5672")
-      )
+        {:error, reason} ->
+          raise "RabbitMQ not available at #{@rabbit_host}:5672: #{inspect(reason)}"
+      end
 
     {:ok, chan} = AMQP.Channel.open(conn)
 
