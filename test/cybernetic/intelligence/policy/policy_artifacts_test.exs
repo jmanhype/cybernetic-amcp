@@ -21,8 +21,8 @@ defmodule Cybernetic.Intelligence.Policy.PolicyArtifactsTest do
     run records its findings, per §6.3 floor 3);
   - shadow :access verdicts are recorded over live permission
     requests while every response remains :ok;
-  - the governance rules are seeded as a corpus artifact and read
-    back through the Pipeline;
+  - the governance rules are seeded as a corpus artifact, born
+    in :shadow like every other artifact (Q-08);
   - D9: S3's resource readings are real :os_mon fractions.
   """
   use ExUnit.Case, async: false
@@ -41,12 +41,15 @@ defmodule Cybernetic.Intelligence.Policy.PolicyArtifactsTest do
 
     File.mkdir_p!(dir)
     fresh_log(dir)
+    clock_agent = Process.get(:audit_clock_agent)
     restart(Pipeline)
     restart(PolicyIntelligence)
     start_if_needed(Policy)
     start_if_needed(PolicyFeed)
 
     on_exit(fn ->
+      if clock_agent && Process.alive?(clock_agent), do: Agent.stop(clock_agent)
+
       stop_if_running(PolicyFeed)
       stop_if_running(Policy)
       stop_if_running(PolicyIntelligence)
@@ -116,24 +119,31 @@ defmodule Cybernetic.Intelligence.Policy.PolicyArtifactsTest do
   test "promotion refusals: no verdicts, inside 24 h, detector conflict — status and log unchanged" do
     id = uid("refused")
     assert {:ok, 1} = Pipeline.register(id, "allow")
-    assert :ok = Pipeline.set_status(id, :shadow)
 
-    # (a) zero shadow evaluations (time floor satisfied via the
-    # injected attempt instant, so floor 1 is the only failure).
+    # (a) zero shadow evaluations. The shadow transition is stamped
+    # 25 h in the past by the log's own clock (see with_aged_log/2),
+    # so the time floor is satisfied and floor 1 is the only failure.
+    with_aged_log(25, fn -> :ok = Pipeline.set_status(id, :shadow) end)
+
     mode_changes_before = count_type("policy_mode_changed")
 
-    assert {:error, [:no_shadow_verdicts]} =
-             Pipeline.set_status(id, :active, now: plus_hours(25))
+    assert {:error, [:no_shadow_verdicts]} = Pipeline.set_status(id, :active)
 
     assert {:ok, %{status: :shadow}} = Pipeline.get_artifact(id, 1)
     assert count_type("policy_mode_changed") == mode_changes_before
     assert count_type("policy_detector_findings") == 0
 
-    # (b) inside the 24 h floor (verdict seeded, attempt at real now).
-    seed_verdict(id, 1)
+    # (b) inside the 24 h floor: a fresh artifact whose shadow
+    # transition is stamped at real now, verdict seeded, attempt at
+    # real now.
+    fresh = uid("refused-fresh")
+    assert {:ok, 1} = Pipeline.register(fresh, "allow")
+    seed_verdict(fresh, 1)
+    assert :ok = Pipeline.set_status(fresh, :shadow)
+    mode_changes_before = count_type("policy_mode_changed")
 
-    assert {:error, [:time_floor]} = Pipeline.set_status(id, :active)
-    assert {:ok, %{status: :shadow}} = Pipeline.get_artifact(id, 1)
+    assert {:error, [:time_floor]} = Pipeline.set_status(fresh, :active)
+    assert {:ok, %{status: :shadow}} = Pipeline.get_artifact(fresh, 1)
     assert count_type("policy_mode_changed") == mode_changes_before
     assert count_type("policy_detector_findings") == 0
 
@@ -155,10 +165,9 @@ defmodule Cybernetic.Intelligence.Policy.PolicyArtifactsTest do
              )
 
     seed_verdict(b, 1)
-    assert :ok = Pipeline.set_status(b, :shadow)
+    with_aged_log(25, fn -> :ok = Pipeline.set_status(b, :shadow) end)
 
-    assert {:error, [:detector_conflict]} =
-             Pipeline.set_status(b, :active, now: plus_hours(25))
+    assert {:error, [:detector_conflict]} = Pipeline.set_status(b, :active)
 
     assert {:ok, %{status: :shadow}} = Pipeline.get_artifact(b, 1)
 
@@ -170,10 +179,7 @@ defmodule Cybernetic.Intelligence.Policy.PolicyArtifactsTest do
     assert findings["payload"]["conflicts"] != []
 
     assert :ok =
-             Pipeline.set_status(b, :active,
-               now: plus_hours(25),
-               override_reason: "accepted: deliberate tightening"
-             )
+             Pipeline.set_status(b, :active, override_reason: "accepted: deliberate tightening")
 
     assert {:ok, %{status: :active}} = Pipeline.get_artifact(b, 1)
 
@@ -274,17 +280,32 @@ defmodule Cybernetic.Intelligence.Policy.PolicyArtifactsTest do
     assert hd(unevaluable)["payload"]["reason"] =~ "role_not_allowlisted"
   end
 
-  test "governance rules are seeded as a corpus artifact and read back" do
-    assert {:ok, rules} = Pipeline.governance_rules()
-    assert is_list(rules) and rules != []
-    assert Enum.any?(rules, fn rule -> Map.get(rule, :rule) == "no_conflicting_authority" end)
+  test "governance seed is born in shadow — no boot bypass around the floors (Q-08)" do
+    # PolicyIntelligence's boot seeding registered the corpus
+    # artifact, but in :shadow like every other artifact: it is
+    # absent from the active corpus, and governance_rules/0 reads
+    # it only after an honest §6.3 promotion.
+    assert {:ok, seed} = Pipeline.get_artifact("governance_rules", 1)
+    assert seed.status == :shadow
+    assert seed.author == "system"
+    assert seed.kind == :corpus
+    assert seed.compiled != []
+
+    assert Enum.any?(seed.compiled, fn rule ->
+             Map.get(rule, :rule) == "no_conflicting_authority"
+           end)
+
+    assert Pipeline.governance_rules() == :unavailable
 
     assert {:ok, corpus} = Pipeline.active_corpus()
+    refute Enum.any?(corpus, fn artifact -> artifact.id == "governance_rules" end)
 
-    assert Enum.any?(corpus, fn artifact ->
-             artifact.id == "governance_rules" and artifact.author == "system" and
-               artifact.kind == :corpus
-           end)
+    seed_transitions =
+      entries_of_type("policy_mode_changed")
+      |> Enum.filter(&(&1["payload"]["artifact_id"] == "governance_rules"))
+      |> Enum.map(& &1["payload"]["to"])
+
+    assert seed_transitions == ["shadow"]
   end
 
   test "D9: resource readings are real :os_mon fractions" do
@@ -387,8 +408,6 @@ defmodule Cybernetic.Intelligence.Policy.PolicyArtifactsTest do
     }
   end
 
-  defp plus_hours(hours), do: DateTime.add(DateTime.utc_now(), hours * 3600, :second)
-
   defp seed_verdict(id, version) do
     Log.record(:policy_shadow_verdict, %{
       artifact_id: id,
@@ -405,13 +424,13 @@ defmodule Cybernetic.Intelligence.Policy.PolicyArtifactsTest do
   end
 
   # The full §6.3 path with the evidence a live system would have:
-  # a recorded shadow verdict, the shadow transition, and an
-  # attempt instant beyond the 24 h floor (the floor's clock
-  # injection — see Pipeline.set_status/3).
+  # a recorded shadow verdict, and a shadow transition the log
+  # stamped 25 h ago (see with_aged_log/2), so the 24 h floor is
+  # met against the real clock at the promotion attempt.
   defp promote!(id, version) do
     seed_verdict(id, version)
-    :ok = Pipeline.set_status(id, :shadow, version: version)
-    :ok = Pipeline.set_status(id, :active, version: version, now: plus_hours(25))
+    with_aged_log(25, fn -> :ok = Pipeline.set_status(id, :shadow, version: version) end)
+    :ok = Pipeline.set_status(id, :active, version: version)
   end
 
   defp entries_of_type(type) do
@@ -471,8 +490,40 @@ defmodule Cybernetic.Intelligence.Policy.PolicyArtifactsTest do
 
   defp fresh_log(dir) do
     stop_if_running(Log)
-    {:ok, _pid} = Log.start_link(dir: dir)
+    {:ok, clock_agent} = Agent.start_link(fn -> 0 end)
+    Process.put(:audit_clock_agent, clock_agent)
+
+    {:ok, _pid} =
+      Log.start_link(
+        dir: dir,
+        clock: fn ->
+          DateTime.add(DateTime.utc_now(), Agent.get(clock_agent, & &1), :second)
+        end
+      )
+
     :ok
+  end
+
+  # Run `fun` with the audit log's clock shifted `hours` into the
+  # past, then restore it. Entries recorded inside the block are
+  # stamped by the log's own clock (its documented `:clock` option)
+  # — the test layer's own stubbing, in place of the struck
+  # `opts[:now]` injection in Pipeline.set_status/3 (Q-07): the
+  # promotion floors read the recorded timestamps against the
+  # real clock, exactly as in production.
+  defp with_aged_log(hours, fun) do
+    agent = Process.get(:audit_clock_agent)
+    Agent.update(agent, fn _offset -> -hours * 3600 end)
+
+    try do
+      result = fun.()
+      # A call orders after the casts recorded inside the block, so
+      # the aged stamps are written before the clock is restored.
+      Log.entries_between()
+      result
+    after
+      Agent.update(agent, fn _offset -> 0 end)
+    end
   end
 
   defp restart(module) do

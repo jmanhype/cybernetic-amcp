@@ -20,9 +20,42 @@ defmodule Cybernetic.VSM.Recursive.RecursiveVSMTest do
       Path.join(System.tmp_dir!(), "recursive_test_#{:erlang.unique_integer([:positive])}")
 
     File.mkdir_p!(dir)
-    start_supervised!({Log, dir: dir, name: Log})
+    clock_agent = start_supervised!({Agent, fn -> 0 end})
+    Process.put(:audit_clock_agent, clock_agent)
+
+    start_supervised!(
+      {Log,
+       dir: dir,
+       name: Log,
+       clock: fn ->
+         DateTime.add(DateTime.utc_now(), Agent.get(clock_agent, & &1), :second)
+       end}
+    )
+
     start_supervised!(Supervisor)
     %{audit_dir: dir}
+  end
+
+  # Run `fun` with the audit log's clock shifted `hours` into the
+  # past, then restore it. Entries recorded inside the block are
+  # stamped by the log's own clock (its documented `:clock` option)
+  # — the test layer's own stubbing, in place of the struck
+  # `opts[:now]` injection in Pipeline.set_status/3 (Q-07): the
+  # promotion floors read the recorded timestamps against the
+  # real clock, exactly as in production.
+  defp with_aged_log(hours, fun) do
+    agent = Process.get(:audit_clock_agent)
+    Agent.update(agent, fn _offset -> -hours * 3600 end)
+
+    try do
+      result = fun.()
+      # A call orders after the casts recorded inside the block, so
+      # the aged stamps are written before the clock is restored.
+      Log.entries_between()
+      result
+    after
+      Agent.update(agent, fn _offset -> 0 end)
+    end
   end
 
   defp eventually(fun, timeout_ms \\ 15_000) do
@@ -166,17 +199,19 @@ defmodule Cybernetic.VSM.Recursive.RecursiveVSMTest do
     # read still returns v1.
     assert {:ok, 2} = Pipeline.register(policy_id, "deny")
     seed_verdict(policy_id, 2)
-    :ok = Pipeline.set_status(policy_id, :shadow, version: 2)
+
+    with_aged_log(25, fn ->
+      :ok = Pipeline.set_status(policy_id, :shadow, version: 2)
+    end)
+
     assert {:ok, still_v1} = MiniS5.evaluate(s5, policy_id)
     assert still_v1.version == 1
 
     # Promote the update: the next read returns v2.
-    :ok = Pipeline.set_status(policy_id, :active, version: 2, now: plus_hours(25))
+    :ok = Pipeline.set_status(policy_id, :active, version: 2)
     assert {:ok, artifact_v2} = MiniS5.evaluate(s5, policy_id)
     assert artifact_v2.version == 2
   end
-
-  defp plus_hours(hours), do: DateTime.add(DateTime.utc_now(), hours * 3600, :second)
 
   defp seed_verdict(id, version) do
     Log.record(:policy_shadow_verdict, %{
@@ -195,7 +230,7 @@ defmodule Cybernetic.VSM.Recursive.RecursiveVSMTest do
 
   defp promote!(id, version) do
     seed_verdict(id, version)
-    :ok = Pipeline.set_status(id, :shadow, version: version)
-    :ok = Pipeline.set_status(id, :active, version: version, now: plus_hours(25))
+    with_aged_log(25, fn -> :ok = Pipeline.set_status(id, :shadow, version: version) end)
+    :ok = Pipeline.set_status(id, :active, version: version)
   end
 end
