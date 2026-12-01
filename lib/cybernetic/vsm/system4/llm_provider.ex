@@ -44,7 +44,7 @@ defmodule Cybernetic.VSM.System4.LLMProvider do
   }} | {:error, atom()}
   """
   @callback analyze_episode(episode :: map(), opts :: keyword()) ::
-              {:ok, map()} | {:error, atom()}
+              {:ok, map()} | {:error, term()}
 
   @doc """
   Generate text completion for a prompt.

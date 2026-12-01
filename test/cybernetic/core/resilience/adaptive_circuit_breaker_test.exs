@@ -12,6 +12,16 @@ defmodule Cybernetic.Core.Resilience.AdaptiveCircuitBreakerTest do
   by storing a `recovery_deadline` the call path gates on, and on
   2026-11-30 the pin was rewritten — not silently deleted — as the
   positive deadline test it is today.
+
+  The Q-27 tests at the bottom pin the throw contract: the S4 Service
+  signals provider failure by throwing an `{:error, _}` tuple out of
+  the wrapped fun (service.ex), and before the Q-27 fix the breaker's
+  execution path caught raises and exits but not throws — the throw
+  escaped `handle_call`, OTP treated it as an illegal callback
+  return, and the breaker (and, via the link, the Service) died with
+  `bad_return_value`. A stray-message test pins the companion fix:
+  `handle_info/2` gained a catch-all, because any unknown message
+  used to assassinate the breaker with FunctionClauseError.
   """
   use ExUnit.Case, async: false
 
@@ -272,6 +282,110 @@ defmodule Cybernetic.Core.Resilience.AdaptiveCircuitBreakerTest do
     send(pid, {:health_update, %{overall_health: 0.5, error_rate: 0.5}})
     stats = AdaptiveCircuitBreaker.get_state(breaker)
     assert_in_delta stats.adaptive_threshold, 4.79, 0.001
+  end
+
+  # Q-27: the throw contract. The S4 Service's wrapped fun throws the
+  # provider's `{:error, _}` return to route it around the breaker's
+  # success wrapper (service.ex:329); the breaker must catch the
+  # throw, record a failure, and reply the error as a value.
+
+  test "a thrown {:error, reason} is unwrapped verbatim, recorded as a failure, and the breaker lives",
+       %{breaker: breaker} do
+    start_breaker!(breaker, failure_threshold: 5)
+
+    assert {:error, {:network_error, :stubbed}} =
+             AdaptiveCircuitBreaker.call(breaker, fn ->
+               throw({:error, {:network_error, :stubbed}})
+             end)
+
+    stats = AdaptiveCircuitBreaker.get_state(breaker)
+    assert stats.state == :closed
+    assert stats.failure_count == 1
+    assert stats.success_count == 0
+    assert_in_delta stats.health_score, 0.8, 0.001
+  end
+
+  test "a thrown non-error value is recorded as a failure and replied as {:error, {:throw, value}}",
+       %{breaker: breaker} do
+    start_breaker!(breaker, failure_threshold: 5)
+
+    assert {:error, {:throw, :hello}} =
+             AdaptiveCircuitBreaker.call(breaker, fn -> throw(:hello) end)
+
+    # An {:ok, _}-shaped throw is never mistaken for a success either.
+    assert {:error, {:throw, {:ok, :impostor}}} =
+             AdaptiveCircuitBreaker.call(breaker, fn -> throw({:ok, :impostor}) end)
+
+    stats = AdaptiveCircuitBreaker.get_state(breaker)
+    assert stats.state == :closed
+    assert stats.failure_count == 2
+    assert stats.success_count == 0
+  end
+
+  test "thrown failures accumulate to the threshold and open the breaker; the next call does not execute the fun",
+       %{breaker: breaker} do
+    start_breaker!(breaker, failure_threshold: 3, timeout_ms: 60_000)
+
+    for _ <- 1..3 do
+      assert {:error, {:network_error, :stubbed}} =
+               AdaptiveCircuitBreaker.call(breaker, fn ->
+                 throw({:error, {:network_error, :stubbed}})
+               end)
+    end
+
+    stats = AdaptiveCircuitBreaker.get_state(breaker)
+    assert stats.state == :open
+    assert stats.failure_count == 3
+
+    test_pid = self()
+
+    assert {:error, :circuit_breaker_open} =
+             AdaptiveCircuitBreaker.call(breaker, fn -> send(test_pid, :probe_executed) end)
+
+    refute_received :probe_executed
+  end
+
+  test "a throw from a half-open probe is recorded as a failure and the breaker lives",
+       %{breaker: breaker} do
+    start_breaker!(breaker, failure_threshold: 1, success_threshold: 3, timeout_ms: 100)
+
+    assert {:error, _} = AdaptiveCircuitBreaker.call(breaker, fn -> raise "boom" end)
+    assert_eventually(fn -> breaker_state(breaker) == :half_open end)
+
+    # The half-open path reaches execute_and_handle_result/2 through
+    # the open-state claim wrapper, which rescues only raises — the
+    # throw clause inside the executor is what covers this path.
+    assert {:error, {:network_error, :stubbed}} =
+             AdaptiveCircuitBreaker.call(breaker, fn ->
+               throw({:error, {:network_error, :stubbed}})
+             end)
+
+    # The failed probe re-opens the breaker (failure_count 2 >=
+    # threshold 1) — and, the point of the test, the breaker is still
+    # alive to report it.
+    assert_eventually(fn -> breaker_state(breaker) == :open end)
+    assert AdaptiveCircuitBreaker.get_state(breaker).failure_count == 2
+  end
+
+  test "an unknown message is logged and ignored, not a FunctionClauseError death",
+       %{breaker: breaker} do
+    pid = start_breaker!(breaker, failure_threshold: 5)
+
+    # The exact stray shape that killed the breaker in the Q-27
+    # telemetry acceptance test: a telemetry handler executing in the
+    # breaker process sends to its own mailbox.
+    send(pid, {:telemetry_event, [:cybernetic, :s4, :anthropic, :request], %{}, %{}})
+    send(pid, :some_other_stray_message)
+
+    # Give a (pre-fix) FunctionClauseError death time to happen, then
+    # prove liveness by a state read, not just by the pid check.
+    Process.sleep(50)
+    assert Process.alive?(pid)
+
+    stats = AdaptiveCircuitBreaker.get_state(breaker)
+    assert stats.state == :closed
+    assert stats.failure_count == 0
+    assert stats.success_count == 0
   end
 
   # Helpers
