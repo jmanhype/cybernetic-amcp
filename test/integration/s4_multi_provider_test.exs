@@ -332,9 +332,14 @@ defmodule Cybernetic.Integration.S4MultiProviderTest do
 
   describe "Telemetry and Observability" do
     test "telemetry events are emitted during analysis", context do
-      # Set up telemetry handler to capture events
+      # Set up telemetry handler to capture events.
+      # Handlers execute in the emitting process, so the test pid is
+      # captured up front and the handler sends to it explicitly —
+      # send(self(), ...) inside the handler would address the emitter
+      # (e.g. a circuit breaker), never this test process.
       events = []
       ref = make_ref()
+      test_pid = self()
 
       :telemetry.attach_many(
         "s4_test_handler_#{inspect(ref)}",
@@ -345,7 +350,7 @@ defmodule Cybernetic.Integration.S4MultiProviderTest do
           [:cybernetic, :s3, :rate_limiter]
         ],
         fn event, measurements, metadata, acc ->
-          send(self(), {:telemetry_event, event, measurements, metadata})
+          send(test_pid, {:telemetry_event, event, measurements, metadata})
           acc
         end,
         events
