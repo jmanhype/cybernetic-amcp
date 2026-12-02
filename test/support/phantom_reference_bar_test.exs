@@ -17,6 +17,12 @@ defmodule Cybernetic.PhantomReferenceBarTest do
   a stale allowlist entry. When this fails on a name that is genuinely
   not a module, disposition it in the Q-19 §4 table's successor record
   and update the allowlist in the same commit — never silently.
+
+  Post-Q-19 amendment (Jay's ruling, 2026-12-02):
+  `Cybernetic.Core.Resilience.BreakerTaskSupervisor` — the registered
+  name of the Task.Supervisor Q-29 starts in `application.ex`,
+  referenced only as a supervisor argument; proven resolving at
+  runtime in the Q-29 merge verification.
   """
   use ExUnit.Case, async: true
 
@@ -25,6 +31,7 @@ defmodule Cybernetic.PhantomReferenceBarTest do
                "Cybernetic.Core.MCP.Hermes.Registry.Tool",
                "Cybernetic.Core.Resilience.AdaptiveCircuitBreaker.Registry",
                "Cybernetic.Core.Resilience.AlertDeliverySupervisor",
+               "Cybernetic.Core.Resilience.BreakerTaskSupervisor",
                "Cybernetic.Core.Transport.AMQP",
                "Cybernetic.Edge.Gateway",
                "Cybernetic.Edge.Gateway.ConnectionTracker",
