@@ -215,6 +215,11 @@ defmodule Cybernetic.Health.Collector do
       Map.get(stats, :total_requests, 0)
     rescue
       _ -> 0
+    catch
+      # Q-26 §3.6: absence is an exit, not a raise — it must not
+      # kill the Collector mid-collection. An absent source
+      # contributes the same default a raise already produced.
+      :exit, _ -> 0
     end
   end
 
@@ -224,6 +229,11 @@ defmodule Cybernetic.Health.Collector do
       Map.get(stats, :total_entries, 0)
     rescue
       _ -> 0
+    catch
+      # Q-26 §3.6: absence is an exit, not a raise — it must not
+      # kill the Collector mid-collection. An absent source
+      # contributes the same default a raise already produced.
+      :exit, _ -> 0
     end
   end
 
@@ -233,6 +243,11 @@ defmodule Cybernetic.Health.Collector do
       Map.get(stats, :active_episodes, 0)
     rescue
       _ -> 0
+    catch
+      # Q-26 §3.6: absence is an exit, not a raise — it must not
+      # kill the Collector mid-collection. An absent source
+      # contributes the same default a raise already produced.
+      :exit, _ -> 0
     end
   end
 
@@ -242,6 +257,11 @@ defmodule Cybernetic.Health.Collector do
       Map.get(stats, :by_provider, %{})
     rescue
       _ -> %{}
+    catch
+      # Q-26 §3.6: absence is an exit, not a raise — it must not
+      # kill the Collector mid-collection. An absent source
+      # contributes the same default a raise already produced.
+      :exit, _ -> %{}
     end
   end
 

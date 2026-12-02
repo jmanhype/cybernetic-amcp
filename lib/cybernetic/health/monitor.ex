@@ -190,6 +190,11 @@ defmodule Cybernetic.Health.Monitor do
     else
       []
     end
+  catch
+    # Q-26 §3.4: the Registry died between the whereis and the select.
+    # The name list is best-effort per cycle — an empty list on
+    # registry death is honest; a dead Monitor is not.
+    :exit, _ -> []
   end
 
   defp breaker_stats(name) do
@@ -211,7 +216,14 @@ defmodule Cybernetic.Health.Monitor do
     do: :critical
 
   defp classify_breaker(%{health_score: score}) when score < @breaker_warning_health, do: :warning
-  defp classify_breaker(_stats), do: :healthy
+
+  # A closed breaker at or above the warning band is the classifiable
+  # healthy case (previously reached through the catch-all below).
+  defp classify_breaker(%{state: :closed}), do: :healthy
+
+  # Q-26 §3.4: anything else is a state that cannot be classified —
+  # :unknown, never healthy-by-default.
+  defp classify_breaker(_stats), do: :unknown
 
   defp breaker_overall_status(counts) do
     cond do
@@ -247,35 +259,56 @@ defmodule Cybernetic.Health.Monitor do
     end
   end
 
+  # Q-26 §3.3: rewritten in place. The connection is de-linked
+  # immediately after start (an abnormal Redix exit must never kill
+  # the non-trapping Monitor through the link), BOTH branches issue
+  # the PING — :healthy is returned only on {:ok, "PONG"} — the stop
+  # is bounded and exit-tolerant, and the command timeout exit is
+  # caught. The password branch is tried whenever the no-password
+  # attempt does not produce a PONG (against a requirepass server the
+  # no-password PING is answered NOAUTH, which is exactly when the
+  # password attempt is the honest next step).
   defp check_redis do
-    try do
-      # Try without password first (local dev)
-      case Redix.start_link(host: "localhost", port: 6379) do
-        {:ok, conn} ->
-          case Redix.command(conn, ["PING"]) do
-            {:ok, "PONG"} ->
-              GenServer.stop(conn)
-              :healthy
-
-            _ ->
-              GenServer.stop(conn)
-              :unhealthy
-          end
-
-        _ ->
-          # Try with password (production)
-          case Redix.start_link(host: "localhost", port: 6379, password: "changeme") do
-            {:ok, conn} ->
-              GenServer.stop(conn)
-              :healthy
-
-            _ ->
-              :unhealthy
-          end
-      end
-    rescue
-      _ -> :unhealthy
+    if redis_ping([]) or redis_ping(password: "changeme") do
+      :healthy
+    else
+      :unhealthy
     end
+  end
+
+  defp redis_ping(opts) do
+    case Redix.start_link(Keyword.merge([host: "localhost", port: 6379], opts)) do
+      {:ok, conn} ->
+        # De-link immediately: this connection's death is never the
+        # Monitor's death.
+        Process.unlink(conn)
+
+        pong? =
+          try do
+            Redix.command(conn, ["PING"]) == {:ok, "PONG"}
+          catch
+            # Redix.command/2's timeout exit: no PONG arrived in time.
+            :exit, _ -> false
+          end
+
+        stop_redis(conn)
+        pong?
+
+      _ ->
+        false
+    end
+  rescue
+    _ -> false
+  catch
+    :exit, _ -> false
+  end
+
+  defp stop_redis(conn) do
+    GenServer.stop(conn, :normal, 1_000)
+  catch
+    # The connection already died mid-check; that is the answer the
+    # check recorded, not a new failure.
+    :exit, _ -> :ok
   end
 
   defp check_prometheus do
@@ -319,34 +352,62 @@ defmodule Cybernetic.Health.Monitor do
     Map.new(results)
   end
 
+  # Q-26 §3.2: the S4 predicate. Service.stats/0 swallows the noproc
+  # exit internally and returns %{error: "Service not running"}, so
+  # absence is classified by the RETURN SHAPE, not by any wrapper:
+  # live iff the map has no :error key and carries the :total_requests
+  # key of the live stats shape (service.ex handle_call(:stats)). A
+  # map with an :error key is the absent value (§4); any other shape
+  # is :unhealthy — an unreadable reply is a failure, not a pass.
+  # Non-noproc exits (a hung or mid-call-dead Service) are caught
+  # here and also read :unhealthy.
   defp check_s4_service do
-    try do
-      stats = Cybernetic.VSM.System4.Service.stats()
+    case Cybernetic.VSM.System4.Service.stats() do
+      %{error: _} ->
+        :down
 
-      if is_map(stats) do
-        :healthy
-      else
+      stats when is_map(stats) ->
+        if Map.has_key?(stats, :total_requests), do: :healthy, else: :unhealthy
+
+      _ ->
         :unhealthy
-      end
-    rescue
-      _ -> :unhealthy
     end
+  rescue
+    _ -> :unhealthy
+  catch
+    # {:noproc, _} cannot occur today (the callee swallows it) but is
+    # mapped to the absent value defensively if the callee changes.
+    :exit, {:noproc, _} -> :down
+    :exit, _ -> :unhealthy
   end
 
+  # Q-26 §3.1: Memory.stats/0 is a bare GenServer.call — when Memory
+  # is absent the call EXITS with {:noproc, _}, which rescue cannot
+  # catch (bar B1 reproduces the Monitor's death with exactly that
+  # reason on the pristine tree). The exit reason decides the value:
+  # noproc is absence (:down, §4); a timeout means the process exists
+  # and is not answering (:unhealthy).
   defp check_memory_system do
-    try do
-      stats = Cybernetic.VSM.System4.Memory.stats()
+    stats = Cybernetic.VSM.System4.Memory.stats()
 
-      if is_map(stats) && Map.has_key?(stats, :total_entries) do
-        :healthy
-      else
-        :unhealthy
-      end
-    rescue
-      _ -> :unhealthy
+    if is_map(stats) && Map.has_key?(stats, :total_entries) do
+      :healthy
+    else
+      :unhealthy
     end
+  rescue
+    _ -> :unhealthy
+  catch
+    :exit, {:noproc, _} -> :down
+    :exit, {:timeout, _} -> :unhealthy
+    :exit, _ -> :unhealthy
   end
 
+  # Q-26 §3.5: the pre-fix probe (bar B8, build evidence) found
+  # :os_mon STARTED in this environment — rabbit_common, in the dep
+  # tree, lists it in its applications — and both sampler calls
+  # returning normally. No exit wrap was earned by the probe, so none
+  # is added here.
   defp check_disk_space do
     case :disksup.get_disk_data() do
       [_ | _] = disks ->
@@ -365,7 +426,10 @@ defmodule Cybernetic.Health.Monitor do
 
   defp check_memory_usage do
     case :memsup.get_memory_data() do
-      {total, _allocated, _worst} ->
+      # Q-26 §3.5 (G9): a sample with total <= 0 is no usable sample —
+      # :unknown before any arithmetic (the unguarded division raised
+      # ArithmeticError on a zero total).
+      {total, _allocated, _worst} when is_integer(total) and total > 0 ->
         usage_percent = :erlang.memory(:total) / total * 100
 
         cond do
@@ -399,7 +463,10 @@ defmodule Cybernetic.Health.Monitor do
         :healthy ->
           Map.delete(acc, component)
 
-        :unhealthy ->
+        # Q-26 §4: absence counts exactly like failure — it
+        # increments here and clears on :healthy above, instead of
+        # freezing a stale count in place.
+        status when status in [:unhealthy, :down] ->
           Map.update(acc, component, 1, &(&1 + 1))
 
         _ ->
