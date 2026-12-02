@@ -8,16 +8,48 @@ defmodule Cybernetic.Core.Resilience.AdaptiveCircuitBreaker do
   - Health scoring with decay
   - Integration with VSM S3 control system
   - Automatic recovery testing
+
+  ## Attempt execution (Q-29)
+
+  The breaker never executes the wrapped function itself. `call/3`
+  starts the attempt as an `async_nolink` task under
+  `Cybernetic.Core.Resilience.BreakerTaskSupervisor`; the task runs
+  the function inside the same try/rescue/catch structure the
+  synchronous executor used and reports a normalized outcome back.
+  The breaker records the outcome through the exact record-and-reply
+  table Q-27 established (thrown `{:error, reason}` unwraps verbatim,
+  other throws reply `{:error, {:throw, value}}`, exits reply
+  `{:error, {:exit, reason}}`) and replies asynchronously, so its
+  mailbox — and `get_state/1` — stays live for the whole attempt.
+
+  The caller passes an attempt deadline to `call/3` (there is no
+  default; the old 5 s default was Q-29's defect). The breaker
+  enforces the deadline from attempt start: an overrun terminates
+  the task, records a failure under `:attempt_timeout`, and replies
+  `{:error, :attempt_timeout}`. An attempt, once started, always
+  completes and is recorded regardless of its caller; a success
+  recorded while the circuit is `:open` moves counts and health but
+  never closes the circuit (closing stays with the recovery/probe
+  path).
   """
   use GenServer
   require Logger
   alias UUID
+
+  alias Cybernetic.Core.Resilience.BreakerTaskSupervisor
 
   @default_failure_threshold 5
   @default_success_threshold 3
   @default_timeout_ms 60_000
   @default_health_decay 0.95
   @default_adaptation_rate 0.1
+
+  # Scheduling slack between the breaker-enforced attempt deadline
+  # and the client-side GenServer.call wait (Q-29 design §5, RP4).
+  # In healthy operation the breaker replies in the same instant it
+  # records the outcome, at or before the deadline; the margin's
+  # expiry therefore means the breaker itself is wedged or dead.
+  @reply_margin_ms 5_000
 
   defstruct [
     :name,
@@ -42,7 +74,12 @@ defmodule Cybernetic.Core.Resilience.AdaptiveCircuitBreaker do
     # share one deadline (Q-16 / design B10).
     :recovery_deadline,
     # UUID for atomic transition checking
-    :transition_ref
+    :transition_ref,
+    # Q-29: attempts in flight, keyed by task ref. Each entry:
+    # %{from, task_pid, started_mono, deadline_ms, deadline_timer,
+    #   probe} where probe is the transition_ref this attempt claimed
+    # as a half-open probe, or nil for a closed-state attempt.
+    :in_flight
   ]
 
   def start_link(opts) do
@@ -70,7 +107,8 @@ defmodule Cybernetic.Core.Resilience.AdaptiveCircuitBreaker do
       adaptive_threshold: Keyword.get(opts, :failure_threshold, @default_failure_threshold),
       recovery_timer: nil,
       recovery_deadline: nil,
-      transition_ref: nil
+      transition_ref: nil,
+      in_flight: %{}
     }
 
     # Attach to telemetry for system health monitoring
@@ -82,9 +120,16 @@ defmodule Cybernetic.Core.Resilience.AdaptiveCircuitBreaker do
 
   @doc """
   Execute a function with circuit breaker protection.
+
+  `deadline_ms` is required (Q-29 design D4: the removed 5 s default
+  was the defect's delivery mechanism). The breaker enforces the
+  deadline from attempt start and replies by it; the client wait is
+  the deadline plus a fixed reply margin, so a client-side timeout
+  means the breaker itself is wedged or dead — never a slow attempt.
   """
-  def call(name, fun, timeout \\ 5000) when is_function(fun, 0) do
-    GenServer.call(via_name(name), {:call, fun}, timeout)
+  def call(name, fun, deadline_ms)
+      when is_function(fun, 0) and is_integer(deadline_ms) and deadline_ms > 0 do
+    GenServer.call(via_name(name), {:call, fun, deadline_ms}, deadline_ms + @reply_margin_ms)
   end
 
   @doc """
@@ -124,32 +169,26 @@ defmodule Cybernetic.Core.Resilience.AdaptiveCircuitBreaker do
 
   # GenServer callbacks
 
-  def handle_call({:call, fun}, _from, state) do
+  def handle_call({:call, fun, deadline_ms}, from, state) do
     case state.state do
       :closed ->
-        execute_and_handle_result(fun, state)
+        start_attempt(fun, from, deadline_ms, state, nil)
 
       :open ->
         if should_attempt_recovery?(state) do
           case state.transition_ref do
             nil ->
-              # Atomically claim transition by setting UUID and transitioning
+              # Atomically claim the transition by setting the UUID
+              # and transitioning; the attempt carries the claim as
+              # its probe identity and completion applies the usual
+              # clearing rules.
               transition_id = UUID.uuid4()
               new_state = %{state | transition_ref: transition_id}
               new_state = transition_to_half_open(new_state)
-
-              # Execute function and handle result
-              try do
-                execute_and_handle_result(fun, new_state)
-              rescue
-                error ->
-                  # Clear transition ref on error
-                  cleared_state = %{new_state | transition_ref: nil}
-                  {:reply, {:error, error}, cleared_state}
-              end
+              start_attempt(fun, from, deadline_ms, new_state, transition_id)
 
             _existing_transition_id ->
-              # Another request is already transitioning
+              # A probe is already in flight (single-flight)
               emit_circuit_breaker_telemetry(state, :rejected)
               {:reply, {:error, :circuit_breaker_open}, state}
           end
@@ -159,8 +198,19 @@ defmodule Cybernetic.Core.Resilience.AdaptiveCircuitBreaker do
         end
 
       :half_open ->
-        # No need to check transition_ref in half_open
-        execute_and_handle_result(fun, state)
+        case state.transition_ref do
+          nil ->
+            # No probe in flight: this call becomes the probe and
+            # claims the transition until its outcome is recorded.
+            transition_id = UUID.uuid4()
+            claimed_state = %{state | transition_ref: transition_id}
+            start_attempt(fun, from, deadline_ms, claimed_state, transition_id)
+
+          _existing_transition_id ->
+            # Single-flight: a probe is already running
+            emit_circuit_breaker_telemetry(state, :rejected)
+            {:reply, {:error, :circuit_breaker_open}, state}
+        end
     end
   end
 
@@ -252,6 +302,86 @@ defmodule Cybernetic.Core.Resilience.AdaptiveCircuitBreaker do
     {:noreply, new_state}
   end
 
+  # Q-29: an attempt task reported its normalized outcome. Record it
+  # through the Q-27 table and reply to the waiting caller. The
+  # outcome message precedes the task's :DOWN; demonitor+flush so
+  # the :DOWN clause below does not see a completed attempt.
+  def handle_info({task_ref, outcome}, state) when is_reference(task_ref) do
+    case Map.pop(state.in_flight, task_ref) do
+      {nil, _in_flight} ->
+        Logger.warning(
+          "Adaptive circuit breaker '#{state.name}' dropping outcome for unknown task ref: #{inspect(outcome)}"
+        )
+
+        {:noreply, state}
+
+      {entry, in_flight} ->
+        Process.demonitor(task_ref, [:flush])
+        _ = cancel_deadline_timer(entry.deadline_timer)
+
+        {reply, recorded_state} = record_outcome(%{state | in_flight: in_flight}, entry, outcome)
+        GenServer.reply(entry.from, reply)
+        {:noreply, recorded_state}
+    end
+  end
+
+  # Q-29: the attempt deadline fired. If the attempt is still in
+  # flight, terminate its task, record the deadline failure, and
+  # reply the distinct deadline shape. If the outcome was already
+  # processed, this is a no-op — the breaker serializes its mailbox,
+  # so the race has exactly one winner.
+  def handle_info({:attempt_deadline, task_ref}, state) do
+    case Map.pop(state.in_flight, task_ref) do
+      {nil, _in_flight} ->
+        {:noreply, state}
+
+      {entry, in_flight} ->
+        Task.Supervisor.terminate_child(BreakerTaskSupervisor, entry.task_pid)
+
+        duration_us = entry.deadline_ms * 1_000
+        recorded = %{state | in_flight: in_flight}
+        new_state = handle_failure(recorded, :attempt_timeout)
+
+        # handle_failure/2 clears transition_ref unconditionally; a
+        # deadline that kills a closed-state straggler must not steal
+        # a different in-flight probe's claim.
+        new_state = preserve_probe_claim(new_state, recorded, entry)
+
+        emit_circuit_breaker_telemetry(new_state, :failure, %{
+          duration_us: duration_us,
+          error_type: :attempt_timeout
+        })
+
+        GenServer.reply(entry.from, {:error, :attempt_timeout})
+        {:noreply, new_state}
+    end
+  end
+
+  # Q-29: an attempt task died without reporting an outcome — the
+  # wrapper catches raises, exits, and throws, so this is reachable
+  # only via an external kill. Record the death as a failure with
+  # the exit's reason. A :DOWN for an already-recorded attempt was
+  # flushed in the outcome clause; one that still arrives finds no
+  # entry and is ignored.
+  def handle_info({:DOWN, task_ref, :process, _pid, reason}, state) do
+    case Map.pop(state.in_flight, task_ref) do
+      {nil, _in_flight} ->
+        {:noreply, state}
+
+      {entry, in_flight} ->
+        _ = cancel_deadline_timer(entry.deadline_timer)
+
+        recorded = %{state | in_flight: in_flight}
+        new_state = handle_failure(recorded, reason)
+        new_state = preserve_probe_claim(new_state, recorded, entry)
+
+        emit_circuit_breaker_telemetry(new_state, :failure, %{exit_reason: reason})
+
+        GenServer.reply(entry.from, {:error, {:exit, reason}})
+        {:noreply, new_state}
+    end
+  end
+
   # Catch-all (Q-27 / design gate G1): an unknown message must never
   # be fatal to a resilience process. Before this clause existed, any
   # stray message — e.g. a telemetry handler executing in this
@@ -271,6 +401,10 @@ defmodule Cybernetic.Core.Resilience.AdaptiveCircuitBreaker do
     # Clean up resources on termination
     cancel_recovery_timer(state.recovery_timer)
 
+    for {_ref, entry} <- state.in_flight do
+      _ = cancel_deadline_timer(entry.deadline_timer)
+    end
+
     # Detach telemetry handlers
     :telemetry.detach({:circuit_breaker_health, state.name})
 
@@ -282,79 +416,146 @@ defmodule Cybernetic.Core.Resilience.AdaptiveCircuitBreaker do
   defp via_name(name),
     do: {:via, Registry, {Cybernetic.Core.Resilience.AdaptiveCircuitBreaker.Registry, name}}
 
-  defp execute_and_handle_result(fun, state) do
+  # Q-29: start an attempt as an async_nolink task under the
+  # BreakerTaskSupervisor and arm its deadline. The breaker returns
+  # {:noreply, _}; the reply is sent when the outcome is recorded.
+  # `probe` is the transition_ref this attempt claimed as a half-open
+  # probe, or nil for a closed-state attempt.
+  defp start_attempt(fun, from, deadline_ms, state, probe) do
+    task = Task.Supervisor.async_nolink(BreakerTaskSupervisor, fn -> run_attempt(fun) end)
+
+    entry = %{
+      from: from,
+      task_pid: task.pid,
+      started_mono: System.monotonic_time(:millisecond),
+      deadline_ms: deadline_ms,
+      deadline_timer: Process.send_after(self(), {:attempt_deadline, task.ref}, deadline_ms),
+      probe: probe
+    }
+
+    {:noreply, %{state | in_flight: Map.put(state.in_flight, task.ref, entry)}}
+  end
+
+  # The attempt wrapper: runs the wrapped fun inside the same
+  # try/rescue/catch structure the synchronous executor used before
+  # Q-29 and returns a normalized outcome term as the task result.
+  defp run_attempt(fun) do
     start_time = System.monotonic_time(:microsecond)
 
     try do
       result = fun.()
-      duration = System.monotonic_time(:microsecond) - start_time
-
-      new_state = handle_success(state)
-
-      # Clear transition_ref after successful execution (for half_open -> half_open partial success)
-      final_state =
-        if state.state == :half_open and new_state.state == :half_open do
-          %{new_state | transition_ref: nil}
-        else
-          new_state
-        end
-
-      emit_circuit_breaker_telemetry(final_state, :success, %{duration_us: duration})
-
-      {:reply, {:ok, result}, final_state}
+      {:returned, result, System.monotonic_time(:microsecond) - start_time}
     rescue
       error ->
-        duration = System.monotonic_time(:microsecond) - start_time
+        {:raised, error, System.monotonic_time(:microsecond) - start_time}
+    catch
+      :exit, reason ->
+        {:exit, reason, System.monotonic_time(:microsecond) - start_time}
 
+      # Q-27: the wrapped fun may signal failure by throwing (the S4
+      # Service throws the provider's `{:error, _}` return to route
+      # it around the success wrapper). A thrown `{:error, reason}`
+      # is the caller's error signal and is kept distinct from any
+      # other thrown value so the recording table can unwrap it
+      # verbatim.
+      :throw, {:error, reason} ->
+        {:thrown_error, reason, System.monotonic_time(:microsecond) - start_time}
+
+      :throw, value ->
+        {:thrown, value, System.monotonic_time(:microsecond) - start_time}
+    end
+  end
+
+  # The record-and-reply table (Q-29 design §4): byte-identical in
+  # behaviour to the synchronous executor it replaces — same success
+  # and failure recording, same telemetry, same reply shapes,
+  # including the Q-27 throw contract and the half-open partial
+  # success transition_ref rule. Recording happens against the
+  # breaker's CURRENT state, so an outcome that completes after the
+  # circuit opened still records (D8); a late success moves counts
+  # and health but the :open branch of handle_success/1 never closes
+  # the circuit — closing stays with the recovery/probe path.
+  defp record_outcome(state, entry, outcome) do
+    case outcome do
+      {:returned, result, duration} ->
+        new_state = handle_success(state)
+
+        # Clear transition_ref after a successful probe that leaves
+        # the breaker half-open (partial success) — but only when
+        # the completing attempt owns the claim; a closed-state
+        # straggler must not steal an in-flight probe's claim.
+        final_state =
+          if state.state == :half_open and new_state.state == :half_open and
+               entry.probe != nil and entry.probe == state.transition_ref do
+            %{new_state | transition_ref: nil}
+          else
+            new_state
+          end
+
+        emit_circuit_breaker_telemetry(final_state, :success, %{duration_us: duration})
+
+        {{:ok, result}, final_state}
+
+      {:raised, error, duration} ->
         new_state = handle_failure(state, error)
+        new_state = preserve_probe_claim(new_state, state, entry)
 
         emit_circuit_breaker_telemetry(new_state, :failure, %{
           duration_us: duration,
           error_type: safe_error_type(error)
         })
 
-        {:reply, {:error, error}, new_state}
-    catch
-      :exit, reason ->
+        {{:error, error}, new_state}
+
+      {:exit, reason, _duration} ->
         new_state = handle_failure(state, reason)
+        new_state = preserve_probe_claim(new_state, state, entry)
         emit_circuit_breaker_telemetry(new_state, :failure, %{exit_reason: reason})
 
-        {:reply, {:error, {:exit, reason}}, new_state}
+        {{:error, {:exit, reason}}, new_state}
 
-      # Q-27: the wrapped fun may signal failure by throwing (the S4
-      # Service throws the provider's `{:error, _}` return to route it
-      # around the success wrapper). Before this clause existed, a
-      # throw matched neither rescue nor catch :exit, escaped
-      # handle_call, and OTP killed the breaker with
-      # bad_return_value. A thrown `{:error, reason}` is the caller's
-      # error signal: record the failure and reply it verbatim. Any
-      # other thrown value is likewise recorded as a failure and
-      # replied as `{:error, {:throw, value}}` — preserved, never
-      # mistaken for a provider error, never a success.
-      :throw, {:error, reason} ->
-        duration = System.monotonic_time(:microsecond) - start_time
-
+      {:thrown_error, reason, duration} ->
         new_state = handle_failure(state, {:error, reason})
+        new_state = preserve_probe_claim(new_state, state, entry)
 
         emit_circuit_breaker_telemetry(new_state, :failure, %{
           duration_us: duration,
           error_type: safe_error_type(reason)
         })
 
-        {:reply, {:error, reason}, new_state}
+        {{:error, reason}, new_state}
 
-      :throw, value ->
-        duration = System.monotonic_time(:microsecond) - start_time
-
+      {:thrown, value, duration} ->
         new_state = handle_failure(state, {:throw, value})
+        new_state = preserve_probe_claim(new_state, state, entry)
 
         emit_circuit_breaker_telemetry(new_state, :failure, %{
           duration_us: duration,
           error_type: :throw
         })
 
-        {:reply, {:error, {:throw, value}}, new_state}
+        {{:error, {:throw, value}}, new_state}
     end
+  end
+
+  # handle_failure/2 clears transition_ref unconditionally — correct
+  # when the completing attempt owns the claim (the synchronous
+  # executor's world, where only one attempt could exist). With
+  # concurrent closed-state attempts, a failure recorded by a
+  # straggler must not clear a different in-flight probe's claim.
+  defp preserve_probe_claim(new_state, pre_state, entry) do
+    if pre_state.transition_ref != nil and entry.probe != pre_state.transition_ref do
+      %{new_state | transition_ref: pre_state.transition_ref}
+    else
+      new_state
+    end
+  end
+
+  defp cancel_deadline_timer(nil), do: nil
+
+  defp cancel_deadline_timer(timer) do
+    Process.cancel_timer(timer)
+    nil
   end
 
   defp handle_success(state) do
