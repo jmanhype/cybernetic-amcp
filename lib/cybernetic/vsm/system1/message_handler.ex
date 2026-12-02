@@ -84,12 +84,9 @@ defmodule Cybernetic.VSM.System1.MessageHandler do
     operation_result
   end
 
-  defp handle_status_update(payload, meta) do
+  defp handle_status_update(_payload, meta) do
     # Handle status updates from other systems
     Logger.debug("System1: Status update from #{Map.get(meta, :source_node, "unknown")}")
-
-    # Update local state or forward to monitoring
-    broadcast_status_internally(payload, meta)
     :ok
   end
 
@@ -188,14 +185,6 @@ defmodule Cybernetic.VSM.System1.MessageHandler do
   end
 
   # Helper functions
-  defp broadcast_status_internally(status, meta) do
-    # Broadcast status to internal components
-    case Process.whereis(Cybernetic.VSM.System1.StatusManager) do
-      nil -> Logger.debug("System1: StatusManager not found")
-      pid -> send(pid, {:status_update, status, meta})
-    end
-  end
-
   defp allocate_resources(request) do
     # Simple resource allocation logic
     case Map.get(request, "type") do
