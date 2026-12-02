@@ -78,6 +78,30 @@ config :cybernetic, :circuit_breaker_alerts,
   audit_handler: true,
   webhook_min_severity: :warning
 
+# S4 Service time budgets (Q-29 design §7). NOT the S3 token budget
+# (the `budget:` option passed into analyze_episode/2 is a different
+# DP — Gate 8).
+#
+# attempt_deadline_ms: the breaker-enforced deadline for one provider
+# attempt, charged from attempt start. Sizing: the longest *bounded*
+# provider path is Ollama's ≈242 s (2 × (60 s timeout + 60 s
+# recv_timeout) + one backoff sleep); the Anthropic shape's bounded
+# worst is 194 s. 250 s covers every bounded path with margin and is
+# the only bound on the unbounded ones (uncapped Retry-After sleeps,
+# dribbling peers). This is a policy constant, deliberately NOT
+# derived from provider constants — if provider timeouts are raised,
+# raise this by hand.
+#
+# request_timeout_ms: the public analyze_episode/1 / route_episode/1
+# caller-patience bound (4 × attempt_deadline + 10 s at the
+# defaults). It is NOT a processing bound: the Service runs chains
+# asynchronously, so a caller whose patience expires exits and
+# nothing else happens — the chain completes and its outcome is
+# recorded regardless.
+config :cybernetic, Cybernetic.VSM.System4.Service,
+  attempt_deadline_ms: 250_000,
+  request_timeout_ms: 1_010_000
+
 # CEP workflow hooks MFA whitelist (Phase 3 §5): {:mfa} hook
 # actions may call only these modules. The inherited default
 # (Kernel, GenServer, Task, Oban, ...) is deliberately NOT carried

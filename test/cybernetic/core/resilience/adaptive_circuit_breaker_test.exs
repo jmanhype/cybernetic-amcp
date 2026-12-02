@@ -36,6 +36,12 @@ defmodule Cybernetic.Core.Resilience.AdaptiveCircuitBreakerTest do
       start_supervised!({Registry, keys: :unique, name: AdaptiveCircuitBreaker.Registry})
     end
 
+    # Q-29: attempts run as tasks under the BreakerTaskSupervisor,
+    # which the full tree provides and minimal test mode does not.
+    if Process.whereis(Cybernetic.Core.Resilience.BreakerTaskSupervisor) == nil do
+      start_supervised!({Task.Supervisor, name: Cybernetic.Core.Resilience.BreakerTaskSupervisor})
+    end
+
     breaker = :"breaker_test_#{System.unique_integer([:positive])}"
     {:ok, breaker: breaker}
   end
@@ -59,7 +65,7 @@ defmodule Cybernetic.Core.Resilience.AdaptiveCircuitBreakerTest do
   test "call/3 returns the function result and counts a success", %{breaker: breaker} do
     start_breaker!(breaker, [])
 
-    assert {:ok, :done} = AdaptiveCircuitBreaker.call(breaker, fn -> :done end)
+    assert {:ok, :done} = AdaptiveCircuitBreaker.call(breaker, fn -> :done end, 5_000)
 
     stats = AdaptiveCircuitBreaker.get_state(breaker)
     assert stats.state == :closed
@@ -74,7 +80,7 @@ defmodule Cybernetic.Core.Resilience.AdaptiveCircuitBreakerTest do
     start_breaker!(breaker, failure_threshold: 5)
 
     assert {:error, %RuntimeError{message: "boom"}} =
-             AdaptiveCircuitBreaker.call(breaker, fn -> raise "boom" end)
+             AdaptiveCircuitBreaker.call(breaker, fn -> raise "boom" end, 5_000)
 
     stats = AdaptiveCircuitBreaker.get_state(breaker)
     assert stats.state == :closed
@@ -102,10 +108,10 @@ defmodule Cybernetic.Core.Resilience.AdaptiveCircuitBreakerTest do
     capture_telemetry([:cyb, :circuit_breaker, :opened])
     start_breaker!(breaker, failure_threshold: 2)
 
-    assert {:error, _} = AdaptiveCircuitBreaker.call(breaker, fn -> raise "boom" end)
+    assert {:error, _} = AdaptiveCircuitBreaker.call(breaker, fn -> raise "boom" end, 5_000)
     assert AdaptiveCircuitBreaker.get_state(breaker).state == :closed
 
-    assert {:error, _} = AdaptiveCircuitBreaker.call(breaker, fn -> raise "boom" end)
+    assert {:error, _} = AdaptiveCircuitBreaker.call(breaker, fn -> raise "boom" end, 5_000)
 
     stats = AdaptiveCircuitBreaker.get_state(breaker)
     assert stats.state == :open
@@ -123,13 +129,17 @@ defmodule Cybernetic.Core.Resilience.AdaptiveCircuitBreakerTest do
        %{breaker: breaker} do
     start_breaker!(breaker, failure_threshold: 1, timeout_ms: 60_000)
 
-    assert {:error, _} = AdaptiveCircuitBreaker.call(breaker, fn -> raise "boom" end)
+    assert {:error, _} = AdaptiveCircuitBreaker.call(breaker, fn -> raise "boom" end, 5_000)
     assert AdaptiveCircuitBreaker.get_state(breaker).state == :open
 
     test_pid = self()
 
     assert {:error, :circuit_breaker_open} =
-             AdaptiveCircuitBreaker.call(breaker, fn -> send(test_pid, :probe_executed) end)
+             AdaptiveCircuitBreaker.call(
+               breaker,
+               fn -> send(test_pid, :probe_executed) end,
+               5_000
+             )
 
     refute_received :probe_executed
   end
@@ -138,7 +148,7 @@ defmodule Cybernetic.Core.Resilience.AdaptiveCircuitBreakerTest do
        %{breaker: breaker} do
     start_breaker!(breaker, failure_threshold: 1, success_threshold: 2, timeout_ms: 100)
 
-    assert {:error, _} = AdaptiveCircuitBreaker.call(breaker, fn -> raise "boom" end)
+    assert {:error, _} = AdaptiveCircuitBreaker.call(breaker, fn -> raise "boom" end, 5_000)
     assert AdaptiveCircuitBreaker.get_state(breaker).failure_count == 1
 
     # Backoff for one failure on a 100 ms base is ~100 ms; the breaker's
@@ -148,14 +158,14 @@ defmodule Cybernetic.Core.Resilience.AdaptiveCircuitBreakerTest do
     assert_eventually(fn -> breaker_state(breaker) == :half_open end)
 
     # First successful probe: counted, but below the success threshold.
-    assert {:ok, :probe} = AdaptiveCircuitBreaker.call(breaker, fn -> :probe end)
+    assert {:ok, :probe} = AdaptiveCircuitBreaker.call(breaker, fn -> :probe end, 5_000)
     stats = AdaptiveCircuitBreaker.get_state(breaker)
     assert stats.state == :half_open
     assert stats.success_count == 1
 
     # Second successful probe reaches the threshold: breaker closes and
     # the failure count resets.
-    assert {:ok, :probe} = AdaptiveCircuitBreaker.call(breaker, fn -> :probe end)
+    assert {:ok, :probe} = AdaptiveCircuitBreaker.call(breaker, fn -> :probe end, 5_000)
     stats = AdaptiveCircuitBreaker.get_state(breaker)
     assert stats.state == :closed
     assert stats.failure_count == 0
@@ -164,10 +174,10 @@ defmodule Cybernetic.Core.Resilience.AdaptiveCircuitBreakerTest do
   test "a failing probe in half-open re-opens the breaker", %{breaker: breaker} do
     start_breaker!(breaker, failure_threshold: 1, success_threshold: 3, timeout_ms: 200)
 
-    assert {:error, _} = AdaptiveCircuitBreaker.call(breaker, fn -> raise "boom" end)
+    assert {:error, _} = AdaptiveCircuitBreaker.call(breaker, fn -> raise "boom" end, 5_000)
     assert_eventually(fn -> breaker_state(breaker) == :half_open end)
 
-    assert {:error, _} = AdaptiveCircuitBreaker.call(breaker, fn -> raise "still down" end)
+    assert {:error, _} = AdaptiveCircuitBreaker.call(breaker, fn -> raise "still down" end, 5_000)
 
     assert_eventually(fn -> breaker_state(breaker) == :open end)
     assert AdaptiveCircuitBreaker.get_state(breaker).failure_count == 2
@@ -187,7 +197,7 @@ defmodule Cybernetic.Core.Resilience.AdaptiveCircuitBreakerTest do
     start_breaker!(breaker, failure_threshold: 5, success_threshold: 1, timeout_ms: 100)
 
     for _ <- 1..5 do
-      assert {:error, _} = AdaptiveCircuitBreaker.call(breaker, fn -> raise "boom" end)
+      assert {:error, _} = AdaptiveCircuitBreaker.call(breaker, fn -> raise "boom" end, 5_000)
     end
 
     stats = AdaptiveCircuitBreaker.get_state(breaker)
@@ -210,7 +220,11 @@ defmodule Cybernetic.Core.Resilience.AdaptiveCircuitBreakerTest do
     test_pid = self()
 
     assert {:error, :circuit_breaker_open} =
-             AdaptiveCircuitBreaker.call(breaker, fn -> send(test_pid, :probe_executed) end)
+             AdaptiveCircuitBreaker.call(
+               breaker,
+               fn -> send(test_pid, :probe_executed) end,
+               5_000
+             )
 
     refute_received :probe_executed
 
@@ -219,10 +233,14 @@ defmodule Cybernetic.Core.Resilience.AdaptiveCircuitBreakerTest do
     assert_eventually(fn -> breaker_state(breaker) == :half_open end, 3_000)
 
     assert {:ok, :probed} =
-             AdaptiveCircuitBreaker.call(breaker, fn ->
-               send(test_pid, :probe_executed)
-               :probed
-             end)
+             AdaptiveCircuitBreaker.call(
+               breaker,
+               fn ->
+                 send(test_pid, :probe_executed)
+                 :probed
+               end,
+               5_000
+             )
 
     assert_received :probe_executed
   end
@@ -230,8 +248,8 @@ defmodule Cybernetic.Core.Resilience.AdaptiveCircuitBreakerTest do
   test "reset restores the initial closed state", %{breaker: breaker} do
     start_breaker!(breaker, failure_threshold: 5)
 
-    assert {:error, _} = AdaptiveCircuitBreaker.call(breaker, fn -> raise "boom" end)
-    assert {:error, _} = AdaptiveCircuitBreaker.call(breaker, fn -> raise "boom" end)
+    assert {:error, _} = AdaptiveCircuitBreaker.call(breaker, fn -> raise "boom" end, 5_000)
+    assert {:error, _} = AdaptiveCircuitBreaker.call(breaker, fn -> raise "boom" end, 5_000)
     assert AdaptiveCircuitBreaker.get_state(breaker).failure_count == 2
 
     AdaptiveCircuitBreaker.reset(breaker)
@@ -256,14 +274,14 @@ defmodule Cybernetic.Core.Resilience.AdaptiveCircuitBreakerTest do
     # last failure as immediately recovery-eligible — so the forced
     # open does not hold against traffic. The first call probes,
     # lands in half-open, and counts toward the success threshold.
-    assert {:ok, :ran} = AdaptiveCircuitBreaker.call(breaker, fn -> :ran end)
+    assert {:ok, :ran} = AdaptiveCircuitBreaker.call(breaker, fn -> :ran end, 5_000)
     stats = AdaptiveCircuitBreaker.get_state(breaker)
     assert stats.state == :half_open
     assert stats.success_count == 1
 
     AdaptiveCircuitBreaker.force_state(breaker, :closed)
     assert AdaptiveCircuitBreaker.get_state(breaker).state == :closed
-    assert {:ok, :ran} = AdaptiveCircuitBreaker.call(breaker, fn -> :ran end)
+    assert {:ok, :ran} = AdaptiveCircuitBreaker.call(breaker, fn -> :ran end, 5_000)
   end
 
   test "health updates adapt the failure threshold toward system health",
@@ -294,9 +312,13 @@ defmodule Cybernetic.Core.Resilience.AdaptiveCircuitBreakerTest do
     start_breaker!(breaker, failure_threshold: 5)
 
     assert {:error, {:network_error, :stubbed}} =
-             AdaptiveCircuitBreaker.call(breaker, fn ->
-               throw({:error, {:network_error, :stubbed}})
-             end)
+             AdaptiveCircuitBreaker.call(
+               breaker,
+               fn ->
+                 throw({:error, {:network_error, :stubbed}})
+               end,
+               5_000
+             )
 
     stats = AdaptiveCircuitBreaker.get_state(breaker)
     assert stats.state == :closed
@@ -310,11 +332,11 @@ defmodule Cybernetic.Core.Resilience.AdaptiveCircuitBreakerTest do
     start_breaker!(breaker, failure_threshold: 5)
 
     assert {:error, {:throw, :hello}} =
-             AdaptiveCircuitBreaker.call(breaker, fn -> throw(:hello) end)
+             AdaptiveCircuitBreaker.call(breaker, fn -> throw(:hello) end, 5_000)
 
     # An {:ok, _}-shaped throw is never mistaken for a success either.
     assert {:error, {:throw, {:ok, :impostor}}} =
-             AdaptiveCircuitBreaker.call(breaker, fn -> throw({:ok, :impostor}) end)
+             AdaptiveCircuitBreaker.call(breaker, fn -> throw({:ok, :impostor}) end, 5_000)
 
     stats = AdaptiveCircuitBreaker.get_state(breaker)
     assert stats.state == :closed
@@ -328,9 +350,13 @@ defmodule Cybernetic.Core.Resilience.AdaptiveCircuitBreakerTest do
 
     for _ <- 1..3 do
       assert {:error, {:network_error, :stubbed}} =
-               AdaptiveCircuitBreaker.call(breaker, fn ->
-                 throw({:error, {:network_error, :stubbed}})
-               end)
+               AdaptiveCircuitBreaker.call(
+                 breaker,
+                 fn ->
+                   throw({:error, {:network_error, :stubbed}})
+                 end,
+                 5_000
+               )
     end
 
     stats = AdaptiveCircuitBreaker.get_state(breaker)
@@ -340,7 +366,11 @@ defmodule Cybernetic.Core.Resilience.AdaptiveCircuitBreakerTest do
     test_pid = self()
 
     assert {:error, :circuit_breaker_open} =
-             AdaptiveCircuitBreaker.call(breaker, fn -> send(test_pid, :probe_executed) end)
+             AdaptiveCircuitBreaker.call(
+               breaker,
+               fn -> send(test_pid, :probe_executed) end,
+               5_000
+             )
 
     refute_received :probe_executed
   end
@@ -349,16 +379,20 @@ defmodule Cybernetic.Core.Resilience.AdaptiveCircuitBreakerTest do
        %{breaker: breaker} do
     start_breaker!(breaker, failure_threshold: 1, success_threshold: 3, timeout_ms: 100)
 
-    assert {:error, _} = AdaptiveCircuitBreaker.call(breaker, fn -> raise "boom" end)
+    assert {:error, _} = AdaptiveCircuitBreaker.call(breaker, fn -> raise "boom" end, 5_000)
     assert_eventually(fn -> breaker_state(breaker) == :half_open end)
 
     # The half-open path reaches execute_and_handle_result/2 through
     # the open-state claim wrapper, which rescues only raises — the
     # throw clause inside the executor is what covers this path.
     assert {:error, {:network_error, :stubbed}} =
-             AdaptiveCircuitBreaker.call(breaker, fn ->
-               throw({:error, {:network_error, :stubbed}})
-             end)
+             AdaptiveCircuitBreaker.call(
+               breaker,
+               fn ->
+                 throw({:error, {:network_error, :stubbed}})
+               end,
+               5_000
+             )
 
     # The failed probe re-opens the breaker (failure_count 2 >=
     # threshold 1) — and, the point of the test, the breaker is still

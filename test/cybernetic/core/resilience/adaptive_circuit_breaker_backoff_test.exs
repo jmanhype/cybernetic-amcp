@@ -20,6 +20,12 @@ defmodule Cybernetic.Core.Resilience.AdaptiveCircuitBreakerBackoffTest do
       Supervisor.child_spec({Registry, keys: :unique, name: @registry}, restart: :temporary)
     )
 
+    # Q-29: attempts run as tasks under the BreakerTaskSupervisor,
+    # which the full tree provides and minimal test mode does not.
+    if Process.whereis(Cybernetic.Core.Resilience.BreakerTaskSupervisor) == nil do
+      start_supervised!({Task.Supervisor, name: Cybernetic.Core.Resilience.BreakerTaskSupervisor})
+    end
+
     name = :"backoff_breaker_#{System.unique_integer([:positive])}"
 
     start_supervised!(
@@ -53,7 +59,7 @@ defmodule Cybernetic.Core.Resilience.AdaptiveCircuitBreakerBackoffTest do
     end
 
     # Immediately after opening: rejected, and the probe never runs.
-    assert {:error, :circuit_breaker_open} = AdaptiveCircuitBreaker.call(name, probe)
+    assert {:error, :circuit_breaker_open} = AdaptiveCircuitBreaker.call(name, probe, 5_000)
     refute_received :probed
     assert AdaptiveCircuitBreaker.get_state(name).state == :open
 
@@ -67,14 +73,14 @@ defmodule Cybernetic.Core.Resilience.AdaptiveCircuitBreakerBackoffTest do
       max(0, stats.last_failure_time + 400 - System.monotonic_time(:millisecond))
 
     Process.sleep(sleep_ms)
-    assert {:error, :circuit_breaker_open} = AdaptiveCircuitBreaker.call(name, probe)
+    assert {:error, :circuit_breaker_open} = AdaptiveCircuitBreaker.call(name, probe, 5_000)
     refute_received :probed
     assert AdaptiveCircuitBreaker.get_state(name).state == :open
 
     # Once the deadline passes, the scheduled timer half-opens the
     # breaker and calls go through again.
     assert eventually_half_open(name, 2_000)
-    assert {:ok, :ok} = AdaptiveCircuitBreaker.call(name, probe)
+    assert {:ok, :ok} = AdaptiveCircuitBreaker.call(name, probe, 5_000)
     assert_received :probed
   end
 
