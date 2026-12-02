@@ -441,10 +441,10 @@ defmodule Cybernetic.Archeology.DynamicCollector do
         {module, function, arity, file, line}
 
       :amqp_consume ->
-        module = Map.get(metadata, :module, "Elixir.Cybernetic.Core.Transport.AMQP.Consumer")
+        module = Map.get(metadata, :module, "Elixir.Cybernetic.VSM.AMQPConsumer")
         function = "handle_info"
         arity = 2
-        file = "lib/cybernetic/core/transport/amqp/consumer.ex"
+        file = "lib/cybernetic/vsm/amqp_consumer.ex"
         line = 0
         {module, function, arity, file, line}
 
