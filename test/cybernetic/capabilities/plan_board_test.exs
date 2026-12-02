@@ -150,7 +150,7 @@ defmodule Cybernetic.Capabilities.PlanBoardTest do
       assert plan.state == :cancelled
     end
 
-    test "cannot cancel completed plan" do
+    test "finalized plan is in :ready state" do
       {:ok, plan_id} = PlanBoard.request_plan("Test", %{})
       PlanBoard.submit_contribution(plan_id, %{system: :s4, steps: [%{action: "x"}]})
       PlanBoard.finalize_plan(plan_id)
