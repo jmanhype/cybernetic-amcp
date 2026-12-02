@@ -2,6 +2,28 @@ defmodule Cybernetic.VSM.System4.Service do
   @moduledoc """
   S4 Service - Intelligent routing and coordination for LLM providers.
   Routes episodes to appropriate providers based on task type and availability.
+
+  ## Execution shape (Q-29)
+
+  The provider chain does not run inside `handle_call`. Each
+  `analyze` / `route_episode` request starts a chain task under
+  `Cybernetic.Core.Resilience.BreakerTaskSupervisor` and replies
+  asynchronously when the chain completes, so this process's mailbox
+  is never wedged by a long attempt: `stats/0` and `health_check/0`
+  answer during attempts, and no chain can kill the Service. Stats
+  counters move at chain completion, not submission.
+
+  The provider breakers are NOT started here — they are parented by
+  `Cybernetic.VSM.System4.BreakerSupervisor` in the supervision
+  tree, so a Service death leaves breaker state intact.
+
+  Time budgets live in config under
+  `:cybernetic, Cybernetic.VSM.System4.Service` (see
+  config/config.exs): `attempt_deadline_ms` is passed explicitly to
+  every `AdaptiveCircuitBreaker.call/3`; `request_timeout_ms` is
+  the public caller-patience bound — a caller whose patience
+  expires exits and nothing else happens; the chain completes and
+  its outcome is recorded regardless.
   """
   use GenServer
   require Logger
@@ -9,8 +31,16 @@ defmodule Cybernetic.VSM.System4.Service do
   alias Cybernetic.VSM.System4.{Episode, Memory}
   alias Cybernetic.VSM.System4.Providers.{Anthropic, OpenAI, Together, Ollama, Null}
   alias Cybernetic.Core.Resilience.AdaptiveCircuitBreaker
+  alias Cybernetic.Core.Resilience.BreakerTaskSupervisor
 
-  @default_timeout 30_000
+  # Fallbacks matching the config/config.exs defaults (Q-29 design
+  # §7, RP3): the attempt deadline is sized from the longest bounded
+  # provider path (Ollama ≈242 s); the request timeout is
+  # 4 × deadline + 10 s. Config is the source of truth; these exist
+  # so a missing key degrades to the documented defaults, never to
+  # an unbounded wait.
+  @default_attempt_deadline_ms 250_000
+  @default_request_timeout_ms 1_010_000
 
   # Provider selection rules
   @provider_rules %{
@@ -28,10 +58,11 @@ defmodule Cybernetic.VSM.System4.Service do
   @impl true
   def init(opts) do
     providers = init_providers(opts)
-    init_circuit_breakers(providers)
 
     state = %{
       providers: providers,
+      # Q-29: chain tasks in flight, task ref -> caller `from`.
+      pending: %{},
       stats: %{
         total_requests: 0,
         successful: 0,
@@ -50,7 +81,7 @@ defmodule Cybernetic.VSM.System4.Service do
   Route an episode to the appropriate provider based on task type and availability.
   """
   def route_episode(episode_map) when is_map(episode_map) do
-    GenServer.call(__MODULE__, {:route_episode, episode_map}, @default_timeout)
+    GenServer.call(__MODULE__, {:route_episode, episode_map}, request_timeout_ms())
   catch
     :exit, {:noproc, _} ->
       # Service not running: report the outage honestly (mop-up M3). The
@@ -64,7 +95,7 @@ defmodule Cybernetic.VSM.System4.Service do
   Analyze an episode using intelligent routing.
   """
   def analyze_episode(%Episode{} = episode, opts \\ []) do
-    GenServer.call(__MODULE__, {:analyze, episode, opts}, @default_timeout)
+    GenServer.call(__MODULE__, {:analyze, episode, opts}, request_timeout_ms())
   catch
     :exit, {:noproc, _} ->
       # Service not running: report the outage honestly (mop-up M3). The
@@ -97,7 +128,7 @@ defmodule Cybernetic.VSM.System4.Service do
   # Server Callbacks
 
   @impl true
-  def handle_call({:route_episode, episode_map}, _from, state) do
+  def handle_call({:route_episode, episode_map}, from, state) do
     # Convert map to Episode struct if needed
     {episode, budget} =
       case episode_map do
@@ -110,19 +141,12 @@ defmodule Cybernetic.VSM.System4.Service do
           {episode, budget}
       end
 
-    result = route_to_provider(episode, budget, state)
-
-    # Update stats
-    new_state = update_stats(state, result)
-
-    {:reply, result, new_state}
+    start_chain(fn -> route_to_provider(episode, budget, state) end, from, state)
   end
 
   @impl true
-  def handle_call({:analyze, episode, opts}, _from, state) do
-    result = do_analyze(episode, opts, state)
-    new_state = update_stats(state, result)
-    {:reply, result, new_state}
+  def handle_call({:analyze, episode, opts}, from, state) do
+    start_chain(fn -> do_analyze(episode, opts, state) end, from, state)
   end
 
   @impl true
@@ -145,7 +169,9 @@ defmodule Cybernetic.VSM.System4.Service do
         Map.put(acc, name, status)
       end)
 
-    # Check circuit breaker status
+    # Check circuit breaker status. get_state/1 is a GenServer.call:
+    # a dead breaker exits, and rescue cannot catch an exit — the
+    # wrapper is catch :exit (Q-29 design Gate 4).
     breaker_health =
       Enum.reduce(state.providers, %{}, fn {name, _}, acc ->
         circuit_breaker_name = :"s4_provider_#{name}"
@@ -160,8 +186,8 @@ defmodule Cybernetic.VSM.System4.Service do
               success_count: cb_state.success_count,
               health_score: cb_state.health_score
             }
-          rescue
-            _ -> %{state: :unknown}
+          catch
+            :exit, _reason -> %{state: :unknown}
           end
 
         Map.put(acc, name, status)
@@ -176,25 +202,70 @@ defmodule Cybernetic.VSM.System4.Service do
     {:reply, health, state}
   end
 
+  # Q-29: a chain task completed. Record its stats and reply to the
+  # waiting caller (a caller that already gave up is a no-op reply).
+  # The task's :DOWN follows the result; demonitor+flush consumes it.
+  @impl true
+  def handle_info({task_ref, result}, state) when is_reference(task_ref) do
+    case Map.pop(state.pending, task_ref) do
+      {nil, _pending} ->
+        Logger.warning("S4 Service dropping chain result for unknown task ref")
+        {:noreply, state}
+
+      {from, pending} ->
+        Process.demonitor(task_ref, [:flush])
+        new_state = update_stats(%{state | pending: pending}, result)
+        GenServer.reply(from, result)
+        {:noreply, new_state}
+    end
+  end
+
+  # Q-29: a chain task died without returning — its catches convert
+  # breaker-call exits to values, so this is reachable only via a
+  # death outside them (e.g. Memory.store exiting). The caller gets
+  # the distinct chain-exit shape and the request counts as failed.
+  @impl true
+  def handle_info({:DOWN, task_ref, :process, _pid, reason}, state) do
+    case Map.pop(state.pending, task_ref) do
+      {nil, _pending} ->
+        {:noreply, state}
+
+      {from, pending} ->
+        result = {:error, {:chain_task_exit, reason}}
+        new_state = update_stats(%{state | pending: pending}, result)
+        GenServer.reply(from, result)
+        {:noreply, new_state}
+    end
+  end
+
+  # An unknown message must never be fatal to the Service (the Q-27
+  # catch-all principle, applied here when the async chain made this
+  # process a task-result consumer).
+  @impl true
+  def handle_info(message, state) do
+    Logger.warning("S4 Service ignoring unknown message: #{inspect(message)}")
+    {:noreply, state}
+  end
+
   # Private Functions
 
-  defp init_circuit_breakers(providers) do
-    # Start circuit breakers for each provider
-    for {provider, _module} <- providers do
-      circuit_breaker_name = :"s4_provider_#{provider}"
+  # Q-29: run the provider chain in a task under the
+  # BreakerTaskSupervisor and reply asynchronously on completion.
+  # The chain works against the state snapshot taken here (providers
+  # are fixed at init); stats are updated when the result lands.
+  defp start_chain(fun, from, state) do
+    task = Task.Supervisor.async_nolink(BreakerTaskSupervisor, fun)
+    {:noreply, %{state | pending: Map.put(state.pending, task.ref, from)}}
+  end
 
-      {:ok, _pid} =
-        AdaptiveCircuitBreaker.start_link(
-          name: circuit_breaker_name,
-          failure_threshold: 3,
-          success_threshold: 2,
-          timeout_ms: 30_000
-        )
+  defp attempt_deadline_ms do
+    Application.get_env(:cybernetic, __MODULE__, [])
+    |> Keyword.get(:attempt_deadline_ms, @default_attempt_deadline_ms)
+  end
 
-      Logger.info("Started circuit breaker for S4 provider: #{provider}")
-    end
-
-    :ok
+  defp request_timeout_ms do
+    Application.get_env(:cybernetic, __MODULE__, [])
+    |> Keyword.get(:request_timeout_ms, @default_request_timeout_ms)
   end
 
   defp init_providers(opts) do
@@ -291,11 +362,13 @@ defmodule Cybernetic.VSM.System4.Service do
     |> Enum.sort_by(fn p ->
       circuit_breaker_name = :"s4_provider_#{p}"
 
+      # get_state/1 is a GenServer.call: a dead breaker exits, and
+      # rescue cannot catch an exit — catch :exit (Q-29 Gate 4).
       breaker_state =
         try do
           AdaptiveCircuitBreaker.get_state(circuit_breaker_name)
-        rescue
-          _ -> %{state: :closed, health_score: 1.0}
+        catch
+          :exit, _reason -> %{state: :closed, health_score: 1.0}
         end
 
       # Sort by circuit breaker state and health score
@@ -316,19 +389,36 @@ defmodule Cybernetic.VSM.System4.Service do
     module = Map.get(state.providers, provider)
     circuit_breaker_name = :"s4_provider_#{provider}"
 
-    case AdaptiveCircuitBreaker.call(circuit_breaker_name, fn ->
-           # Store context before calling provider
-           Memory.store(episode.id, :system, "Routing to #{provider}", %{provider: provider})
+    # Q-29: the breaker enforces the attempt deadline and replies by
+    # it, so in healthy operation this call returns a value. The
+    # catch :exit is a backstop for a dead or wedged breaker: the
+    # exit is converted to the breaker's own exit reply shape so the
+    # chain advances uniformly — it can never kill the chain task's
+    # caller, and the chain task itself is expendable.
+    attempt =
+      try do
+        AdaptiveCircuitBreaker.call(
+          circuit_breaker_name,
+          fn ->
+            # Store context before calling provider
+            Memory.store(episode.id, :system, "Routing to #{provider}", %{provider: provider})
 
-           # Call the provider
-           case module.analyze_episode(episode, budget: budget) do
-             {:ok, result} ->
-               Map.put(result, :provider, provider)
+            # Call the provider
+            case module.analyze_episode(episode, budget: budget) do
+              {:ok, result} ->
+                Map.put(result, :provider, provider)
 
-             error ->
-               throw(error)
-           end
-         end) do
+              error ->
+                throw(error)
+            end
+          end,
+          attempt_deadline_ms()
+        )
+      catch
+        :exit, reason -> {:error, {:exit, reason}}
+      end
+
+    case attempt do
       {:ok, result} ->
         {:ok, result}
 
