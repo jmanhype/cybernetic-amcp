@@ -90,8 +90,7 @@ defmodule Cybernetic.Edge.Gateway.Router do
 
   scope "/" do
     pipe_through :browser
-    live_dashboard "/dashboard", 
-      metrics: Cybernetic.Telemetry.PromEx,
+    live_dashboard "/dashboard",
       additional_pages: [
         lifecycle: Cybernetic.Edge.Gateway.LifecyclePage
       ]
