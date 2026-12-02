@@ -5,6 +5,7 @@ defmodule Cybernetic.VSM.System2.Coordinator do
   S2: Attention/coordination engine (Layer 6B analog).
   """
   alias Cybernetic.Telemetry.OTEL
+  require Cybernetic.Telemetry.OTEL
 
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)

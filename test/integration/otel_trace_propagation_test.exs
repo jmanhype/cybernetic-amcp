@@ -1,6 +1,7 @@
 defmodule Cybernetic.Integration.OTELTracePropagationTest do
   use ExUnit.Case
   alias Cybernetic.Telemetry.OTEL
+  require Cybernetic.Telemetry.OTEL
 
   @moduletag :integration
 

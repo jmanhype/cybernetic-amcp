@@ -6,6 +6,7 @@ defmodule Cybernetic.Core.Transport.AMQP.Publisher do
   alias AMQP.{Basic, Confirm}
   alias Cybernetic.Core.Security.NonceBloom
   require Logger
+  require Cybernetic.Telemetry.OTEL
 
   defp get_exchanges do
     # Define exchange types matching existing RabbitMQ setup
