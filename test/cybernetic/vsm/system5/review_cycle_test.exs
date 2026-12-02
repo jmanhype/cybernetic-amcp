@@ -22,6 +22,7 @@ defmodule Cybernetic.VSM.System5.ReviewCycleTest do
   use ExUnit.Case, async: false
 
   alias Cybernetic.Audit.Log
+  alias Cybernetic.Intelligence.Policy.Pipeline
   alias Cybernetic.VSM.System3.ControlSupervisor
   alias Cybernetic.VSM.System5.PolicyIntelligence
   alias Cybernetic.VSM.System5.ReviewCycle
@@ -173,6 +174,149 @@ defmodule Cybernetic.VSM.System5.ReviewCycleTest do
     assert length(risks) == 1
     assert hd(risks).evidence.kind == "causality_violation"
     assert hd(risks).evidence.count == 2
+  end
+
+  describe "policy drafting arm (Q-09)" do
+    setup do
+      restart_pipeline()
+      on_exit(fn -> stop_if_running(Pipeline) end)
+      :ok
+    end
+
+    test "denial cluster drafts exactly one :proposal artifact; the log chain binds it to the finding" do
+      seed_denials()
+
+      {:ok, report} = ReviewCycle.run_cycle(window())
+      [finding] = Enum.filter(report.findings, &(&1.category == "Policy Gap"))
+
+      assert length(report.policy_drafts) == 1
+      [entry] = report.policy_drafts
+      assert entry.status == :drafted
+      assert entry.finding_id == finding.finding_id
+      assert entry.version == 1
+      artifact_id = entry.artifact_id
+
+      assert {:ok, artifact} = Pipeline.get_artifact(artifact_id, 1)
+      assert artifact.kind == :proposal
+      assert artifact.status == :draft
+      assert artifact.author == "review_loop"
+      assert artifact.compiled == finding.proposal
+      assert artifact.provenance["finding_seq"] == finding.seq
+      assert artifact.provenance["judge"] == finding.evidence.judge
+
+      # Zero promotions: the active set is unchanged.
+      assert Pipeline.artifacts(status: :active) == []
+      assert {:error, _} = Pipeline.get_active_version(artifact_id)
+
+      # Log chain (VG4): the recorded finding's proposal is
+      # byte-equal to the registered artifact's compiled body.
+      [finding_entry] = recorded_findings()
+
+      artifact_entries =
+        await_entries("policy_artifact")
+        |> Enum.filter(&(&1["payload"]["id"] == artifact_id))
+
+      assert length(artifact_entries) == 1
+      [artifact_entry] = artifact_entries
+      assert finding_entry["payload"]["proposal"] == artifact_entry["payload"]["compiled"]
+      assert finding_entry["payload"]["proposal"] == finding.proposal
+    end
+
+    test "dedup: a second cycle over the same window drafts nothing new; a new window versions the same id" do
+      seed_denials()
+
+      {:ok, report} = ReviewCycle.run_cycle(window())
+      assert [%{status: :drafted, version: 1, artifact_id: artifact_id}] = report.policy_drafts
+
+      {:ok, report2} = ReviewCycle.run_cycle(window())
+      assert [%{status: :skipped, reason: :already_drafted}] = report2.policy_drafts
+      assert {:error, :not_found} = Pipeline.get_artifact(artifact_id, 2)
+
+      seed_denials()
+      {:ok, report3} = ReviewCycle.run_cycle(window())
+      assert [%{status: :drafted, version: 2, artifact_id: ^artifact_id}] = report3.policy_drafts
+      assert {:ok, %{version: 2, kind: :proposal}} = Pipeline.get_artifact(artifact_id, 2)
+    end
+
+    test "Pipeline stopped: cycle completes, findings recorded, skip reported, ReviewCycle keeps its pid" do
+      seed_denials()
+      pid = Process.whereis(ReviewCycle)
+      stop_if_running(Pipeline)
+      assert Process.whereis(Pipeline) == nil
+
+      {:ok, report} = ReviewCycle.run_cycle(window())
+
+      assert [%{status: :skipped, reason: :pipeline_unavailable}] = report.policy_drafts
+      assert length(recorded_findings()) == 1
+      assert Process.whereis(ReviewCycle) == pid
+      assert Process.alive?(pid)
+    end
+
+    test "SOPEngine stopped: the SOP arm degrades to a skip and the cycle completes" do
+      for n <- 1..3 do
+        Log.record(:intervention, %{
+          intervention_id: "iv_#{n}",
+          action: "throttle_input",
+          target: "system:1",
+          outcome: "ok:throttled",
+          reason: "policy_violation:resource_limit",
+          policy_id: "p1"
+        })
+      end
+
+      pid = Process.whereis(ReviewCycle)
+      stop_if_running(SOPEngine)
+      assert Process.whereis(SOPEngine) == nil
+
+      {:ok, report} = ReviewCycle.run_cycle(window())
+
+      assert report.drafts == []
+      assert length(Enum.filter(report.findings, &(&1.category == "SOP Inefficiency"))) == 1
+      assert length(recorded_findings()) == 1
+      assert Process.whereis(ReviewCycle) == pid
+      assert Process.alive?(pid)
+    end
+
+    test "a conflicted judge verdict still drafts, with the verdict in provenance" do
+      seed_denials()
+      corpus = [%{"id" => "corp-budget", "type" => "budget", "rules" => %{"llm" => 50}}]
+
+      {:ok, report} = ReviewCycle.run_cycle(window(corpus: corpus))
+      assert [%{status: :drafted, artifact_id: artifact_id}] = report.policy_drafts
+
+      assert {:ok, artifact} = Pipeline.get_artifact(artifact_id, 1)
+      assert artifact.provenance["judge"].path == "policy_intelligence"
+      assert artifact.provenance["judge"].conflicts != []
+    end
+
+    test "an unavailable judge still drafts, with the unavailability in provenance" do
+      seed_denials()
+      stop_if_running(PolicyIntelligence)
+      assert Process.whereis(PolicyIntelligence) == nil
+
+      {:ok, report} = ReviewCycle.run_cycle(window())
+      assert [%{status: :drafted, artifact_id: artifact_id}] = report.policy_drafts
+
+      assert {:ok, artifact} = Pipeline.get_artifact(artifact_id, 1)
+      assert artifact.provenance["judge"].path == "unavailable"
+    end
+
+    defp seed_denials do
+      for _ <- 1..3 do
+        Log.record(:budget_denial, %{
+          budget_key: "{:llm, :s4}",
+          resource_type: ":llm",
+          priority: :high,
+          reason: "budget_exceeded"
+        })
+      end
+    end
+
+    defp restart_pipeline do
+      stop_if_running(Pipeline)
+      {:ok, _pid} = Pipeline.start_link([])
+      :ok
+    end
   end
 
   describe "G3 seams end-to-end (ControlSupervisor)" do
