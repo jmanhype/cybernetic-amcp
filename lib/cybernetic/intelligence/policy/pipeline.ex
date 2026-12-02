@@ -5,7 +5,7 @@ defmodule Cybernetic.Intelligence.Policy.Pipeline do
   A policy is an **artifact**: a versioned envelope
 
       %{
-        id, version, kind (:access | :operational | :corpus),
+        id, version, kind (:access | :operational | :corpus | :proposal),
         source (canonical text), compiled, author, provenance,
         content_hash (sha256 over the canonical source),
         prev_version, status (:draft | :shadow | :active | :retired),
@@ -105,6 +105,18 @@ defmodule Cybernetic.Intelligence.Policy.Pipeline do
     normalized S3 map is stored as `compiled`. Rejection is
     whole-map, fail-closed, and audit-recorded.
   - `:corpus` — data for corpus readers; requires opts `:compiled`.
+
+  A fourth kind, `:proposal`, exists but is **not** registerable
+  through this function: it is the review loop's policy sketch
+  (Q-09), registered only via `register_artifact/2` by
+  `Cybernetic.VSM.System5.PolicyDraft`. Its compiled slot carries
+  the sketch verbatim and the kind is refused by construction —
+  never inserted into the evaluation table, `evaluate_version/4`
+  answers `{:error, :not_evaluable}` for it, shadow evaluation
+  enumerates `:access` only, and the §6.3 floors can never be
+  satisfied for it, so it can never become active. The authored
+  policy is a later version of the same id, registered through
+  this function as `:access`.
 
   Also accepts opts `:author` and `:provenance`.
   """
