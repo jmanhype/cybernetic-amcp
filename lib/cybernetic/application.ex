@@ -175,6 +175,10 @@ defmodule Cybernetic.Application do
                # Circuit Breaker Registry
                {Registry,
                 keys: :unique, name: Cybernetic.Core.Resilience.AdaptiveCircuitBreaker.Registry},
+               # Breaker Task Supervisor (Q-29): hosts the circuit
+               # breakers' attempt tasks and the S4 Service's chain
+               # tasks — one supervisor for the whole attempt path.
+               {Task.Supervisor, name: Cybernetic.Core.Resilience.BreakerTaskSupervisor},
                # Edge Gateway Circuit Breaker
                {Cybernetic.Core.Resilience.AdaptiveCircuitBreaker, name: :edge_gateway},
                # Goldrush Integration
@@ -228,6 +232,11 @@ defmodule Cybernetic.Application do
                {Cybernetic.VSM.System5.AlgedonicWitness, []},
                # S4 Intelligence Layer
                Cybernetic.VSM.System4.LLMBridge,
+               # S4 Provider Circuit Breakers (Q-29): parented
+               # statically here, immediately before the Service, so
+               # a Service death no longer takes breaker state with
+               # it (the Service used to start_link them in init/1).
+               {Cybernetic.VSM.System4.BreakerSupervisor, []},
                # S4 Multi-Provider Intelligence Service
                {Cybernetic.VSM.System4.Service, []},
                # S4 AMQP Consumer for processing intelligence requests
