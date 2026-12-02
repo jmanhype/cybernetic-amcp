@@ -83,11 +83,12 @@ exclude =
 # OpenTelemetry spans. The trace-propagation suite carries
 # :requires_otel_spans; the gate probes the app's own span wrapper.
 # (The raw OpenTelemetry SDK works in this environment; the suite
-# goes through Cybernetic.Telemetry.OTEL.with_span/3, whose
-# do-block form currently evaluates the block in the caller,
-# outside any span — a lib/ defect outside this branch's scope.
-# The probe runs in a fresh process so a stale span context in
-# this process's dictionary cannot make the wrapper look alive.)
+# goes through Cybernetic.Telemetry.OTEL.with_span/3. The probe is
+# a regression guard for the wrapper: before Q-25, with_span/3's
+# do-block form evaluated the block in the caller, outside any
+# span; Q-25 made with_span/3 a macro and the probe has passed
+# since. The probe runs in a fresh process so a stale span context
+# in this process's dictionary cannot make the wrapper look alive.)
 {:ok, _} = Application.ensure_all_started(:opentelemetry)
 
 otel_spans? =

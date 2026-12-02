@@ -6,9 +6,11 @@ defmodule Cybernetic.Integration.OTELTracePropagationTest do
   @moduletag :integration
 
   # Gated by :requires_otel_spans, consumed in test_helper.exs via
-  # a probe of Cybernetic.Telemetry.OTEL.with_span/3: excluded
-  # while that wrapper does not wrap its block in a span (the raw
-  # OpenTelemetry SDK itself works in this environment).
+  # a probe of Cybernetic.Telemetry.OTEL.with_span/3: the probe is
+  # a regression guard for the wrapper (Q-25 made with_span/3 a
+  # macro; before that, its do-block form did not wrap its block
+  # in a span). The raw OpenTelemetry SDK itself works in this
+  # environment.
   @moduletag :requires_otel_spans
   alias Cybernetic.VSM.System2.Coordinator
   alias Cybernetic.Core.Security.NonceBloom
@@ -21,6 +23,13 @@ defmodule Cybernetic.Integration.OTELTracePropagationTest do
   setup do
     # Ensure OTEL is configured
     OTEL.setup()
+
+    # The S2 Coordinator does not boot in the minimal test tree;
+    # start it under the test supervisor for the reserve_slot calls
+    # (same pattern as otel_with_span_test.exs / coordinator_test.exs).
+    if Process.whereis(Coordinator) == nil do
+      start_supervised!(Coordinator)
+    end
 
     # Clear any existing spans for clean test state
     # Note: force_flush/0 is not available in all otel_batch_processor versions
@@ -70,8 +79,9 @@ defmodule Cybernetic.Integration.OTELTracePropagationTest do
         "source" => "integration_test"
       }
 
-      # Enrich message (this should create trace context)
-      enriched = NonceBloom.enrich_message(test_message)
+      # Build the secured message as a remote sender would (see
+      # build_secured_message/1 below)
+      enriched = build_secured_message(test_message)
 
       # Validate the enriched message (this creates nonce_bloom.validate span)
       case NonceBloom.validate_message(enriched) do
@@ -98,9 +108,10 @@ defmodule Cybernetic.Integration.OTELTracePropagationTest do
         s1_trace_id = :otel_tracer.current_span_ctx() |> :otel_span.trace_id()
         assert s1_trace_id == root_trace_id
 
-        # Create and secure message
+        # Create and secure message (as a remote sender would; see
+        # build_secured_message/1 below)
         message = %{"operation" => "coordinate", "topic" => "test_flow"}
-        secured_message = NonceBloom.enrich_message(message)
+        secured_message = build_secured_message(message)
 
         # S2 coordination
         OTEL.with_span "s1.request_coordination", %{"target" => "s2"} do
@@ -135,8 +146,8 @@ defmodule Cybernetic.Integration.OTELTracePropagationTest do
       # Verify headers contain trace context
       assert is_list(headers)
 
-      assert Enum.any?(headers, fn {key, _value} ->
-               key in ["traceparent", "tracestate", "x-trace-id"]
+      assert Enum.any?(headers, fn {key, _type, _value} ->
+               to_string(key) in ["traceparent", "tracestate", "x-trace-id"]
              end)
 
       # Extract context from headers in a new span
@@ -169,5 +180,52 @@ defmodule Cybernetic.Integration.OTELTracePropagationTest do
       # Clean up
       Coordinator.release_slot("telemetry_test")
     end
+  end
+
+  # Hand-build a secured message WITHOUT tracking its nonce.
+  #
+  # NonceBloom.enrich_message/2 tracks the nonce it mints in this
+  # node's own NonceBloom, so validating an enriched message on the
+  # same node is a replay by construction. The flow this suite
+  # models is two-party — a sender enriches, a *different* receiver
+  # validates — so, like the NonceBloom unit suite
+  # (nonce_bloom_test.exs), the envelope is built by hand with a
+  # fresh, untracked nonce and a locally computed signature.
+  defp build_secured_message(payload) do
+    nonce = NonceBloom.generate_nonce()
+    timestamp = System.system_time(:millisecond)
+
+    Map.merge(payload, %{
+      "_nonce" => nonce,
+      "_timestamp" => timestamp,
+      "_site" => node(),
+      "_signature" => test_signature(payload, nonce, timestamp)
+    })
+  end
+
+  # Mirror of the signing recipe in nonce_bloom_test.exs: HMAC-SHA256
+  # over the canonical field string, keyed by the configured secret.
+  defp test_signature(payload, nonce, timestamp) do
+    secret =
+      Application.get_env(:cybernetic, :security)[:hmac_secret] ||
+        System.get_env("CYBERNETIC_HMAC_SECRET") ||
+        "default-insecure-key-change-in-production"
+
+    data =
+      [
+        nonce,
+        timestamp,
+        node(),
+        # exchange
+        "",
+        # routing_key
+        "",
+        # content_type
+        "application/json",
+        Jason.encode!(payload)
+      ]
+      |> Enum.join("|")
+
+    :crypto.mac(:hmac, :sha256, secret, data) |> Base.encode16(case: :lower)
   end
 end
