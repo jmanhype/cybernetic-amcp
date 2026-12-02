@@ -43,6 +43,21 @@ defmodule Cybernetic.Integration.S4MultiProviderTest do
         {:error, {:already_started, _}} -> :ok
       end
 
+      # Q-29: attempts and chains run as tasks under the
+      # BreakerTaskSupervisor, and the breakers are parented by the
+      # BreakerSupervisor — the Service no longer starts them itself.
+      case start_supervised(
+             {Task.Supervisor, name: Cybernetic.Core.Resilience.BreakerTaskSupervisor}
+           ) do
+        {:ok, _} -> :ok
+        {:error, {:already_started, _}} -> :ok
+      end
+
+      case start_supervised(Cybernetic.VSM.System4.BreakerSupervisor) do
+        {:ok, _} -> :ok
+        {:error, {:already_started, _}} -> :ok
+      end
+
       case start_supervised(Service) do
         {:ok, _} ->
           :ok

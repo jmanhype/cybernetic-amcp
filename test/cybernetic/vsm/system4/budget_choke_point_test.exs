@@ -95,6 +95,19 @@ defmodule Cybernetic.VSM.BudgetChokePointTest do
         )
       end
 
+      # Q-29: attempts and chains run as tasks under the
+      # BreakerTaskSupervisor, and the breakers are parented by the
+      # BreakerSupervisor — the Service no longer starts them itself.
+      if Process.whereis(Cybernetic.Core.Resilience.BreakerTaskSupervisor) == nil do
+        start_supervised!(
+          {Task.Supervisor, name: Cybernetic.Core.Resilience.BreakerTaskSupervisor}
+        )
+      end
+
+      if Process.whereis(Cybernetic.VSM.System4.BreakerSupervisor) == nil do
+        start_supervised!(Cybernetic.VSM.System4.BreakerSupervisor)
+      end
+
       start_supervised!({Cybernetic.VSM.System4.Memory, []})
       start_supervised!({Service, providers: [:anthropic]})
     end
