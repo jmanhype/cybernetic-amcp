@@ -1,7 +1,9 @@
 defmodule Cybernetic.VSM.System4.Router do
   @moduledoc """
   Intelligent routing for S4 LLM providers based on episode type, capabilities,
-  and provider health. Implements fallback chains and circuit breaking.
+  and provider health. Implements fallback chains: every provider error is
+  classified by `classify_error/1`, and errors in the fallback class advance
+  the chain to the next provider instead of failing the request.
   """
 
   require Logger
@@ -116,44 +118,194 @@ defmodule Cybernetic.VSM.System4.Router do
   end
 
   @doc """
-  Try provider chain with exponential backoff and circuit breaking.
+  Try provider chain with classified fallback and exponential backoff.
+
+  Each provider error is passed to `classify_error/1`: `:fallback`
+  errors emit the `[:cyb, :s4, :fallback]` telemetry event with the
+  original reason, sleep with backoff (never after the final
+  provider — there is no next attempt to space), and advance the
+  chain; `:permanent` errors are returned to the caller unchanged.
+  Chain exhaustion returns `{:error, :all_providers_failed}`.
   """
-  def try_chain(_episode, [], _opts, attempts) do
+  def try_chain(episode, chain, opts, attempts) do
+    do_try_chain(episode, chain, opts, attempts, nil)
+  end
+
+  defp do_try_chain(_episode, [], _opts, attempts, nil) do
     Logger.error("S4 Router: All providers failed after #{attempts} attempts")
     {:error, :all_providers_failed}
   end
 
-  def try_chain(episode, [provider | rest], opts, attempts) do
+  defp do_try_chain(_episode, [], _opts, attempts, {last_provider, last_reason}) do
+    Logger.error(
+      "S4 Router: All providers failed after #{attempts} attempts; " <>
+        "last provider #{last_provider} failed: #{inspect(last_reason)}"
+    )
+
+    {:error, :all_providers_failed}
+  end
+
+  defp do_try_chain(episode, [provider | rest], opts, attempts, last_failure) do
     case get_provider_module(provider) do
       {:ok, module} ->
         case try_provider(episode, module, provider, opts, attempts) do
           {:ok, result} ->
             {:ok, result, %{provider: provider, attempts: attempts + 1}}
 
-          {:error, reason}
-          when reason in [:rate_limited, :timeout, :invalid_response, :circuit_open] ->
-            Logger.warning("S4 Router: Provider #{provider} failed: #{reason}, trying next")
-
-            # Exponential backoff with jitter
-            backoff_ms = calculate_backoff(attempts)
-            Process.sleep(backoff_ms)
-
-            emit_fallback_telemetry(episode, provider, reason)
-            try_chain(episode, rest, opts, attempts + 1)
-
           {:error, reason} ->
-            Logger.error("S4 Router: Provider #{provider} failed permanently: #{inspect(reason)}")
-            {:error, reason}
+            case classify_error(reason) do
+              :fallback ->
+                Logger.warning(
+                  "S4 Router: Provider #{provider} failed: #{inspect(reason)}, trying next"
+                )
+
+                emit_fallback_telemetry(episode, provider, reason)
+
+                # Exponential backoff with jitter — skipped when this
+                # was the last provider in the chain (D8): the sleep
+                # only spaces a next attempt, and there is none.
+                if rest != [] do
+                  Process.sleep(calculate_backoff(attempts))
+                end
+
+                do_try_chain(episode, rest, opts, attempts + 1, {provider, reason})
+
+              :permanent ->
+                Logger.error(
+                  "S4 Router: Provider #{provider} failed permanently: #{inspect(reason)}"
+                )
+
+                {:error, reason}
+            end
         end
 
       {:error, reason} ->
         Logger.error("S4 Router: Provider #{provider} not available: #{inspect(reason)}")
-        try_chain(episode, rest, opts, attempts)
+        do_try_chain(episode, rest, opts, attempts, last_failure)
     end
   end
 
   @doc """
-  Try a specific provider with circuit breaking and budget checks.
+  Classify a provider error reason for the fallback decision.
+
+  Returns `:fallback` when the failure is observed at one provider
+  and the next provider in the chain should be tried, or `:permanent`
+  when the chain is abandoned and the error returned to the caller.
+  The classification reads the reason; it never replaces it — logs
+  and fallback telemetry carry the original term.
+
+  The table covers the legacy HTTPoison providers' return shapes,
+  the Router's own conversions (`:rate_limited` from the budget
+  check, `:server_error` / `:request_failed` from the exception
+  rescue), and the ReqLLM pipeline's double-wrapped
+  `{:error, tag, detail}` shapes. Unlisted shapes fail closed as
+  `:permanent` — exactly the pre-classification behaviour — until
+  the table is amended.
+  """
+  @spec classify_error(term()) :: :fallback | :permanent
+  def classify_error(reason)
+
+  # Router-internal conversions and the legacy whitelist atoms.
+  def classify_error(:rate_limited), do: :fallback
+  def classify_error(:timeout), do: :fallback
+  def classify_error(:invalid_response), do: :fallback
+  def classify_error(:circuit_open), do: :fallback
+
+  # Legacy provider returns: provider-local failures fall back.
+  def classify_error(:max_retries_exceeded), do: :fallback
+  def classify_error(:missing_api_key), do: :fallback
+  def classify_error(:server_unavailable), do: :fallback
+  def classify_error(:server_error), do: :fallback
+  def classify_error({:network_error, _reason}), do: :fallback
+  def classify_error({:json_decode_error, _reason}), do: :fallback
+  def classify_error({:unexpected_response_format, _response}), do: :fallback
+  def classify_error({:http_error, status, _body}), do: classify_http_status(status)
+
+  # Unknowable raises and failures that implicate the shared episode
+  # data (request encoding runs over a locally built payload derived
+  # from it) do not fall back.
+  def classify_error(:request_failed), do: :permanent
+  def classify_error(%Jason.EncodeError{}), do: :permanent
+  def classify_error({:llm_error, _exception}), do: :permanent
+
+  # ReqLLM pipeline shapes arrive double-wrapped.
+  def classify_error({:error, tag, detail}), do: classify_reqllm_error(tag, detail)
+
+  # Bare string reasons carry no structured status; parsing prose
+  # for one is rejected, so they fail closed.
+  def classify_error(reason) when is_binary(reason), do: :permanent
+
+  # Fail-closed default: any unlisted shape behaves as errors did
+  # before classification existed.
+  def classify_error(_reason), do: :permanent
+
+  # `{:http_error, status, _}` is returned for every status other
+  # than 200/429/>=500 handled earlier in the providers, so it is
+  # classified by status class, not as a single family.
+  defp classify_http_status(status) when is_integer(status) do
+    cond do
+      # Credentials and model/endpoint configuration are per-provider.
+      status in [401, 403, 404] -> :fallback
+      status >= 500 -> :fallback
+      # The malformed-request class: the provider's judgment of the
+      # request built from the shared episode.
+      status >= 400 -> :permanent
+      # 3xx and stray non-200 2xx: a provider-local response-handling
+      # anomaly, not a judgment on the request.
+      true -> :fallback
+    end
+  end
+
+  defp classify_http_status(_status), do: :permanent
+
+  defp classify_reqllm_error(:rate_limited, _detail), do: :fallback
+  defp classify_reqllm_error(:provider_error, _detail), do: :fallback
+  defp classify_reqllm_error(:authentication_error, _detail), do: :fallback
+  defp classify_reqllm_error(:timeout, _detail), do: :fallback
+  defp classify_reqllm_error(:invalid_request, _detail), do: :permanent
+  defp classify_reqllm_error(:unknown_error, detail), do: classify_reqllm_detail(detail)
+  defp classify_reqllm_error(_tag, _detail), do: :permanent
+
+  # The pipeline's normalize_error/1 maps only 401 -> :authentication_error
+  # and only 400 -> :invalid_request; every other ReqLLM failure lands
+  # in :unknown_error with the original error term preserved as the
+  # detail. The detail is therefore the only place a 403/422 status or
+  # a transport failure can be read on this stack.
+  defp classify_reqllm_detail(%{status: status}) when is_integer(status) do
+    classify_http_status(status)
+  end
+
+  defp classify_reqllm_detail({:error, inner}), do: classify_reqllm_detail(inner)
+
+  defp classify_reqllm_detail(%mod{reason: _reason})
+       when mod in [Req.TransportError, Mint.TransportError, HTTPoison.Error],
+       do: :fallback
+
+  defp classify_reqllm_detail({:tls_alert, _detail}), do: :fallback
+
+  defp classify_reqllm_detail(reason) when is_atom(reason) do
+    if reason in [
+         :timeout,
+         :econnrefused,
+         :econnreset,
+         :econnaborted,
+         :closed,
+         :nxdomain,
+         :enetunreach,
+         :ehostunreach,
+         :etimedout,
+         :connect_timeout
+       ] do
+      :fallback
+    else
+      :permanent
+    end
+  end
+
+  defp classify_reqllm_detail(_detail), do: :permanent
+
+  @doc """
+  Try a specific provider with budget checks.
   """
   def try_provider(episode, module, provider, opts, attempts) do
     # Check S3 rate limiter budget before proceeding
@@ -184,7 +336,7 @@ defmodule Cybernetic.VSM.System4.Router do
         result = module.analyze_episode(episode, provider_opts)
 
         latency = System.monotonic_time(:millisecond) - start_time
-        emit_provider_telemetry(provider, :success, latency, result)
+        emit_provider_telemetry(provider, provider_result_status(result), latency, result)
 
         result
       rescue
@@ -195,7 +347,7 @@ defmodule Cybernetic.VSM.System4.Router do
           case exception do
             %{status: 429} -> {:error, :rate_limited}
             %{status: 408} -> {:error, :timeout}
-            %{status: status} when status >= 500 -> {:error, :server_error}
+            %{status: status} when is_integer(status) and status >= 500 -> {:error, :server_error}
             _ -> {:error, :request_failed}
           end
       end
@@ -291,6 +443,12 @@ defmodule Cybernetic.VSM.System4.Router do
   end
 
   # Telemetry emission functions
+
+  # The provider-result event's status is derived from the returned
+  # shape: a returned {:error, _} is an error, not a success.
+  defp provider_result_status({:ok, _result}), do: :success
+  defp provider_result_status({:error, _reason}), do: :error
+  defp provider_result_status(_other), do: :success
 
   defp emit_route_telemetry(episode, chain, result, latency, attempts) do
     measurements = %{latency_ms: latency, attempts: attempts}
