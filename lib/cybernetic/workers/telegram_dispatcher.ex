@@ -326,15 +326,12 @@ defmodule Cybernetic.Workers.TelegramDispatcher do
   end
 
   defp list_policies do
-    policy_engine = Cybernetic.VSM.System5.PolicyEngine
-
-    if Code.ensure_loaded?(policy_engine) and function_exported?(policy_engine, :list_policies, 0) do
-      apply(policy_engine, :list_policies, [])
-    else
-      {:error, :not_available}
-    end
-  rescue
-    e -> {:error, e}
+    # No policy-listing backend is wired to this dispatcher (Q-19).
+    # This previously probed a System5 "PolicyEngine" module — one that
+    # never existed — so the probe's fallback is what has always
+    # executed. Wiring a real backend (e.g. the Policy Pipeline) is a
+    # separate feature decision, not part of this cleanup.
+    {:error, :not_available}
   end
 
   @spec get_bot_token() :: String.t() | nil

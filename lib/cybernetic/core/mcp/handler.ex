@@ -2,6 +2,17 @@ defmodule Cybernetic.Core.MCP.Handler do
   @moduledoc """
   MCP message handler for processing tool invocations and responses.
   Routes MCP protocol messages to appropriate handlers.
+
+  Status (Q-19, ruling D2): this module has no production caller; it is
+  dead by the utility test; retained by ruling Q-19/D2 for the reasons
+  recorded in Q19-DESIGN-V2 §1.2 — cost asymmetry (zero runtime
+  footprint: never started, never called, holds no state) and evidence
+  preservation (its tests are the regression record of the P0 MCP
+  result-path fix). Retention is not a claim that MCP-over-AMQP is
+  planned or wanted. Its only caller was the generic AMQP Consumer
+  deleted in `a3fee05` — a transport that was never started by any
+  supervisor, so the AMQP leg this handler served was never live.
+  This module executes only under test.
   """
   require Logger
 

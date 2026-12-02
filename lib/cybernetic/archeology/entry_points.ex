@@ -146,7 +146,7 @@ defmodule Cybernetic.Archeology.EntryPoints do
 
   # AMQP Consumers Discovery
   defp discover_amqp_consumers(entry_points, catalog) do
-    # Find modules that use GenServer or AMQP.Consumer
+    # Find modules that consume AMQP deliveries (GenServer-based consumers)
     consumers =
       catalog.modules
       |> Enum.filter(fn {mod, _mod_info} ->
