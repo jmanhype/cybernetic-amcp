@@ -44,6 +44,7 @@ defmodule Cybernetic.VSM.AMQPConsumer do
   use GenServer
   use AMQP
   require Logger
+  require Cybernetic.Telemetry.OTEL
 
   alias Cybernetic.Core.Transport.AMQP.Connection
   alias Cybernetic.Core.Transport.RetryHelper

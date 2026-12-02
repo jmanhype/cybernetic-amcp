@@ -7,6 +7,25 @@ defmodule Cybernetic.Telemetry.OTEL do
   - B3/W3C propagation
   - Span helpers with context propagation
   - AMQP header injection/extraction
+
+  ## Span helper: `with_span/3` is a macro
+
+  `with_span/3` accepts a function or a do-block and runs the
+  wrapped work inside the span it creates. It is a macro (Q-25):
+  a do-block reaches a plain function as its already-computed
+  value, so only a macro receives the block unevaluated and can
+  run it inside the span. Callers must
+  `require Cybernetic.Telemetry.OTEL` to invoke it.
+
+  The macro forwards to `do_with_span/3`, a public runtime helper
+  marked `@doc false`. It is exported — not private — because
+  macro expansions execute in caller modules, which cannot call a
+  private function. It is safe to call directly (it is exactly the
+  function form's implementation), and it is the correct route for
+  any caller that needs a runtime function: after Q-25,
+  `with_span` exists only as a macro, so capturing it
+  (`&with_span/3`), passing it as a fun, or invoking it through
+  `apply/3` fails loudly instead of spanning.
   """
 
   require OpenTelemetry.Tracer, as: Tracer
@@ -127,25 +146,79 @@ defmodule Cybernetic.Telemetry.OTEL do
   end
 
   @doc """
-  Start a new span with attributes - supports both function and do block syntax
+  Start a new span with attributes and run the wrapped work
+  inside it, returning the work's value verbatim.
+
+  Exactly three forms are supported:
+
+      with_span(name, attrs, fn -> ... end)
+      with_span(name, attrs, do: ...)
+      with_span(name, do: ...)
+
+  A bare two-argument call (`with_span(name, attrs)`) is not a
+  supported form and raises at compile time: at expansion time
+  the second argument cannot be told apart from a function, and
+  guessing would silently mis-bind (Q-25, D2/RP3).
+
+  This is a macro; callers must `require Cybernetic.Telemetry.OTEL`.
+  All forms forward to `do_with_span/3`.
   """
-  def with_span(name, attributes \\ %{}, fun_or_opts \\ [])
+  defmacro with_span(name, attributes \\ %{}, fun_or_opts \\ []) do
+    cond do
+      # Do-block, 2-arity: with_span(name, do: block) — under the
+      # defaults head the keyword lands in the attributes position.
+      match?([do: _block], attributes) and fun_or_opts == [] ->
+        [do: block] = attributes
+        fun_ast = quote do: fn -> unquote(block) end
 
-  # Handle do block syntax: with_span(name, attrs, do: ...)
-  def with_span(name, attributes, opts) when is_list(opts) and opts != [] do
-    case Keyword.get(opts, :do) do
-      nil ->
-        # No do block, treat as empty function
-        with_span(name, attributes, fn -> :ok end)
+        quote do
+          Cybernetic.Telemetry.OTEL.do_with_span(unquote(name), %{}, unquote(fun_ast))
+        end
 
-      block ->
-        # Execute the do block
-        with_span(name, attributes, fn -> block end)
+      # Do-block, 3-arity: with_span(name, attrs, do: block). A
+      # do-block always reaches a macro as a literal keyword list,
+      # so dispatch is on that literal shape.
+      is_list(fun_or_opts) and Keyword.keyword?(fun_or_opts) and
+          Keyword.has_key?(fun_or_opts, :do) ->
+        block = Keyword.fetch!(fun_or_opts, :do)
+        fun_ast = quote do: fn -> unquote(block) end
+
+        quote do
+          Cybernetic.Telemetry.OTEL.do_with_span(
+            unquote(name),
+            unquote(attributes),
+            unquote(fun_ast)
+          )
+        end
+
+      # Bare forms — with_span(name) or with_span(name, attrs):
+      # there is no work to run inside a span. Loud compile error
+      # rather than a guessed binding (Q-25, RP3).
+      fun_or_opts == [] ->
+        raise ArgumentError,
+              "Cybernetic.Telemetry.OTEL.with_span called without work to span; " <>
+                "supported forms are with_span(name, attrs, fn -> ... end), " <>
+                "with_span(name, attrs, do: ...) and with_span(name, do: ...)"
+
+      # Function form, or a non-literal third argument: forwarded
+      # unchanged. do_with_span/3's is_function/1 guard preserves
+      # the loud runtime failure for junk arguments.
+      true ->
+        quote do
+          Cybernetic.Telemetry.OTEL.do_with_span(
+            unquote(name),
+            unquote(attributes),
+            unquote(fun_or_opts)
+          )
+        end
     end
   end
 
-  # Handle function syntax: with_span(name, attrs, fn -> ... end)
-  def with_span(name, attributes, fun) when is_function(fun) do
+  @doc false
+  # Runtime implementation behind the with_span/3 macro. Public
+  # because macro expansions execute in caller modules (see the
+  # moduledoc); safe to call directly with a function.
+  def do_with_span(name, attributes, fun) when is_function(fun) do
     Tracer.with_span name, %{attributes: attributes, kind: :internal} do
       result = fun.()
 

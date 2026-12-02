@@ -264,6 +264,8 @@ defmodule Cybernetic.VSM.System4.AnthropicIntegrationTest do
     test "OpenTelemetry tracing works with Anthropic provider", %{episode: episode} do
       # Mock provider module that simulates successful analysis
       defmodule TracedProvider do
+        require Cybernetic.Telemetry.OTEL
+
         def analyze_episode(episode, _opts) do
           # Simulate the OTEL.with_span call
           Cybernetic.Telemetry.OTEL.with_span "anthropic.analyze_episode", %{

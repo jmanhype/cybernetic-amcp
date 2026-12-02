@@ -20,6 +20,7 @@ defmodule Cybernetic.Telemetry.SpanSeamsTest do
 
   alias Cybernetic.Core.Transport.RetryHelper
   alias Cybernetic.Telemetry.OTEL
+  require Cybernetic.Telemetry.OTEL
   alias Cybernetic.VSM.AMQPConsumer
   alias Cybernetic.VSM.System4.{Episode, Router}
 
