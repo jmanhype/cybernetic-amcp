@@ -102,6 +102,16 @@ Sub-matrix for FR3 is diagonal *now* — this branch went from the worst in the 
 | FR8.5 Hand off execution | `Execution.Handoff` | PARTIAL (dossier) |
 | FR8.6 Speak the MCP protocol to external clients | `MCP.Core`, `Server`, `HermesClient`, `MAGGAdapter` | **Stubs**: `Core.call_tool` returns a hard-coded "Mock result" (its tests assert the mock); `HermesClient.call_tool → {:error, :not_implemented}`; `MAGGAdapter.call → {:ok, :stub}`. The live path (AMQP Consumer → `Handler` → `Registry`) works since Nov 24, but the protocol-facing layer is not designed |
 
+> **Supersession — FR8.4 (2026-12-02).** The FR8.4 row above is
+> retained verbatim as the record of the requirement as analysed on
+> 2026-11-26. By Jay's ruling of 2026-12-02 (queue item Q-18,
+> executing the 2026-11-28 IP-28 KILL of the planner intent), FR8.4
+> is restated as: **"Assemble multi-system contributed steps into a
+> finalized, inspectable plan (contribution board; no goal
+> decomposition, no execution)"** — DP: `Capabilities.PlanBoard`.
+> Audits after 2026-12-02 score FR8.4 against the restated text, not
+> the row above.
+
 ### 3.4 Content (FR9)
 
 | Sub-FR | DP | State |

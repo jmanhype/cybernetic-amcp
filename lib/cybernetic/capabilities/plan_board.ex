@@ -1,16 +1,20 @@
 defmodule Cybernetic.Capabilities.PlanBoard do
   @moduledoc """
-  Shared plan board using AMQP topic routing.
+  Shared plan board using Phoenix.PubSub topic routing.
 
   Enables multiple systems (S1-S5) to contribute to a shared plan
   through publish/subscribe messaging patterns. The board collects
   contributed steps and assembles them into a finalized plan; it
   authors no steps of its own and executes nothing.
 
+  Requirement FR8.4, restated by Jay's ruling of 2026-12-02 (Q-18):
+  assemble multi-system contributed steps into a finalized, inspectable
+  plan (contribution board; no goal decomposition, no execution).
+
   ## Topics
 
   - `planner.request` - New plan requests
-  - `planner.response` - Contributions from systems
+  - `planner.response` - Declared for contributions; unused — contributions arrive by direct call to `submit_contribution/2`
   - `planner.update` - Plan updates/revisions
   - `planner.complete` - Plan finalization
 
@@ -22,7 +26,7 @@ defmodule Cybernetic.Capabilities.PlanBoard do
         %{episode_id: "...", tenant_id: "..."}
       )
 
-      # Systems subscribe and contribute
+      # Systems contribute by direct call; subscribe/1 is for observing plan events
       PlanBoard.submit_contribution(plan_id, %{
         system: :s4,
         steps: [...],
@@ -46,7 +50,7 @@ defmodule Cybernetic.Capabilities.PlanBoard do
   }
 
   @type plan_state ::
-          :pending | :planning | :ready | :executing | :complete | :failed | :cancelled
+          :pending | :planning | :ready | :failed | :cancelled
 
   @type plan :: %{
           id: String.t(),
@@ -101,7 +105,7 @@ defmodule Cybernetic.Capabilities.PlanBoard do
     GenServer.call(__MODULE__, {:submit_contribution, plan_id, contribution})
   end
 
-  @doc "Finalize a plan and prepare for execution"
+  @doc "Finalize a plan"
   @spec finalize_plan(String.t()) :: {:ok, plan()} | {:error, term()}
   def finalize_plan(plan_id) do
     GenServer.call(__MODULE__, {:finalize_plan, plan_id})
@@ -286,7 +290,7 @@ defmodule Cybernetic.Capabilities.PlanBoard do
       nil ->
         {:reply, {:error, :not_found}, state}
 
-      plan when plan.state in [:complete, :cancelled] ->
+      plan when plan.state in [:cancelled] ->
         {:reply, {:error, {:invalid_state, plan.state}}, state}
 
       plan ->
@@ -354,11 +358,11 @@ defmodule Cybernetic.Capabilities.PlanBoard do
         Map.put(acc, id, %{plan | state: :failed})
       end)
 
-    # Actually delete old completed/failed/cancelled plans (>24h)
+    # Actually delete old failed/cancelled plans (>24h)
     deletable_ids =
       plans_after_timeout
       |> Enum.filter(fn {_id, plan} ->
-        plan.state in [:complete, :failed, :cancelled] &&
+        plan.state in [:failed, :cancelled] &&
           DateTime.compare(plan.updated_at, retention_threshold) == :lt
       end)
       |> Enum.map(fn {id, _plan} -> id end)

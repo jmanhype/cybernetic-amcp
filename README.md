@@ -85,7 +85,7 @@ lib/cybernetic/
   edge/gateway/     # Phoenix endpoint, router, controllers, plugs
   system1-5/        # VSM layer implementations
   content/          # CMS connectors and semantic pipeline
-  capabilities/     # LLM CDN, MCP router, planner
+  capabilities/     # LLM CDN, MCP router, plan board
   archeology/       # System analysis and tracing tools
 config/
   docker/           # Docker Compose for Postgres, RabbitMQ, Redis
