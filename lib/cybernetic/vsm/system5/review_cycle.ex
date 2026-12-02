@@ -24,9 +24,17 @@ defmodule Cybernetic.VSM.System5.ReviewCycle do
      casts it to WorkflowHooks (feed (b), §5) when hooks are running;
   5. drafts — never promotes, never activates, never executes. An
      SOP Inefficiency finding becomes a draft SOP via
-     `SOPShim.from_finding/1`, provenance pointing at the finding's
-     audit seq. Policy changes implied by findings are policy
-     artifacts' business (§6), not this loop's.
+     `SOPShim.from_finding/1`; a Policy Gap finding becomes a draft
+     policy artifact via `PolicyDraft.from_finding/1`, registered
+     under the `:proposal` kind — a sketch refused by construction
+     (never evaluable, never shadow-verdicted, never activatable).
+     Both carry provenance pointing at the finding's audit seq, and
+     the policy draft carries the judge's output verbatim. Both
+     drafting arms are guarded: a drafting dependency (SOPEngine,
+     Pipeline) that is down degrades that arm to a reported skip
+     (`drafts` / `policy_drafts` in the report) instead of killing
+     the cycle. Promotion of anything the loop drafts stays with
+     the operator.
 
   The loop also carries the shadow-evaluation call site for
   `:operational` artifacts (§6.3): a guarded call to the function
@@ -44,7 +52,9 @@ defmodule Cybernetic.VSM.System5.ReviewCycle do
 
   alias Cybernetic.Audit.Log
   alias Cybernetic.Intelligence.Policy.Pipeline
+  alias Cybernetic.VSM.System5.PolicyDraft
   alias Cybernetic.VSM.System5.PolicyIntelligence
+  alias Cybernetic.VSM.System5.SOPEngine
   alias Cybernetic.VSM.System5.SOPShim
 
   @default_interval_ms 3_600_000
@@ -69,8 +79,11 @@ defmodule Cybernetic.VSM.System5.ReviewCycle do
 
   @doc """
   Runs one review cycle synchronously and returns its report:
-  `%{findings: [...], drafts: [sop_id], seq_range: {lo, hi} | nil,
-  entries: count, shadow_evaluation: term}`. Options: `:from`,
+  `%{findings: [...], drafts: [sop_id], policy_drafts: [entry],
+  seq_range: {lo, hi} | nil, entries: count,
+  shadow_evaluation: term}`, where each `policy_drafts` entry
+  accounts for one Policy Gap finding — drafted (artifact id and
+  version) or skipped with its reason. Options: `:from`,
   `:to` (DateTime bounds; default the window since the last cycle),
   `:corpus` (policy maps for the judge step; default the guarded
   Pipeline read), and the threshold overrides `:denial_threshold`,
@@ -154,12 +167,14 @@ defmodule Cybernetic.VSM.System5.ReviewCycle do
 
     findings = record_findings(candidates, corpus_versions)
     {drafts, drafted} = draft_sops(findings, state.drafted)
+    {policy_drafts, drafted} = draft_policy_artifacts(findings, drafted)
     Enum.each(findings, &cast_finding_to_hooks/1)
     shadow = shadow_evaluate_operational()
 
     report = %{
       findings: findings,
       drafts: drafts,
+      policy_drafts: policy_drafts,
       seq_range: seq_range,
       entries: length(entries),
       corpus: corpus_status,
@@ -463,6 +478,16 @@ defmodule Cybernetic.VSM.System5.ReviewCycle do
             evidence: finding.evidence,
             corpus_versions: corpus_versions
           }
+          # D5 (Q-09): a Policy Gap finding's proposal is recorded
+          # with it — attestation: the payload binds the body the
+          # judge graded to the draft the converter registers from
+          # it, byte for byte.
+          |> then(fn payload ->
+            case Map.fetch(finding, :proposal) do
+              {:ok, proposal} -> Map.put(payload, :proposal, proposal)
+              :error -> payload
+            end
+          end)
 
         Log.record(:policy_finding, payload)
         Map.put(finding, :finding_id, finding_id)
@@ -486,7 +511,7 @@ defmodule Cybernetic.VSM.System5.ReviewCycle do
       key = {finding.category, finding.evidence.seq_from, finding.evidence.seq_to}
 
       if finding.category == "SOP Inefficiency" and not MapSet.member?(drafted, key) do
-        case SOPShim.from_finding(finding) do
+        case draft_sop(finding) do
           {:ok, sop_id} -> {[sop_id | drafts], MapSet.put(drafted, key)}
           {:error, _reason} -> {drafts, drafted}
         end
@@ -495,6 +520,68 @@ defmodule Cybernetic.VSM.System5.ReviewCycle do
       end
     end)
     |> then(fn {drafts, drafted} -> {Enum.reverse(drafts), drafted} end)
+  end
+
+  # Q-09 §5 (reviser pick 2): the SOP arm carries the same whereis +
+  # catch :exit guard as the policy arm — SOPEngine.create/1 is a
+  # bare GenServer.call, so an engine that is down or dies mid-draft
+  # degrades this arm to a skip instead of exiting the cycle. No
+  # behaviour change while SOPEngine is up.
+  defp draft_sop(finding) do
+    if Process.whereis(SOPEngine) == nil do
+      {:error, :sop_engine_unavailable}
+    else
+      SOPShim.from_finding(finding)
+    end
+  catch
+    :exit, _reason -> {:error, :sop_engine_unavailable}
+  end
+
+  # Drafting (§2.1 step 5, policy arm — Q-09): Policy Gap findings
+  # carry a proposal; each becomes exactly one `:proposal` draft
+  # artifact, once per evidence window (the same drafted set the
+  # SOP arm uses). The report accounts for every Policy Gap finding
+  # in the window: drafted, already drafted in an earlier cycle, or
+  # skipped with the reason — never silently absent. A skip is not
+  # marked drafted, so a later cycle can retry it.
+  defp draft_policy_artifacts(findings, drafted) do
+    Enum.reduce(findings, {[], drafted}, fn finding, {entries, drafted} ->
+      key = {finding.category, finding.evidence.seq_from, finding.evidence.seq_to}
+
+      cond do
+        finding.category != "Policy Gap" ->
+          {entries, drafted}
+
+        MapSet.member?(drafted, key) ->
+          {[skip_entry(finding, :already_drafted) | entries], drafted}
+
+        true ->
+          case PolicyDraft.from_finding(finding) do
+            {:ok, %{artifact_id: artifact_id, version: version}} ->
+              entry = %{
+                finding_id: finding.finding_id,
+                artifact_id: artifact_id,
+                version: version,
+                status: :drafted
+              }
+
+              {[entry | entries], MapSet.put(drafted, key)}
+
+            {:error, reason} ->
+              {[skip_entry(finding, reason) | entries], drafted}
+          end
+      end
+    end)
+    |> then(fn {entries, drafted} -> {Enum.reverse(entries), drafted} end)
+  end
+
+  defp skip_entry(finding, reason) do
+    entry = %{finding_id: finding.finding_id, status: :skipped, reason: reason}
+
+    case PolicyDraft.artifact_id(finding) do
+      {:ok, artifact_id} -> Map.put(entry, :artifact_id, artifact_id)
+      _other -> entry
+    end
   end
 
   # Feed (b) producer (§5): a recorded finding is cast to
