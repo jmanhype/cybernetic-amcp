@@ -101,6 +101,11 @@ jobs:
           mix test --trace --cover
       
       - name: Generate test coverage report
+        env:
+          MIX_ENV: test
+          AMQP_URL: amqp://test:test@localhost:5672
+          DATABASE_URL: postgres://postgres:cybernetic_password@localhost:5432/cybernetic_test
+          REDIS_URL: redis://localhost:6379
         run: mix coveralls.html
       
       - name: Upload coverage reports
