@@ -128,6 +128,28 @@ defmodule Cybernetic.Health.MonitorRedisCheckTest do
 
   alias Cybernetic.Health.{FakeRedis, Monitor}
 
+  @test_redis_password "q40-test-only-redis-password"
+
+  # Q-40: the Monitor password branch reads only configured env
+  # (REDIS_URL userinfo, else REDIS_PASSWORD). Tests set/delete both
+  # vars deterministically and restore the prior values on exit.
+  defp with_redis_env(redis_url, redis_password) do
+    saved = {System.get_env("REDIS_URL"), System.get_env("REDIS_PASSWORD")}
+    set_or_delete("REDIS_URL", redis_url)
+    set_or_delete("REDIS_PASSWORD", redis_password)
+
+    on_exit(fn ->
+      {url, password} = saved
+      set_or_delete("REDIS_URL", url)
+      set_or_delete("REDIS_PASSWORD", password)
+    end)
+
+    :ok
+  end
+
+  defp set_or_delete(name, nil), do: System.delete_env(name)
+  defp set_or_delete(name, value), do: System.put_env(name, value)
+
   defp start_monitor! do
     start_supervised!(Supervisor.child_spec({Monitor, []}, restart: :temporary))
   end
@@ -179,6 +201,7 @@ defmodule Cybernetic.Health.MonitorRedisCheckTest do
   end
 
   test "B5: password branch — :healthy only after AUTH then PING on the authed connection" do
+    with_redis_env(nil, @test_redis_password)
     {:ok, listen, acceptor} = FakeRedis.start(:noauth, self())
     on_exit(fn -> FakeRedis.stop(listen, acceptor) end)
 
@@ -201,6 +224,43 @@ defmodule Cybernetic.Health.MonitorRedisCheckTest do
              conn_id == authed_conn and Enum.map(args, &String.upcase/1) == ["PING"]
            end),
            "expected a PING on the authed connection #{authed_conn}; commands: #{inspect(commands)}"
+
+    assert Process.alive?(monitor)
+  end
+
+  test "Q-40: REDIS_URL userinfo supplies the password branch credential" do
+    with_redis_env("redis://default:#{@test_redis_password}@localhost:6379", nil)
+    {:ok, listen, acceptor} = FakeRedis.start(:noauth, self())
+    on_exit(fn -> FakeRedis.stop(listen, acceptor) end)
+
+    monitor = start_monitor!()
+    detailed = await_redis_value(:healthy)
+
+    assert detailed.components.redis == :healthy
+    commands = collect_commands()
+
+    assert Enum.any?(commands, fn {_conn, args} ->
+             hd(Enum.map(args, &String.upcase/1)) == "AUTH"
+           end)
+
+    assert Process.alive?(monitor)
+  end
+
+  test "Q-40: no configured password — password branch skipped, no AUTH, :unhealthy" do
+    with_redis_env(nil, nil)
+    {:ok, listen, acceptor} = FakeRedis.start(:noauth, self())
+    on_exit(fn -> FakeRedis.stop(listen, acceptor) end)
+
+    monitor = start_monitor!()
+    detailed = await_redis_value(:unhealthy)
+
+    assert detailed.components.redis == :unhealthy
+    commands = collect_commands()
+
+    refute Enum.any?(commands, fn {_conn, args} ->
+             hd(Enum.map(args, &String.upcase/1)) == "AUTH"
+           end),
+           "expected no AUTH attempt without a configured password; commands: #{inspect(commands)}"
 
     assert Process.alive?(monitor)
   end
