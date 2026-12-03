@@ -1,0 +1,3 @@
+test Error Handling AMQP connection failure triggers reconnection (Cybernetic.Integration.VSMPathTest)
+test Error Handling S2 failure is handled gracefully (Cybernetic.Integration.VSMPathTest)
+test session validation under load concurrent authentications should not corrupt state (Cybernetic.Security.AuthConcurrencyTest)

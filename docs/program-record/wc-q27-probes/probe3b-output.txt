@@ -1,0 +1,207 @@
+     warning: function format_chat_response/1 is unused
+     │
+ 173 │   defp format_chat_response(result), do: format_generate_response(result)
+     │        ~
+     │
+     └─ lib/cybernetic/vsm/system4/providers/req_llm_provider.ex:173:8: Cybernetic.VSM.System4.Providers.ReqLLMProvider (module)
+
+     warning: function format_analyze_response/1 is unused
+     │
+ 161 │   defp format_analyze_response(result), do: format_generate_response(result)
+     │        ~
+     │
+     └─ lib/cybernetic/vsm/system4/providers/req_llm_provider.ex:161:8: Cybernetic.VSM.System4.Providers.ReqLLMProvider (module)
+
+    warning: got "@impl true" for function chat/2 but no behaviour specifies such callback. The known callbacks are:
+
+      * Cybernetic.VSM.System4.LLMProvider.analyze_episode/2 (function)
+      * Cybernetic.VSM.System4.LLMProvider.capabilities/0 (function)
+      * Cybernetic.VSM.System4.LLMProvider.embed/2 (function)
+      * Cybernetic.VSM.System4.LLMProvider.generate/2 (function)
+      * Cybernetic.VSM.System4.LLMProvider.health_check/0 (function)
+
+    │
+ 91 │   def chat(messages, opts \\ []) do
+    │   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    │
+    └─ lib/cybernetic/vsm/system4/providers/req_llm_provider.ex:91: Cybernetic.VSM.System4.Providers.ReqLLMProvider (module)
+
+    warning: nil.load/2 is undefined (module nil is not available or is yet to be defined)
+    │
+ 43 │       impl -> impl.load(bytes, Keyword.merge(@default_limits, opts))
+    │                    ~
+    │
+    └─ lib/cybernetic/edge/wasm/validator.ex:43:20: Cybernetic.Edge.WASM.Validator.load/2
+
+    warning: nil.validate/3 is undefined (module nil is not available or is yet to be defined)
+    │
+ 58 │         res = impl.validate(instance, message, Keyword.merge(@default_limits, opts))
+    │                    ~
+    │
+    └─ lib/cybernetic/edge/wasm/validator.ex:58:20: Cybernetic.Edge.WASM.Validator.validate/3
+
+     warning: the following clause will never match:
+
+         {:error, reason}
+
+     because it attempts to match on the result of:
+
+         Cybernetic.VSM.System5.SOPShim.from_s4(episode, res)
+
+     which has type:
+
+         dynamic({:ok, term()})
+
+     typing violation found at:
+     │
+ 131 │         {:error, reason} ->
+     │         ~~~~~~~~~~~~~~~~~~~
+     │
+     └─ lib/cybernetic/vsm/system4/llm_bridge.ex:131: Cybernetic.VSM.System4.LLMBridge.notify_sop_engine/2
+
+     warning: function simulate_vsm_fluctuation/0 is unused
+     │
+ 497 │   defp simulate_vsm_fluctuation do
+     │        ~
+     │
+     └─ lib/cybernetic/edge/gateway/home_live.ex:497:8: Cybernetic.Edge.Gateway.HomeLive (module)
+
+     warning: function log_class/1 is unused
+     │
+ 502 │   defp log_class(line) do
+     │        ~
+     │
+     └─ lib/cybernetic/edge/gateway/home_live.ex:502:8: Cybernetic.Edge.Gateway.HomeLive (module)
+
+     warning: function initial_vsm_states/0 is unused
+     │
+ 487 │   defp initial_vsm_states do
+     │        ~
+     │
+     └─ lib/cybernetic/edge/gateway/home_live.ex:487:8: Cybernetic.Edge.Gateway.HomeLive (module)
+
+     warning: variable "default" is unused (if the variable is not meant to be used, prefix it with an underscore)
+     │
+ 514 │   defp resolve_value(value, default) when is_binary(value) and value != "", do: value
+     │                             ~~~~~~~
+     │
+     └─ lib/cybernetic/vsm/system4/providers/openai.ex:514:29: Cybernetic.VSM.System4.Providers.OpenAI.resolve_value/2
+
+     warning: default values for the optional arguments in fetch_all_pages/3 are never used
+     │
+ 262 │   defp fetch_all_pages(state, post_type, extra_params \\ []) do
+     │        ~
+     │
+     └─ lib/cybernetic/content/connectors/wordpress.ex:262:8: Cybernetic.Content.Connectors.WordPress (module)
+
+     warning: clauses with the same name and arity (number of arguments) should be grouped together, "def handle_info/2" was previously defined (lib/cybernetic/intelligence/crdt/belief_set.ex:469)
+     │
+ 535 │   def handle_info({:belief_delta, %{node_id: from_node}, _audience}, state)
+     │       ~
+     │
+     └─ lib/cybernetic/intelligence/crdt/belief_set.ex:535:7
+
+     warning: clauses with the same name and arity (number of arguments) should be grouped together, "def handle_call/3" was previously defined (lib/cybernetic/vsm/system2/coordinator.ex:56)
+     │
+ 119 │   def handle_call({:reserve_slot, topic}, _from, state) do
+     │       ~
+     │
+     └─ lib/cybernetic/vsm/system2/coordinator.ex:119:7
+
+     warning: variable "meta" is unused (if the variable is not meant to be used, prefix it with an underscore)
+     │
+ 123 │           [{^sop_id, cur, meta}] ->
+     │                           ~
+     │
+     └─ lib/cybernetic/vsm/system5/sop_engine.ex:123:27: Cybernetic.VSM.System5.SOPEngine.handle_call/3
+
+     warning: clauses with the same name and arity (number of arguments) should be grouped together, "defp perform_operation/3" was previously defined (lib/cybernetic/mcp/tools/database_tool.ex:144)
+     │
+ 240 │   defp perform_operation("analyze", params, _context) do
+     │        ~
+     │
+     └─ lib/cybernetic/mcp/tools/database_tool.ex:240:8
+
+     warning: function format_query_error/1 is unused
+     │
+ 581 │   defp format_query_error(%Postgrex.Error{postgres: %{code: _code, message: _msg}}) do
+     │        ~
+     │
+     └─ lib/cybernetic/mcp/tools/database_tool.ex:581:8: Cybernetic.MCP.Tools.DatabaseTool (module)
+
+    warning: module attribute @read_only_enforced was set but never used
+    │
+ 21 │   @read_only_enforced Application.compile_env(:cybernetic, :database_tool)[:read_only_enforced] !=
+    │   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    │
+    └─ lib/cybernetic/mcp/tools/database_tool.ex:21: Cybernetic.MCP.Tools.DatabaseTool (module)
+
+You have configured application :req_anthropic in your configuration file,
+but the application is not available.
+
+This usually means one of:
+
+  1. You have not added the application as a dependency in a mix.exs file.
+
+  2. You are configuring an application that does not really exist.
+
+Please ensure :req_anthropic exists or remove the configuration.
+
+18:22:44.402 [notice]     :alarm_handler: {:set, {:system_memory_high_watermark, []}}
+18:22:44.702 [debug] JidoKeys.Server loaded 56 configuration variables
+18:22:44.917 [debug] Provider registry initialized with 47 providers (6 with modules, 41 metadata-only)
+18:22:45.249 [info] Loading 121 CA(s) from :otp store
+18:22:45.257 [info] Starting in minimal test mode - only essential services
+18:22:45.310 [info] JWKSCache started with 300000ms TTL
+18:22:45.311 [info] LockoutStore started, owning :auth_lockouts
+18:22:45.994 [info] AuthManager started with JWT auth and RBAC
+18:22:45.996 [info] S3 RateLimiter initialized with budgets: [:api_gateway, :mcp_tools, :s4_llm, :s5_policy]
+test gate: :skip_if_no_api_keys excluded — no ANTHROPIC_API_KEY, OPENAI_API_KEY or TOGETHER_API_KEY is set in the environment
+test gate: :requires_vsm_supervisor excluded — Cybernetic.VSM.Supervisor is not running (minimal test mode; the full tree boots under config/integration.exs)
+18:22:46.096 [info] Registered 6 builtin MCP tools
+18:22:46.096 [info] MCP Registry ready with builtin tools
+test gate: :amqp_required excluded — RabbitMQ not available at localhost:5672
+test gate: :requires_otel_spans excluded — Cybernetic.Telemetry.OTEL.with_span/3 does not wrap its block in a span in this build (:otel_tracer.current_span_ctx/0 is :undefined inside the block)
+Running ExUnit with seed: 328373, max_cases: 8
+Excluding tags: [:requires_otel_spans, :amqp_required, :requires_vsm_supervisor, :skip_if_no_api_keys]
+
+PROBE3B-GENTCP: %{result: {:error, :econnrefused}, duration_ms: 0}
+.
+
+  1) test hackney via HTTPoison to closed port, 10s recv cap (WCQ27.Probe3bConnectTest)
+     test/wc_probe3b_test.exs:17
+     ** (ExUnit.TimeoutError) test timed out after 120000ms. You can change the timeout:
+
+       1. per test by setting "@tag timeout: x" (accepts :infinity)
+       2. per test module by setting "@moduletag timeout: x" (accepts :infinity)
+       3. globally via "ExUnit.start(timeout: x)" configuration
+       4. by running "mix test --timeout x" which sets timeout
+       5. or by running "mix test --trace" which sets timeout to infinity
+          (useful when using IEx.pry/0)
+
+     where "x" is the timeout given as integer in milliseconds (defaults to 60_000).
+
+     code: :timer.tc(fn ->
+     stacktrace:
+       :prim_inet.recv0/3
+       (hackney 1.25.0) /var/tmp/wc-q27-build/deps/hackney/src/hackney_http_connect.erl:189: :hackney_http_connect.check_response/1
+       (hackney 1.25.0) /var/tmp/wc-q27-build/deps/hackney/src/hackney_http_connect.erl:68: :hackney_http_connect.connect/4
+       (hackney 1.25.0) /var/tmp/wc-q27-build/deps/hackney/src/hackney_pool.erl:90: :hackney_pool.do_checkout/5
+       (hackney 1.25.0) /var/tmp/wc-q27-build/deps/hackney/src/hackney_pool.erl:65: :hackney_pool.checkout/4
+       (hackney 1.25.0) /var/tmp/wc-q27-build/deps/hackney/src/hackney_connect.erl:214: :hackney_connect.socket_from_pool/4
+       (hackney 1.25.0) /var/tmp/wc-q27-build/deps/hackney/src/hackney_connect.erl:44: :hackney_connect.connect/5
+       (hackney 1.25.0) /var/tmp/wc-q27-build/deps/hackney/src/hackney.erl:341: :hackney.request/5
+       (httpoison 2.2.3) lib/httpoison/base.ex:883: HTTPoison.Base.request/6
+       (stdlib 6.2.2) timer.erl:595: :timer.tc/2
+       test/wc_probe3b_test.exs:19: (test)
+       (ex_unit 1.18.4) lib/ex_unit/runner.ex:511: ExUnit.Runner.exec_test/2
+       (ex_unit 1.18.4) lib/ex_unit/capture_log.ex:113: ExUnit.CaptureLog.with_log/2
+       (ex_unit 1.18.4) lib/ex_unit/runner.ex:460: anonymous fn/3 in ExUnit.Runner.maybe_capture_log/3
+       (stdlib 6.2.2) timer.erl:595: :timer.tc/2
+       (ex_unit 1.18.4) lib/ex_unit/runner.ex:433: anonymous fn/6 in ExUnit.Runner.spawn_test_monitor/4
+
+
+Finished in 120.1 seconds (0.00s async, 120.1s sync)
+2 tests, 1 failure
+[os_mon] memory supervisor port (memsup): Erlang has closed
+[os_mon] cpu supervisor port (cpu_sup): Erlang has closed

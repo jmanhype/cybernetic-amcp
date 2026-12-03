@@ -1,0 +1,19 @@
+{
+  "verdicts": {
+    "6": "PARTIAL",
+    "10": "PARTIAL",
+    "16": "PARTIAL",
+    "21": "PARTIAL",
+    "22": "STUB",
+    "23": "NO EVIDENCE",
+    "24": "NO EVIDENCE"
+  },
+  "distribution": {
+    "audit: built": 1,
+    "audit: not-verified": 1,
+    "audit: partial": 28,
+    "audit: no-evidence": 5,
+    "audit: stub": 4
+  },
+  "mismatches": []
+}

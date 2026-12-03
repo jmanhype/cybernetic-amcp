@@ -1,0 +1,282 @@
+    warning: def embed/2 has multiple clauses and also declares default values. In such cases, the default values should be defined in a header. Instead of:
+
+        def foo(:first_clause, b \\ :default) do ... end
+        def foo(:second_clause, b) do ... end
+
+    one should write:
+
+        def foo(a, b \\ :default)
+        def foo(:first_clause, b) do ... end
+        def foo(:second_clause, b) do ... end
+
+    │
+ 81 │   def embed(_text, _opts), do: {:error, :non_string_input}
+    │       ~
+    │
+    └─ lib/cybernetic/intelligence/embeddings.ex:81:7
+
+     warning: function format_chat_response/1 is unused
+     │
+ 173 │   defp format_chat_response(result), do: format_generate_response(result)
+     │        ~
+     │
+     └─ lib/cybernetic/vsm/system4/providers/req_llm_provider.ex:173:8: Cybernetic.VSM.System4.Providers.ReqLLMProvider (module)
+
+     warning: function format_analyze_response/1 is unused
+     │
+ 161 │   defp format_analyze_response(result), do: format_generate_response(result)
+     │        ~
+     │
+     └─ lib/cybernetic/vsm/system4/providers/req_llm_provider.ex:161:8: Cybernetic.VSM.System4.Providers.ReqLLMProvider (module)
+
+    warning: got "@impl true" for function chat/2 but no behaviour specifies such callback. The known callbacks are:
+
+      * Cybernetic.VSM.System4.LLMProvider.analyze_episode/2 (function)
+      * Cybernetic.VSM.System4.LLMProvider.capabilities/0 (function)
+      * Cybernetic.VSM.System4.LLMProvider.embed/2 (function)
+      * Cybernetic.VSM.System4.LLMProvider.generate/2 (function)
+      * Cybernetic.VSM.System4.LLMProvider.health_check/0 (function)
+
+    │
+ 91 │   def chat(messages, opts \\ []) do
+    │   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    │
+    └─ lib/cybernetic/vsm/system4/providers/req_llm_provider.ex:91: Cybernetic.VSM.System4.Providers.ReqLLMProvider (module)
+
+    warning: nil.load/2 is undefined (module nil is not available or is yet to be defined)
+    │
+ 43 │       impl -> impl.load(bytes, Keyword.merge(@default_limits, opts))
+    │                    ~
+    │
+    └─ lib/cybernetic/edge/wasm/validator.ex:43:20: Cybernetic.Edge.WASM.Validator.load/2
+
+    warning: nil.validate/3 is undefined (module nil is not available or is yet to be defined)
+    │
+ 58 │         res = impl.validate(instance, message, Keyword.merge(@default_limits, opts))
+    │                    ~
+    │
+    └─ lib/cybernetic/edge/wasm/validator.ex:58:20: Cybernetic.Edge.WASM.Validator.validate/3
+
+     warning: the following clause will never match:
+
+         {:error, reason}
+
+     because it attempts to match on the result of:
+
+         Cybernetic.VSM.System5.SOPShim.from_s4(episode, res)
+
+     which has type:
+
+         dynamic({:ok, term()})
+
+     typing violation found at:
+     │
+ 131 │         {:error, reason} ->
+     │         ~~~~~~~~~~~~~~~~~~~
+     │
+     └─ lib/cybernetic/vsm/system4/llm_bridge.ex:131: Cybernetic.VSM.System4.LLMBridge.notify_sop_engine/2
+
+    warning: default values for the optional arguments in handle_coordinate/3 are never used
+    │
+ 99 │   defp handle_coordinate(payload, meta, opts \\ []) do
+    │        ~
+    │
+    └─ lib/cybernetic/vsm/system2/message_handler.ex:99:8: Cybernetic.VSM.System2.MessageHandler (module)
+
+     warning: default values for the optional arguments in coordinate_operation/3 are never used
+     │
+ 240 │   defp coordinate_operation(payload, _meta, opts \\ []) do
+     │        ~
+     │
+     └─ lib/cybernetic/vsm/system2/message_handler.ex:240:8: Cybernetic.VSM.System2.MessageHandler (module)
+
+     warning: function simulate_vsm_fluctuation/0 is unused
+     │
+ 497 │   defp simulate_vsm_fluctuation do
+     │        ~
+     │
+     └─ lib/cybernetic/edge/gateway/home_live.ex:497:8: Cybernetic.Edge.Gateway.HomeLive (module)
+
+     warning: function log_class/1 is unused
+     │
+ 502 │   defp log_class(line) do
+     │        ~
+     │
+     └─ lib/cybernetic/edge/gateway/home_live.ex:502:8: Cybernetic.Edge.Gateway.HomeLive (module)
+
+     warning: function initial_vsm_states/0 is unused
+     │
+ 487 │   defp initial_vsm_states do
+     │        ~
+     │
+     └─ lib/cybernetic/edge/gateway/home_live.ex:487:8: Cybernetic.Edge.Gateway.HomeLive (module)
+
+     warning: variable "default" is unused (if the variable is not meant to be used, prefix it with an underscore)
+     │
+ 514 │   defp resolve_value(value, default) when is_binary(value) and value != "", do: value
+     │                             ~~~~~~~
+     │
+     └─ lib/cybernetic/vsm/system4/providers/openai.ex:514:29: Cybernetic.VSM.System4.Providers.OpenAI.resolve_value/2
+
+     warning: default values for the optional arguments in fetch_all_pages/3 are never used
+     │
+ 262 │   defp fetch_all_pages(state, post_type, extra_params \\ []) do
+     │        ~
+     │
+     └─ lib/cybernetic/content/connectors/wordpress.ex:262:8: Cybernetic.Content.Connectors.WordPress (module)
+
+     warning: the following clause will never match:
+
+         {:ok, policies}
+
+     because it attempts to match on the result of:
+
+         list_policies()
+
+     which has type:
+
+         dynamic({:error, :not_available})
+
+     typing violation found at:
+     │
+ 156 │       {:ok, policies} when is_list(policies) and policies != [] ->
+     │       ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+     │
+     └─ lib/cybernetic/workers/telegram_dispatcher.ex:156: Cybernetic.Workers.TelegramDispatcher.execute_command/2
+
+     warning: the following clause will never match:
+
+         {:ok, []}
+
+     because it attempts to match on the result of:
+
+         list_policies()
+
+     which has type:
+
+         dynamic({:error, :not_available})
+
+     typing violation found at:
+     │
+ 165 │       {:ok, []} ->
+     │       ~~~~~~~~~~~~
+     │
+     └─ lib/cybernetic/workers/telegram_dispatcher.ex:165: Cybernetic.Workers.TelegramDispatcher.execute_command/2
+
+     warning: clauses with the same name and arity (number of arguments) should be grouped together, "def handle_info/2" was previously defined (lib/cybernetic/intelligence/crdt/belief_set.ex:469)
+     │
+ 535 │   def handle_info({:belief_delta, %{node_id: from_node}, _audience}, state)
+     │       ~
+     │
+     └─ lib/cybernetic/intelligence/crdt/belief_set.ex:535:7
+
+     warning: clauses with the same name and arity (number of arguments) should be grouped together, "def handle_call/3" was previously defined (lib/cybernetic/vsm/system2/coordinator.ex:57)
+     │
+ 163 │   def handle_call({:reserve_slot, topic}, _from, state) do
+     │       ~
+     │
+     └─ lib/cybernetic/vsm/system2/coordinator.ex:163:7
+
+     warning: variable "meta" is unused (if the variable is not meant to be used, prefix it with an underscore)
+     │
+ 123 │           [{^sop_id, cur, meta}] ->
+     │                           ~
+     │
+     └─ lib/cybernetic/vsm/system5/sop_engine.ex:123:27: Cybernetic.VSM.System5.SOPEngine.handle_call/3
+
+     warning: clauses with the same name and arity (number of arguments) should be grouped together, "defp perform_operation/3" was previously defined (lib/cybernetic/mcp/tools/database_tool.ex:144)
+     │
+ 240 │   defp perform_operation("analyze", params, _context) do
+     │        ~
+     │
+     └─ lib/cybernetic/mcp/tools/database_tool.ex:240:8
+
+     warning: function format_query_error/1 is unused
+     │
+ 581 │   defp format_query_error(%Postgrex.Error{postgres: %{code: _code, message: _msg}}) do
+     │        ~
+     │
+     └─ lib/cybernetic/mcp/tools/database_tool.ex:581:8: Cybernetic.MCP.Tools.DatabaseTool (module)
+
+    warning: module attribute @read_only_enforced was set but never used
+    │
+ 21 │   @read_only_enforced Application.compile_env(:cybernetic, :database_tool)[:read_only_enforced] !=
+    │   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    │
+    └─ lib/cybernetic/mcp/tools/database_tool.ex:21: Cybernetic.MCP.Tools.DatabaseTool (module)
+
+You have configured application :req_anthropic in your configuration file,
+but the application is not available.
+
+This usually means one of:
+
+  1. You have not added the application as a dependency in a mix.exs file.
+
+  2. You are configuring an application that does not really exist.
+
+Please ensure :req_anthropic exists or remove the configuration.
+
+11:24:11.313 [notice]     :alarm_handler: {:set, {:system_memory_high_watermark, []}}
+11:24:12.009 [debug] JidoKeys.Server loaded 56 configuration variables
+11:24:12.615 [debug] Provider registry initialized with 47 providers (6 with modules, 41 metadata-only)
+11:24:13.329 [info] Loading 121 CA(s) from :otp store
+11:24:13.398 [info] Starting in minimal test mode - only essential services
+11:24:13.432 [info] JWKSCache started with 300000ms TTL
+11:24:13.432 [info] LockoutStore started, owning :auth_lockouts
+11:24:14.514 [info] AuthManager started with JWT auth and RBAC
+11:24:14.515 [info] S3 RateLimiter initialized with budgets: [:api_gateway, :mcp_tools, :s4_llm, :s5_policy]
+test gate: :skip_if_no_api_keys excluded — no ANTHROPIC_API_KEY, OPENAI_API_KEY or TOGETHER_API_KEY is set in the environment
+test gate: :requires_vsm_supervisor excluded — Cybernetic.VSM.Supervisor is not running (minimal test mode; the full tree boots under config/integration.exs)
+test gate: :amqp_required excluded — RabbitMQ not available at localhost:5672
+11:24:14.617 [info] Registered 6 builtin MCP tools
+11:24:14.617 [info] MCP Registry ready with builtin tools
+test gate: :requires_non_wildcard_dns excluded — definitely-not-a-real-domain-12345.invalid resolves in this environment (wildcard DNS); the unresolvable-host SSRF tests require a resolver that returns NXDOMAIN/empty for nonexistent names
+Running ExUnit with seed: 828353, max_cases: 8
+Excluding tags: [:requires_non_wildcard_dns, :amqp_required, :requires_vsm_supervisor, :skip_if_no_api_keys]
+
+11:24:15.658 [debug] InMemory transport: s2.coordination -> %{"action" => "coordinate", "systems" => ["s3"], "type" => "vsm.s2.coordination"}
+11:24:15.663 [debug] System2 received coordination: %{"action" => "coordinate", "systems" => ["s3"], "type" => "vsm.s2.coordination"}
+11:24:15.664 [info] System2: Coordination with action=coordinate
+P1 counts (string-keyed systems, coordination op): %{system1: 0, system2: 1, system3: 0, system5: 0, system4: 0}
+.11:24:16.279 [debug] InMemory transport: s2.coordinate -> %{"coordination_id" => "q44_p3", "systems" => ["s3"], "type" => "vsm.s2.coordinate"}
+11:24:16.280 [debug] System2 received coordinate: %{"coordination_id" => "q44_p3", "systems" => ["s3"], "type" => "vsm.s2.coordinate"}
+11:24:16.280 [info] System2: Coordinating systems - %{"coordination_id" => "q44_p3", "systems" => ["s3"], "type" => "vsm.s2.coordinate"}
+11:24:16.305 [debug] System2: Coordination complete - q44_p3 (coordinated)
+P3 S4 coordination_data: %{
+  "coordination_id" => "q44_p3",
+  "priority" => "normal",
+  "resources_allocated" => ["s3"],
+  "resources_denied" => [],
+  "status" => "coordinated",
+  "timestamp" => ~U[2026-12-03 11:24:16.300644Z]
+}
+11:24:16.315 [debug] InMemory transport: s4.intelligence -> %{"analysis_request" => "pattern_detection", "coordination_data" => %{"coordination_id" => "q44_p3", "priority" => "normal", "resources_allocated" => ["s3"], "resources_denied" => [], "status" => "coordinated", "timestamp" => ~U[2026-12-03 11:24:16.300644Z]}, "coordination_id" => "q44_p3", "operation" => "intelligence", "source_system" => "s2", "timestamp" => ~U[2026-12-03 11:24:16.306139Z], "type" => "vsm.s4.intelligence"}
+11:24:16.315 [debug] System2: Forwarded intelligence to S4
+P3 counts (string-keyed systems, coordinate op): %{system1: 0, system2: 1, system3: 0, system5: 0, system4: 0}
+.P6 coordination_lanes: ["s1"]
+11:24:16.920 [debug] System2 received coordination: %{:systems => ["s3"], "action" => "coordinate", "target_systems" => ["s1"]}
+11:24:16.920 [info] System2: Coordination with action=coordinate
+11:24:16.920 [debug] InMemory transport: s3.coordination -> %{:systems => ["s3"], "action" => "coordinate", "coordinator" => "system2", "target_systems" => ["s1"]}
+P6 counts (fan-out deliveries): %{system1: 0, system2: 0, system3: 1, system5: 0, system4: 0}
+.11:24:17.522 [debug] System2 received coordination: %{"action" => "coordinate", "systems" => ["s3"]}
+P5 handle_message return (string-keyed systems): :ok
+11:24:17.522 [info] System2: Coordination with action=coordinate
+P5 counts: %{system1: 0, system2: 0, system3: 0, system5: 0, system4: 0}
+.11:24:17.925 [debug] InMemory transport: s2.coordination -> %{:systems => ["s3"], "action" => "coordinate", "type" => "vsm.s2.coordination"}
+11:24:17.925 [debug] System2 received coordination: %{:systems => ["s3"], "action" => "coordinate", "type" => "vsm.s2.coordination"}
+11:24:17.926 [info] System2: Coordination with action=coordinate
+11:24:17.926 [debug] InMemory transport: s3.coordination -> %{:systems => ["s3"], "action" => "coordinate", "coordinator" => "system2", "type" => "vsm.s2.coordination"}
+P2 counts (atom-keyed :systems, coordination op): %{system1: 0, system2: 1, system3: 1, system5: 0, system4: 0}
+.11:24:18.232 [debug] InMemory transport: s2.coordinate -> %{"coordination_id" => "q44_p4", "target_systems" => ["s3"], "type" => "vsm.s2.coordinate"}
+11:24:18.233 [debug] System2 received coordinate: %{"coordination_id" => "q44_p4", "target_systems" => ["s3"], "type" => "vsm.s2.coordinate"}
+11:24:18.233 [info] System2: Coordinating systems - %{"coordination_id" => "q44_p4", "target_systems" => ["s3"], "type" => "vsm.s2.coordinate"}
+11:24:18.233 [debug] System2: Coordination complete - q44_p4 (coordinated)
+11:24:18.233 [debug] InMemory transport: s4.intelligence -> %{"analysis_request" => "pattern_detection", "coordination_data" => %{"coordination_id" => "q44_p4", "priority" => "normal", "resources_allocated" => ["s3"], "resources_denied" => [], "status" => "coordinated", "timestamp" => ~U[2026-12-03 11:24:18.233553Z]}, "coordination_id" => "q44_p4", "operation" => "intelligence", "source_system" => "s2", "timestamp" => ~U[2026-12-03 11:24:18.233734Z], "type" => "vsm.s4.intelligence"}
+11:24:18.234 [debug] System2: Forwarded intelligence to S4
+11:24:18.234 [debug] InMemory transport: s3.coordination -> %{"coordination_id" => "q44_p4", "coordinator" => "system2", "target_systems" => ["s3"], "type" => "vsm.s2.coordinate"}
+P4 counts (target_systems, coordinate op): %{system1: 0, system2: 1, system3: 1, system5: 0, system4: 0}
+.
+Finished in 3.3 seconds (0.00s async, 3.3s sync)
+6 tests, 0 failures
+[os_mon] memory supervisor port (memsup): Erlang has closed
+[os_mon] cpu supervisor port (cpu_sup): Erlang has closed

@@ -1,0 +1,134 @@
+The design's mechanism chain and the Option C recommendation are the load-bearing claims. I'll check them against the monitor, the S4 call path, and the health tree before assigning verdicts.
+
+
+===== RUN 2 (retry: no-tools constraint + max-turns 40; run 1 exhausted max-turns 12 on tool calls and produced no verdicts) =====
+
+The design's core noproc chain is real. The recommendation built on it is not. An exit-catching helper does not fix the S4 false-`:healthy`, the "~1 s crash loop" is the wrong supervision story, and Option C's "cover the class" claim papers over crash paths the sweep marked safe.
+
+## Verdicts
+
+**C1** — `check_memory_system/0` uses `try/rescue`, and `rescue` does not catch exits. **SURVIVES.** `monitor.ex` `check_memory_system/0` rescues only the error class. A `GenServer.call` failure is an `:exit`. The same split is already documented on `Service.analyze_episode/2`: the noproc catch is "deliberately NOT widened" and timeouts keep propagating.
+
+**C2** — A `GenServer.call/2` to an unregistered local name exits `{:noproc, _}`. **SURVIVES.** `Memory.stats/0` is `GenServer.call(__MODULE__, :stats)` with no catch. `Service.stats/0` catches exactly `:exit, {:noproc, _}`. Two-argument `call/2` uses the 5_000 ms default.
+
+**C3** — That exit kills the Monitor inside `handle_info(:perform_checks, …)`. **SURVIVES.** Nothing in the callback catches `:exit`. `:gen_server` turns a callback exit into process termination. No `terminate/2` is defined. `init/1` does not trap exits.
+
+**C4** — The in-flight checks map is discarded, `state.checks` / `last_check` / `status` do not update, and `Process.send_after/3` at the bottom of the clause never runs. **SURVIVES** for that cycle. `new_checks` is one map literal; the state write and the reschedule are after it. Initial state stays `%{checks: %{}, status: :initializing, last_check: nil}`.
+
+**C5** — The five entries before `memory_system` run, then their values are dropped. **SURVIVES.** Erlang map-literal evaluation is left to right: `rabbitmq`, `redis`, `prometheus`, `vsm_layers`, `s4_service`, then `memory_system`. Their side effects already happened. `emit_circuit_breaker_health/0` has already executed too: it sits above the map.
+
+**C6** — The Monitor then ~1 s crash-loops under `Health.Supervisor`. **REFUTED.** `supervisor.ex` `init/1` is `:one_for_one` with no `max_restarts` / `max_seconds`, so the OTP default is 3 restarts in 5 seconds. Absent Memory fails immediately, the next check is `send_after` 1_000 ms in `init/1`, and the fourth crash inside that window shuts down `Health.Supervisor`, which also shuts down Collector and WebSocket. Steady state after that is a dead supervisor. `status/0`'s catch then returns `%{status: :unknown, error: "Health monitor not running"}`, which is a different report from a live process stuck at `:initializing`.
+
+**C7** — A hung Memory exits `{:timeout, …}` through the same uncaught hole. **SURVIVES.** Two-argument `GenServer.call/2` times out at 5_000 ms with `{:timeout, {GenServer, :call, […]}}`. `rescue` does not catch it. The Monitor is blocked for those 5 seconds first, so `:status` callers can time out on their own 5_000 ms default while it sits inside the check.
+
+**C8** — The hung target has the same three consequences, including the ~1 s loop. **REFUTED.** Timeout crashes are about 5_000 ms plus the 1_000 ms init delay apart, so they fall outside a 5-second intensity window and the supervisor restarts the Monitor indefinitely. Noproc crashes are ~1 s apart and kill the supervisor. Same exit hole, opposite supervision outcome.
+
+**C9** — The full application tree is unaffected because Memory is started before the Monitor. **WEAKENED.** The quoted boot list does place `{Cybernetic.VSM.System4.Memory, []}` in the main children and appends health children after that, so a cold full boot has a registered Memory when the Monitor starts. `Memory.start_link/1` is not in the excerpt, so module-name registration is inferred from `stats/0`, not shown. A Memory crash any time after boot still kills the Monitor on the next cycle. "Unaffected" is true only of startup order.
+
+**C10** — `minimal_test_children/0` starts neither Memory nor the Monitor. **SURVIVES.** The quoted child list is PubSub, NonceBloom, JWKSCache, LockoutStore, AuthManager, the two registries, and RateLimiter.
+
+**C11** — Branch 4's emitter test starts the Monitor in that minimal environment, which is why `emit_circuit_breaker_health/0` is first. **WEAKENED.** Emit-first is visible in `handle_info(:perform_checks, …)`. The test file is not in the evidence, so the causal "why" is unverified.
+
+**C12** — `check_memory_system` is a confirmed cycle-killing defect. **SURVIVES.** Bare `Memory.stats/0`, `rescue` only, called from the cycle map.
+
+**C13** — Absent S4 Service does not crash `check_s4_service`; `Service.stats/0` catches noproc and returns `%{error: "Service not running"}`. **SURVIVES** for absence only.
+
+**C14** — The S4 row's verdict "no crash" describes that check. **REFUTED** as a classification of the call. The catch is only `{:noproc, _}`. `analyze_episode/2`'s comment states that timeouts and other exits are meant to propagate. A hung or mid-call-dead Service exits out of `stats/0`, through `check_s4_service`'s `rescue`, and kills the Monitor. Same hole as Memory, different trigger.
+
+**C15** — Absent S4 is reported `:healthy` because the check only tests `is_map(stats)`. **SURVIVES.** Trace: noproc → `%{error: "Service not running"}` → `is_map/1` is true → `:healthy`. The same cycle's `check_vsm_layers/0` looks up the same atom `Cybernetic.VSM.System4.Service` and records `:down`. One cycle can hold `vsm_layers.system4 == :down` and `s4_service == :healthy`.
+
+**C16** — `check_vsm_layers` is safe on absence. **SURVIVES.** `Process.whereis/1` and `Process.alive?/1` do not exit when the name is missing. Absent layers are `{layer, :down}`.
+
+**C17** — The emitter path is safe because `breaker_stats/1` catches `:exit`. **WEAKENED.** `breaker_stats/1` does catch `:exit` and returns `nil`, later dropped as `:unknown`. `breaker_names/0` does not: `Process.whereis/1` then `Registry.select/2` exits `{:noproc, _}` if the registry dies in between, and `emit_circuit_breaker_health/0` is outside any `try`. `AdaptiveCircuitBreaker.get_state/1`'s normal return is not shown; a non-exit error tuple falls through `classify_breaker/1`'s catch-all to `:healthy`.
+
+**C18** — `check_rabbitmq` and `check_prometheus` are safe because failures are error tuples or rescued raises, and absence cannot exit. **WEAKENED.** Both are `try/rescue` only, the same hole as C1. AMQP and HTTPoison source is not in the evidence, so "cannot exit" is not earned. A refused connection may well return `{:error, _}` or a non-200; that does not prove the libraries never exit.
+
+**C19** — `check_redis` is safe on the same grounds. **REFUTED.** The function is shown calling `Redix.start_link/1` (links the connection to the Monitor; an abnormal Redix exit kills a non-trapping GenServer, and `rescue` does not catch link signals), `Redix.command/2` (a `GenServer.call` whose timeout exit is not rescued), and `GenServer.stop/1` (default timeout `:infinity`, so a stuck connection never returns and never reschedules; a dead pid exits `{:noproc, _}`). The password branch returns `:healthy` after `start_link` with no `PING`.
+
+**C20** — `check_disk_space` and `check_memory_usage` are an unverified same-shape pair. **SURVIVES**, with the shape stronger than "unverified". Both call `:disksup` / `:memsup` with no `rescue` and no `catch`. `mix.exs` `extra_applications` is `[:logger, :runtime_tools]`. Whether some other release path starts `:os_mon` is not in the excerpts, so presence stays unproven. "Never reached in the minimal tree" is true only while the memory check still exits first.
+
+**C21** — Sibling count is 1 confirmed crash, 1 masked absence, 2 unverified, everything else safe. **REFUTED.** Also crash-capable from the quoted code: S4 on any exit other than noproc (C14), Redis (C19), `Registry.select/2` in `breaker_names/0` (C17). `check_memory_usage/0` raises `ArithmeticError` if `memsup` returns `{0, _, _}` (`:erlang.memory(:total) / total * 100`) and has no `rescue`. The sweep's "rescue means safe" pattern is the defect's own pattern.
+
+**C22** — A shared helper that calls and catches `:exit` makes Service's `%{error: …}` read as absent, so S4 stops reporting `:healthy`. **REFUTED.** `Service.stats/0` catches noproc internally and returns a map. The exit never reaches a wrapper around `Service.stats/0`. `is_map/1` stays true. The wrapper would catch the timeout exit Service re-raises, which is the S4 failure the census does not name, and it would miss the absence failure the census does name. Fixing absence means changing the predicate in `check_s4_service/0` (reject `%{error: _}`, or require whatever keys a live `handle_call(:stats, …)` actually returns — that clause is not in the excerpt). B6 forbids changing `Service.stats/0`, which is the other place the noproc is swallowed.
+
+**C23** — Option C closes the defect class for every in-tree check, and the next check inherits it. **REFUTED.** A per-call exit catch does not cover: noproc already swallowed inside `Service.stats/0`; Redis link signals; `GenServer.stop/1` waiting `:infinity`; `breaker_names/0`; a raise in `check_memory_usage/0`; any later check the helper is not wired around. Callers of `Memory.stats/0` outside the Monitor stay on the bare `GenServer.call/2`. `handle_call({:check_component, component}, …)` runs the same functions and dies the same way; the client `check_component/1` catch only hides that death from one caller.
+
+**C24** — Report absence as `:down`, matching `check_vsm_layers`, visible in every report, without pushing overall status toward `:critical` or `:degraded`. **REFUTED.**
+- `update_failures/2` counts only the atom `:unhealthy` and clears only `:healthy`. `:down` takes the `_` branch. That part of the accounting is real.
+- It does not match the vsm precedent's effect. A layer map containing `:down` hits `determine_overall_status/2`'s `%{} = layer_checks` clause and forces overall `:critical` on the first cycle, with no threshold. Top-level `:down` hits `_` and does not.
+- `status/0` returns only `%{status: state.status, last_check: state.last_check}`. Component `:down` is not in that report. `broadcast_status_change/2` runs only when the overall atom changes, so a cycle that stays `:healthy` never publishes the new component map.
+- `:down` does not clear a stale failure count. A component that was `:unhealthy` three times and then becomes absent keeps `failures[component] >= 3`, and `unhealthy_count` still includes it.
+- In the minimal environment the design uses as its showcase, `check_vsm_layers/0` marks every layer `:down`, so overall is already `:critical` before Memory's status atom matters. The "will not drive `:critical`" property is invisible there.
+- Top-level `:critical` and `:warning` from the disk and memory-usage checks are already ignored by `determine_overall_status/2`. Choosing `:down` for those two does not change overall status relative to `:unknown`, which is what they return on unrecognized data today.
+
+**C25** — Wrapping the unverified `:disksup` / `:memsup` calls "covers them by construction", and B5 still probes them. **REFUTED.** The design says it does not know whether those calls exit. An exit catch around them converts every exit, including a slow server's `{:timeout, _}`, into `:down`, so the minimal-tree test can no longer observe the exit it was added to detect. Test-plan item 4 only requires the cycle to finish, not a recorded status for `disk_space` or `memory_usage`. That is survival, not a probe. `:unknown` is already the in-file value for "no usable sample".
+
+**C26** — Option B (whereis, then call) misses the hung target and keeps the whereis/call race, so it is weaker than A. **SURVIVES.** `Process.whereis/1` does not see a live process that never answers, and a death between `whereis` and `call` still exits.
+
+**C27** — Option A is the honest minimum (~3 lines, one file) and fixes absent and hung Memory only. **SURVIVES** as a description of A. The design never prices the smaller patch that also fixes confirmed S4 absence: A's `catch :exit` plus a predicate change on the map `Service.stats/0` already returned. It also never prices one `try/catch :exit` around the whole checks map, which would keep the cycle alive for every uncaught exit the census missed. Neither is a 20-line helper, and neither pretends to have verified `:os_mon`.
+
+**C28** — D3's timeout coverage is free, and the survival tests implicitly cover a hung target. **REFUTED.** `catch :exit, _` does catch `{:timeout, _}`. The test plan never stalls a process. Items 1–2 are immediate noproc. Item 3 is a live Memory that answers. A noproc survival test does not exercise a 5_000 ms timeout.
+
+**C29** — B1: a pristine test that starts the Monitor with Memory absent reproduces the death. **WEAKENED.** "Not alive" is not a cause. Redis, `Registry.select/2`, or (if order ever changed) `:disksup` can kill the process first. The bar does not require the exit reason `{:noproc, {GenServer, :call, [Cybernetic.VSM.System4.Memory, :stats, 5000]}}`, and it does not say the Monitor must be started outside `Health.Supervisor`. Under that supervisor a restart can make "is it alive?" flake.
+
+**C30** — B2: two full cycles in the minimal environment, `last_check` advances, `memory_system: :down`, `s4_service: :down`. **WEAKENED.** The oracle for those two atoms is right, and today's S4 code fails it by returning `:healthy`. The schedule is 1_000 ms then 5_000 ms, and the bar does not say how long to wait. A `:disksup` exit on the first completed memory check kills the Monitor before cycle two, so a B2 failure is ambiguous. There is no positive control that a running S4 Service still reports `:healthy`. The described exit-catch helper cannot satisfy `s4_service: :down` (C22).
+
+**C31** — B3: no check returns `:healthy` for an absent in-tree target; grep plus a test; no fabricated maps. **WEAKENED.** Grep cannot see the `is_map/1` bug. The bar does not say what a live Service stats map contains, so a predicate that rejects every map with an `:error` key can flip a degraded-but-running Service to `:down` without a failing test. `classify_breaker/1`'s catch-all `:healthy` is outside the grep's likely scope.
+
+**C32** — B4: with Memory booted, `memory_system` is `:healthy`, plus the full suite and a soak. **WEAKENED.** `handle_call(:stats, …)` in Memory is not shown, so `:total_entries` is a check-side assumption. B4 never stops Memory after a good cycle, which is the production form of the defect (C9). It never asserts a live S4 Service.
+
+**C33** — B5 probes the os_mon pair by running a full minimal cycle; under C the helper already covers an exit, under A a live failure is queued with evidence. **REFUTED** as a probe once C is applied (C25). Under A the bar is the right experiment, and it has to record the exit reason before anyone wraps the call.
+
+**C34** — B6: change only `monitor.ex` and tests; leave `Memory.stats/0`, `Service.stats/0`, both supervisors, and the application tree alone. **WEAKENED.** Consistent with a one-file diff, and it blocks the fix that would make the primitive safe for every caller. Other callers of `Memory.stats/0` are not censused. The fence also freezes `Service.stats/0`'s noproc→error-map behaviour, which is why C's helper cannot see absence (C22). `Service.health_check/0` already returns `%{status: :down, providers: %{}}` on noproc and the Monitor does not call it; calling it without changing `is_map/1` would still report `:healthy`, and its timeout is 10_000 ms with the same non-noproc exit hole.
+
+**C35** — The file already follows the principle, and the fix invents nothing. **WEAKENED.** The file has three different behaviours: `whereis` → `:down` (`check_vsm_layers/0`), `catch :exit` → drop the sample (`breaker_stats/1`), and `rescue` → `:unhealthy` (the external checks and the two broken ones). A new shared helper is a fourth. The `rescue` pattern is what failed.
+
+**C36** — D5: skip adversarial review; B1 carries the proof. **REFUTED.** B1 does not prove cause (C29), does not touch the S4 predicate (C22), and does not see supervisor intensity (C6) or the Redis/`disksup` paths (C19, C20).
+
+## GATES
+
+**G1** — B1 must start the Monitor unsupervised and match the crash reason `{:noproc, {GenServer, :call, [Cybernetic.VSM.System4.Memory, :stats, 5000]}}`.
+
+**G2** — State the two supervision outcomes separately. Absent Memory: default intensity 3/5 kills `Health.Supervisor` and its other children. Hung Memory: ~6 s crash interval, supervisor restarts forever. Drop the single "~1 s crash loop" sentence.
+
+**G3** — Fix S4 absence in the predicate that reads `Service.stats/0`'s return value. An exit catch around that function does not see noproc. Name the live stats shape and add a present-Service test that still expects `:healthy`.
+
+**G4** — Classify a hung S4 Service as a Monitor-killing exit (`Service.stats/0` catches only `{:noproc, _}`). Cover it with a stall test. A noproc test does not cover D3.
+
+**G5** — Re-census `check_redis/0` before calling the class closed: link from `Redix.start_link/1`, `Redix.command/2` timeout exit, `GenServer.stop/1` noproc exit and `:infinity` timeout, password branch `:healthy` with no `PING`.
+
+**G6** — Put `breaker_names/0`'s `whereis`/`Registry.select` race on the defect list or explicitly defer it. `breaker_stats/1`'s catch does not cover it.
+
+**G7** — Re-decide the absent atom after reading `status/0`, `update_failures/2`, and `determine_overall_status/2`. Top-level `:down` is invisible to `status/0`, does not clear sticky `:unhealthy` counts, and does not do what nested vsm `:down` does (immediate overall `:critical`). Say whether a missing Memory is allowed to leave overall `:healthy`.
+
+**G8** — Probe `:disksup.get_disk_data/0` and `:memsup.get_memory_data/0` on unfixed code and record exit versus return value. Only wrap them after that. If they are wrapped, assert the resulting status atoms. Do not call a swallowed exit a probe. Prefer the existing `:unknown` for "no sample" unless the probe shows noproc.
+
+**G9** — Classify `check_memory_usage/0`'s unrescued division when `total` is 0.
+
+**G10** — Census every caller of `Memory.stats/0` and `Service.stats/0` before B6 leaves the bare `GenServer.call/2` in place.
+
+**G11** — Price these against Option C, in lines, in `monitor.ex`: (1) `catch :exit` on the memory call plus an S4 map predicate; (2) one `try/catch :exit` around the whole checks map so a missed sibling cannot discard the cycle. Keep os_mon out of both until G8.
+
+**G12** — B2 must wait past 1_000 ms + 5_000 ms, assert `last_check` changed, and isolate an os_mon crash from the memory/S4 assertions. Assert `vsm_layers.system4` and `s4_service` agree for the same registered name.
+
+**G13** — After a healthy full-tree cycle, stop Memory and require the next cycle to finish with `memory_system: :down` and the Monitor still alive. Boot order does not prove that.
+
+**G14** — `handle_call({:check_component, _}, …)` must survive the same absence. The client catch in `check_component/1` is not a server-side fix.
+
+## MISSED
+
+- Hung S4, and any Service exit other than `{:noproc, _}`, still kills the cycle. The helper as described fixes that unnamed crash and misses the named false-`:healthy`.
+- Same cycle, same atom: `check_vsm_layers/0` reports `Cybernetic.VSM.System4.Service` as `:down` while `check_s4_service/0` reports `:healthy`.
+- `Service.health_check/0` already returns `%{status: :down, providers: %{}}` on noproc, with a 10_000 ms timeout. The Monitor never calls it, and `is_map/1` would still treat that map as `:healthy`.
+- Redis link death, infinite `GenServer.stop/1`, and `:healthy` without `PING`.
+- `breaker_names/0` noproc race; `get_state/1`'s non-exit returns are unclassified and the catch-all is `:healthy`.
+- `status/0` omits components. Sticky `failures` entries survive `:down`. Nested `:down` forces `:critical`; top-level `:critical`/`:warning`/`:unknown` from disk and memory-usage do not affect overall status at all.
+- Default supervisor intensity and the Collector/WebSocket blast radius when the health supervisor dies.
+- Hung-target versus absent-target restart timing.
+- A cycle-level `catch` and a one-line S4 predicate, neither priced.
+- Other callers of `Memory.stats/0`.
+- `check_memory_usage/0` `ArithmeticError` on a zero total.
+- On-demand `check_component` crashes the server; the client catch hides it.
+- Earlier checks' side effects still run before the memory exit (AMQP open/close, Redix, HTTP, breaker telemetry).
+- Collector's internal calls are not in the excerpt (public API catches exits on its own `GenServer.call`; that says nothing about calls it makes while handling a message). WebSocket's casts are unchecked; a cast to a missing local name is outside this design and outside the quoted bodies.
+- Test plan gaps: exit reason, timeout stall, live S4 positive control, os_mon status atoms, stop-Memory-after-success, timing for the 1_000 ms + 5_000 ms schedule.

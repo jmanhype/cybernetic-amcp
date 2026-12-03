@@ -1,0 +1,1263 @@
+    warning: using single-quoted strings to represent charlists is deprecated.
+    Use ~c"" if you indeed want a charlist or use "" instead.
+    You may run "mix format --migrate" to change all single-quoted
+    strings to use the ~c sigil and fix this warning.
+    │
+ 41 │       :file.consult('src/opentelemetry_semantic_conventions.app.src')
+    │                     ~
+    │
+    └─ /var/tmp/q30-build/deps/opentelemetry_semantic_conventions/mix.exs:41:21
+
+==> opentelemetry_semantic_conventions
+Compiling 1 file (.erl)
+Compiling 3 files (.ex)
+Generated opentelemetry_semantic_conventions app
+==> elixir_uuid
+Compiling 1 file (.ex)
+    warning: use Bitwise is deprecated. import Bitwise instead
+    │
+  2 │   use Bitwise, only_operators: true
+    │   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    │
+    └─ lib/uuid.ex:2: UUID (module)
+
+Generated elixir_uuid app
+==> typed_struct
+Compiling 2 files (.ex)
+Generated typed_struct app
+==> file_system
+Compiling 7 files (.ex)
+Generated file_system app
+==> cybernetic
+Setting httpc proxy: scheme=https_proxy host="hatch-egress-proxy" port=3128 no_proxy=["localhost",
+                                                                                      "127.0.0.1",
+                                                                                      "::1",
+                                                                                      "[::1]",
+                                                                                      "198.19.0.1",
+                                                                                      "198.19.0.2",
+                                                                                      "fd8b:4f84:7d32:99::1",
+                                                                                      "[fd8b:4f84:7d32:99::1]",
+                                                                                      "fd8b:4f84:7d32:99::2",
+                                                                                      "[fd8b:4f84:7d32:99::2]"]
+Setting httpc proxy: scheme=proxy host="hatch-egress-proxy" port=3128 no_proxy=["localhost",
+                                                                                "127.0.0.1",
+                                                                                "::1",
+                                                                                "[::1]",
+                                                                                "198.19.0.1",
+                                                                                "198.19.0.2",
+                                                                                "fd8b:4f84:7d32:99::1",
+                                                                                "[fd8b:4f84:7d32:99::1]",
+                                                                                "fd8b:4f84:7d32:99::2",
+                                                                                "[fd8b:4f84:7d32:99::2]"]
+===> Analyzing applications...
+===> Compiling credentials_obfuscation
+==> merkle_map
+Compiling 7 files (.ex)
+Generated merkle_map app
+==> stream_data
+Compiling 3 files (.ex)
+Generated stream_data app
+==> gen_stage
+Compiling 10 files (.ex)
+Generated gen_stage app
+==> decimal
+Compiling 4 files (.ex)
+Generated decimal app
+==> mime
+Compiling 1 file (.ex)
+Generated mime app
+==> nimble_options
+Compiling 3 files (.ex)
+Generated nimble_options app
+==> cybernetic
+Setting httpc proxy: scheme=https_proxy host="hatch-egress-proxy" port=3128 no_proxy=["localhost",
+                                                                                      "127.0.0.1",
+                                                                                      "::1",
+                                                                                      "[::1]",
+                                                                                      "198.19.0.1",
+                                                                                      "198.19.0.2",
+                                                                                      "fd8b:4f84:7d32:99::1",
+                                                                                      "[fd8b:4f84:7d32:99::1]",
+                                                                                      "fd8b:4f84:7d32:99::2",
+                                                                                      "[fd8b:4f84:7d32:99::2]"]
+Setting httpc proxy: scheme=proxy host="hatch-egress-proxy" port=3128 no_proxy=["localhost",
+                                                                                "127.0.0.1",
+                                                                                "::1",
+                                                                                "[::1]",
+                                                                                "198.19.0.1",
+                                                                                "198.19.0.2",
+                                                                                "fd8b:4f84:7d32:99::1",
+                                                                                "[fd8b:4f84:7d32:99::1]",
+                                                                                "fd8b:4f84:7d32:99::2",
+                                                                                "[fd8b:4f84:7d32:99::2]"]
+===> Analyzing applications...
+===> Compiling gproc
+==> bunt
+Compiling 2 files (.ex)
+Generated bunt app
+==> cybernetic
+Setting httpc proxy: scheme=https_proxy host="hatch-egress-proxy" port=3128 no_proxy=["localhost",
+                                                                                      "127.0.0.1",
+                                                                                      "::1",
+                                                                                      "[::1]",
+                                                                                      "198.19.0.1",
+                                                                                      "198.19.0.2",
+                                                                                      "fd8b:4f84:7d32:99::1",
+                                                                                      "[fd8b:4f84:7d32:99::1]",
+                                                                                      "fd8b:4f84:7d32:99::2",
+                                                                                      "[fd8b:4f84:7d32:99::2]"]
+Setting httpc proxy: scheme=proxy host="hatch-egress-proxy" port=3128 no_proxy=["localhost",
+                                                                                "127.0.0.1",
+                                                                                "::1",
+                                                                                "[::1]",
+                                                                                "198.19.0.1",
+                                                                                "198.19.0.2",
+                                                                                "fd8b:4f84:7d32:99::1",
+                                                                                "[fd8b:4f84:7d32:99::1]",
+                                                                                "fd8b:4f84:7d32:99::2",
+                                                                                "[fd8b:4f84:7d32:99::2]"]
+===> Analyzing applications...
+===> Compiling unicode_util_compat
+Setting httpc proxy: scheme=https_proxy host="hatch-egress-proxy" port=3128 no_proxy=["localhost",
+                                                                                      "127.0.0.1",
+                                                                                      "::1",
+                                                                                      "[::1]",
+                                                                                      "198.19.0.1",
+                                                                                      "198.19.0.2",
+                                                                                      "fd8b:4f84:7d32:99::1",
+                                                                                      "[fd8b:4f84:7d32:99::1]",
+                                                                                      "fd8b:4f84:7d32:99::2",
+                                                                                      "[fd8b:4f84:7d32:99::2]"]
+Setting httpc proxy: scheme=proxy host="hatch-egress-proxy" port=3128 no_proxy=["localhost",
+                                                                                "127.0.0.1",
+                                                                                "::1",
+                                                                                "[::1]",
+                                                                                "198.19.0.1",
+                                                                                "198.19.0.2",
+                                                                                "fd8b:4f84:7d32:99::1",
+                                                                                "[fd8b:4f84:7d32:99::1]",
+                                                                                "fd8b:4f84:7d32:99::2",
+                                                                                "[fd8b:4f84:7d32:99::2]"]
+===> Analyzing applications...
+===> Compiling idna
+==> dotenv
+Compiling 4 files (.ex)
+Generated dotenv app
+==> cybernetic
+Setting httpc proxy: scheme=https_proxy host="hatch-egress-proxy" port=3128 no_proxy=["localhost",
+                                                                                      "127.0.0.1",
+                                                                                      "::1",
+                                                                                      "[::1]",
+                                                                                      "198.19.0.1",
+                                                                                      "198.19.0.2",
+                                                                                      "fd8b:4f84:7d32:99::1",
+                                                                                      "[fd8b:4f84:7d32:99::1]",
+                                                                                      "fd8b:4f84:7d32:99::2",
+                                                                                      "[fd8b:4f84:7d32:99::2]"]
+Setting httpc proxy: scheme=proxy host="hatch-egress-proxy" port=3128 no_proxy=["localhost",
+                                                                                "127.0.0.1",
+                                                                                "::1",
+                                                                                "[::1]",
+                                                                                "198.19.0.1",
+                                                                                "198.19.0.2",
+                                                                                "fd8b:4f84:7d32:99::1",
+                                                                                "[fd8b:4f84:7d32:99::1]",
+                                                                                "fd8b:4f84:7d32:99::2",
+                                                                                "[fd8b:4f84:7d32:99::2]"]
+===> Analyzing applications...
+===> Compiling telemetry
+==> telemetry_metrics
+Compiling 7 files (.ex)
+Generated telemetry_metrics app
+==> telemetry_metrics_prometheus_core
+Compiling 9 files (.ex)
+warning: first..last inside match is deprecated, you must always match on the step: first..last//var or first..last//_ if you want to ignore it
+  lib/core/registry.ex:87: TelemetryMetricsPrometheus.Core.Registry.validate_distribution_buckets!/1
+
+Generated telemetry_metrics_prometheus_core app
+==> cybernetic
+Setting httpc proxy: scheme=https_proxy host="hatch-egress-proxy" port=3128 no_proxy=["localhost",
+                                                                                      "127.0.0.1",
+                                                                                      "::1",
+                                                                                      "[::1]",
+                                                                                      "198.19.0.1",
+                                                                                      "198.19.0.2",
+                                                                                      "fd8b:4f84:7d32:99::1",
+                                                                                      "[fd8b:4f84:7d32:99::1]",
+                                                                                      "fd8b:4f84:7d32:99::2",
+                                                                                      "[fd8b:4f84:7d32:99::2]"]
+Setting httpc proxy: scheme=proxy host="hatch-egress-proxy" port=3128 no_proxy=["localhost",
+                                                                                "127.0.0.1",
+                                                                                "::1",
+                                                                                "[::1]",
+                                                                                "198.19.0.1",
+                                                                                "198.19.0.2",
+                                                                                "fd8b:4f84:7d32:99::1",
+                                                                                "[fd8b:4f84:7d32:99::1]",
+                                                                                "fd8b:4f84:7d32:99::2",
+                                                                                "[fd8b:4f84:7d32:99::2]"]
+===> Analyzing applications...
+===> Compiling telemetry_poller
+==> jason
+Compiling 10 files (.ex)
+Generated jason app
+==> libcluster
+Compiling 13 files (.ex)
+Generated libcluster app
+==> comeonin
+Compiling 3 files (.ex)
+Generated comeonin app
+==> recon
+Compiling 6 files (.erl)
+Generated recon app
+==> phoenix_html
+Compiling 6 files (.ex)
+Generated phoenix_html app
+==> phoenix_template
+Compiling 4 files (.ex)
+Generated phoenix_template app
+==> db_connection
+Compiling 18 files (.ex)
+Generated db_connection app
+==> phoenix_pubsub
+Compiling 11 files (.ex)
+Generated phoenix_pubsub app
+==> plug_crypto
+Compiling 5 files (.ex)
+Generated plug_crypto app
+==> cybernetic
+Setting httpc proxy: scheme=https_proxy host="hatch-egress-proxy" port=3128 no_proxy=["localhost",
+                                                                                      "127.0.0.1",
+                                                                                      "::1",
+                                                                                      "[::1]",
+                                                                                      "198.19.0.1",
+                                                                                      "198.19.0.2",
+                                                                                      "fd8b:4f84:7d32:99::1",
+                                                                                      "[fd8b:4f84:7d32:99::1]",
+                                                                                      "fd8b:4f84:7d32:99::2",
+                                                                                      "[fd8b:4f84:7d32:99::2]"]
+Setting httpc proxy: scheme=proxy host="hatch-egress-proxy" port=3128 no_proxy=["localhost",
+                                                                                "127.0.0.1",
+                                                                                "::1",
+                                                                                "[::1]",
+                                                                                "198.19.0.1",
+                                                                                "198.19.0.2",
+                                                                                "fd8b:4f84:7d32:99::1",
+                                                                                "[fd8b:4f84:7d32:99::1]",
+                                                                                "fd8b:4f84:7d32:99::2",
+                                                                                "[fd8b:4f84:7d32:99::2]"]
+===> Analyzing applications...
+===> Compiling thoas
+==> delta_crdt
+Compiling 5 files (.ex)
+    warning: Logger.warn/1 is deprecated. Use Logger.warning/2 instead
+    │
+ 81 │       Logger.warn(
+    │              ~
+    │
+    └─ lib/delta_crdt.ex:81:14: DeltaCrdt.warn_low_sync_interval/1
+
+    warning: Logger.warn/1 is deprecated. Use Logger.warning/2 instead
+    │
+ 31 │       Logger.warn("inefficient next_dot computation")
+    │              ~
+    │
+    └─ lib/delta_crdt/aw_lww_map.ex:31:14: DeltaCrdt.AWLWWMap.Dots.next_dot/2
+
+Generated delta_crdt app
+==> hpax
+Compiling 4 files (.ex)
+Generated hpax app
+==> cybernetic
+Setting httpc proxy: scheme=https_proxy host="hatch-egress-proxy" port=3128 no_proxy=["localhost",
+                                                                                      "127.0.0.1",
+                                                                                      "::1",
+                                                                                      "[::1]",
+                                                                                      "198.19.0.1",
+                                                                                      "198.19.0.2",
+                                                                                      "fd8b:4f84:7d32:99::1",
+                                                                                      "[fd8b:4f84:7d32:99::1]",
+                                                                                      "fd8b:4f84:7d32:99::2",
+                                                                                      "[fd8b:4f84:7d32:99::2]"]
+Setting httpc proxy: scheme=proxy host="hatch-egress-proxy" port=3128 no_proxy=["localhost",
+                                                                                "127.0.0.1",
+                                                                                "::1",
+                                                                                "[::1]",
+                                                                                "198.19.0.1",
+                                                                                "198.19.0.2",
+                                                                                "fd8b:4f84:7d32:99::1",
+                                                                                "[fd8b:4f84:7d32:99::1]",
+                                                                                "fd8b:4f84:7d32:99::2",
+                                                                                "[fd8b:4f84:7d32:99::2]"]
+===> Analyzing applications...
+===> Compiling acceptor_pool
+    ┌─ src/acceptor_pool.erl:
+    │
+ 56 │  -behaviour(gen_server).
+    │   ╰── Warning: the callback gen_server:format_status(_,_) is deprecated; use format_status/1 instead
+
+
+Setting httpc proxy: scheme=https_proxy host="hatch-egress-proxy" port=3128 no_proxy=["localhost",
+                                                                                      "127.0.0.1",
+                                                                                      "::1",
+                                                                                      "[::1]",
+                                                                                      "198.19.0.1",
+                                                                                      "198.19.0.2",
+                                                                                      "fd8b:4f84:7d32:99::1",
+                                                                                      "[fd8b:4f84:7d32:99::1]",
+                                                                                      "fd8b:4f84:7d32:99::2",
+                                                                                      "[fd8b:4f84:7d32:99::2]"]
+Setting httpc proxy: scheme=proxy host="hatch-egress-proxy" port=3128 no_proxy=["localhost",
+                                                                                "127.0.0.1",
+                                                                                "::1",
+                                                                                "[::1]",
+                                                                                "198.19.0.1",
+                                                                                "198.19.0.2",
+                                                                                "fd8b:4f84:7d32:99::1",
+                                                                                "[fd8b:4f84:7d32:99::1]",
+                                                                                "fd8b:4f84:7d32:99::2",
+                                                                                "[fd8b:4f84:7d32:99::2]"]
+===> Analyzing applications...
+===> Compiling mimerl
+Setting httpc proxy: scheme=https_proxy host="hatch-egress-proxy" port=3128 no_proxy=["localhost",
+                                                                                      "127.0.0.1",
+                                                                                      "::1",
+                                                                                      "[::1]",
+                                                                                      "198.19.0.1",
+                                                                                      "198.19.0.2",
+                                                                                      "fd8b:4f84:7d32:99::1",
+                                                                                      "[fd8b:4f84:7d32:99::1]",
+                                                                                      "fd8b:4f84:7d32:99::2",
+                                                                                      "[fd8b:4f84:7d32:99::2]"]
+Setting httpc proxy: scheme=proxy host="hatch-egress-proxy" port=3128 no_proxy=["localhost",
+                                                                                "127.0.0.1",
+                                                                                "::1",
+                                                                                "[::1]",
+                                                                                "198.19.0.1",
+                                                                                "198.19.0.2",
+                                                                                "fd8b:4f84:7d32:99::1",
+                                                                                "[fd8b:4f84:7d32:99::1]",
+                                                                                "fd8b:4f84:7d32:99::2",
+                                                                                "[fd8b:4f84:7d32:99::2]"]
+===> Analyzing applications...
+===> Compiling fuse
+==> jose
+Compiling 113 files (.erl)
+Compiling 8 files (.ex)
+Generated jose app
+==> cybernetic
+Setting httpc proxy: scheme=https_proxy host="hatch-egress-proxy" port=3128 no_proxy=["localhost",
+                                                                                      "127.0.0.1",
+                                                                                      "::1",
+                                                                                      "[::1]",
+                                                                                      "198.19.0.1",
+                                                                                      "198.19.0.2",
+                                                                                      "fd8b:4f84:7d32:99::1",
+                                                                                      "[fd8b:4f84:7d32:99::1]",
+                                                                                      "fd8b:4f84:7d32:99::2",
+                                                                                      "[fd8b:4f84:7d32:99::2]"]
+Setting httpc proxy: scheme=proxy host="hatch-egress-proxy" port=3128 no_proxy=["localhost",
+                                                                                "127.0.0.1",
+                                                                                "::1",
+                                                                                "[::1]",
+                                                                                "198.19.0.1",
+                                                                                "198.19.0.2",
+                                                                                "fd8b:4f84:7d32:99::1",
+                                                                                "[fd8b:4f84:7d32:99::1]",
+                                                                                "fd8b:4f84:7d32:99::2",
+                                                                                "[fd8b:4f84:7d32:99::2]"]
+===> Analyzing applications...
+===> Compiling ranch
+Setting httpc proxy: scheme=https_proxy host="hatch-egress-proxy" port=3128 no_proxy=["localhost",
+                                                                                      "127.0.0.1",
+                                                                                      "::1",
+                                                                                      "[::1]",
+                                                                                      "198.19.0.1",
+                                                                                      "198.19.0.2",
+                                                                                      "fd8b:4f84:7d32:99::1",
+                                                                                      "[fd8b:4f84:7d32:99::1]",
+                                                                                      "fd8b:4f84:7d32:99::2",
+                                                                                      "[fd8b:4f84:7d32:99::2]"]
+Setting httpc proxy: scheme=proxy host="hatch-egress-proxy" port=3128 no_proxy=["localhost",
+                                                                                "127.0.0.1",
+                                                                                "::1",
+                                                                                "[::1]",
+                                                                                "198.19.0.1",
+                                                                                "198.19.0.2",
+                                                                                "fd8b:4f84:7d32:99::1",
+                                                                                "[fd8b:4f84:7d32:99::1]",
+                                                                                "fd8b:4f84:7d32:99::2",
+                                                                                "[fd8b:4f84:7d32:99::2]"]
+===> Analyzing applications...
+===> Compiling hpack
+==> ssl_verify_fun
+Compiling 7 files (.erl)
+Generated ssl_verify_fun app
+==> splode
+Compiling 5 files (.ex)
+Generated splode app
+==> bloomex
+Compiling 2 files (.ex)
+    warning: use Bitwise is deprecated. import Bitwise instead
+    │
+  6 │   use Bitwise
+    │   ~~~~~~~~~~~
+    │
+    └─ lib/bitarray/bitarray.ex:6: Bloomex.BitArray (module)
+
+    warning: use Bitwise is deprecated. import Bitwise instead
+    │
+ 34 │   use Bitwise
+    │   ~~~~~~~~~~~
+    │
+    └─ lib/bloomex.ex:34: Bloomex (module)
+
+Generated bloomex app
+==> cybernetic
+Setting httpc proxy: scheme=https_proxy host="hatch-egress-proxy" port=3128 no_proxy=["localhost",
+                                                                                      "127.0.0.1",
+                                                                                      "::1",
+                                                                                      "[::1]",
+                                                                                      "198.19.0.1",
+                                                                                      "198.19.0.2",
+                                                                                      "fd8b:4f84:7d32:99::1",
+                                                                                      "[fd8b:4f84:7d32:99::1]",
+                                                                                      "fd8b:4f84:7d32:99::2",
+                                                                                      "[fd8b:4f84:7d32:99::2]"]
+Setting httpc proxy: scheme=proxy host="hatch-egress-proxy" port=3128 no_proxy=["localhost",
+                                                                                "127.0.0.1",
+                                                                                "::1",
+                                                                                "[::1]",
+                                                                                "198.19.0.1",
+                                                                                "198.19.0.2",
+                                                                                "fd8b:4f84:7d32:99::1",
+                                                                                "[fd8b:4f84:7d32:99::1]",
+                                                                                "fd8b:4f84:7d32:99::2",
+                                                                                "[fd8b:4f84:7d32:99::2]"]
+===> Analyzing applications...
+===> Compiling certifi
+Setting httpc proxy: scheme=https_proxy host="hatch-egress-proxy" port=3128 no_proxy=["localhost",
+                                                                                      "127.0.0.1",
+                                                                                      "::1",
+                                                                                      "[::1]",
+                                                                                      "198.19.0.1",
+                                                                                      "198.19.0.2",
+                                                                                      "fd8b:4f84:7d32:99::1",
+                                                                                      "[fd8b:4f84:7d32:99::1]",
+                                                                                      "fd8b:4f84:7d32:99::2",
+                                                                                      "[fd8b:4f84:7d32:99::2]"]
+Setting httpc proxy: scheme=proxy host="hatch-egress-proxy" port=3128 no_proxy=["localhost",
+                                                                                "127.0.0.1",
+                                                                                "::1",
+                                                                                "[::1]",
+                                                                                "198.19.0.1",
+                                                                                "198.19.0.2",
+                                                                                "fd8b:4f84:7d32:99::1",
+                                                                                "[fd8b:4f84:7d32:99::1]",
+                                                                                "fd8b:4f84:7d32:99::2",
+                                                                                "[fd8b:4f84:7d32:99::2]"]
+===> Analyzing applications...
+===> Compiling tls_certificate_check
+Setting httpc proxy: scheme=https_proxy host="hatch-egress-proxy" port=3128 no_proxy=["localhost",
+                                                                                      "127.0.0.1",
+                                                                                      "::1",
+                                                                                      "[::1]",
+                                                                                      "198.19.0.1",
+                                                                                      "198.19.0.2",
+                                                                                      "fd8b:4f84:7d32:99::1",
+                                                                                      "[fd8b:4f84:7d32:99::1]",
+                                                                                      "fd8b:4f84:7d32:99::2",
+                                                                                      "[fd8b:4f84:7d32:99::2]"]
+Setting httpc proxy: scheme=proxy host="hatch-egress-proxy" port=3128 no_proxy=["localhost",
+                                                                                "127.0.0.1",
+                                                                                "::1",
+                                                                                "[::1]",
+                                                                                "198.19.0.1",
+                                                                                "198.19.0.2",
+                                                                                "fd8b:4f84:7d32:99::1",
+                                                                                "[fd8b:4f84:7d32:99::1]",
+                                                                                "fd8b:4f84:7d32:99::2",
+                                                                                "[fd8b:4f84:7d32:99::2]"]
+===> Analyzing applications...
+===> Compiling rabbit_common
+Setting httpc proxy: scheme=https_proxy host="hatch-egress-proxy" port=3128 no_proxy=["localhost",
+                                                                                      "127.0.0.1",
+                                                                                      "::1",
+                                                                                      "[::1]",
+                                                                                      "198.19.0.1",
+                                                                                      "198.19.0.2",
+                                                                                      "fd8b:4f84:7d32:99::1",
+                                                                                      "[fd8b:4f84:7d32:99::1]",
+                                                                                      "fd8b:4f84:7d32:99::2",
+                                                                                      "[fd8b:4f84:7d32:99::2]"]
+Setting httpc proxy: scheme=proxy host="hatch-egress-proxy" port=3128 no_proxy=["localhost",
+                                                                                "127.0.0.1",
+                                                                                "::1",
+                                                                                "[::1]",
+                                                                                "198.19.0.1",
+                                                                                "198.19.0.2",
+                                                                                "fd8b:4f84:7d32:99::1",
+                                                                                "[fd8b:4f84:7d32:99::1]",
+                                                                                "fd8b:4f84:7d32:99::2",
+                                                                                "[fd8b:4f84:7d32:99::2]"]
+===> Analyzing applications...
+===> Compiling amqp_client
+==> amqp
+Compiling 16 files (.ex)
+Generated amqp app
+==> credo
+Compiling 253 files (.ex)
+Generated credo app
+==> ecto
+Compiling 56 files (.ex)
+Generated ecto app
+==> peri
+Compiling 12 files (.ex)
+Generated peri app
+==> rustler
+Compiling 7 files (.ex)
+Generated rustler app
+==> plug
+Compiling 1 file (.erl)
+Compiling 42 files (.ex)
+Generated plug app
+==> postgrex
+Compiling 69 files (.ex)
+Generated postgrex app
+==> pgvector
+Compiling 11 files (.ex)
+Generated pgvector app
+==> cybernetic
+Setting httpc proxy: scheme=https_proxy host="hatch-egress-proxy" port=3128 no_proxy=["localhost",
+                                                                                      "127.0.0.1",
+                                                                                      "::1",
+                                                                                      "[::1]",
+                                                                                      "198.19.0.1",
+                                                                                      "198.19.0.2",
+                                                                                      "fd8b:4f84:7d32:99::1",
+                                                                                      "[fd8b:4f84:7d32:99::1]",
+                                                                                      "fd8b:4f84:7d32:99::2",
+                                                                                      "[fd8b:4f84:7d32:99::2]"]
+Setting httpc proxy: scheme=proxy host="hatch-egress-proxy" port=3128 no_proxy=["localhost",
+                                                                                "127.0.0.1",
+                                                                                "::1",
+                                                                                "[::1]",
+                                                                                "198.19.0.1",
+                                                                                "198.19.0.2",
+                                                                                "fd8b:4f84:7d32:99::1",
+                                                                                "[fd8b:4f84:7d32:99::1]",
+                                                                                "fd8b:4f84:7d32:99::2",
+                                                                                "[fd8b:4f84:7d32:99::2]"]
+===> Analyzing applications...
+===> Compiling ctx
+==> dotenvy
+Compiling 3 files (.ex)
+Generated dotenvy app
+==> peep
+Compiling 18 files (.ex)
+Generated peep app
+==> cybernetic
+Setting httpc proxy: scheme=https_proxy host="hatch-egress-proxy" port=3128 no_proxy=["localhost",
+                                                                                      "127.0.0.1",
+                                                                                      "::1",
+                                                                                      "[::1]",
+                                                                                      "198.19.0.1",
+                                                                                      "198.19.0.2",
+                                                                                      "fd8b:4f84:7d32:99::1",
+                                                                                      "[fd8b:4f84:7d32:99::1]",
+                                                                                      "fd8b:4f84:7d32:99::2",
+                                                                                      "[fd8b:4f84:7d32:99::2]"]
+Setting httpc proxy: scheme=proxy host="hatch-egress-proxy" port=3128 no_proxy=["localhost",
+                                                                                "127.0.0.1",
+                                                                                "::1",
+                                                                                "[::1]",
+                                                                                "198.19.0.1",
+                                                                                "198.19.0.2",
+                                                                                "fd8b:4f84:7d32:99::1",
+                                                                                "[fd8b:4f84:7d32:99::1]",
+                                                                                "fd8b:4f84:7d32:99::2",
+                                                                                "[fd8b:4f84:7d32:99::2]"]
+===> Analyzing applications...
+===> Compiling parse_trans
+==> ecto_sql
+Compiling 25 files (.ex)
+Generated ecto_sql app
+==> oban
+Compiling 63 files (.ex)
+Generated oban app
+==> nimble_pool
+Compiling 2 files (.ex)
+Generated nimble_pool app
+==> cybernetic
+Setting httpc proxy: scheme=https_proxy host="hatch-egress-proxy" port=3128 no_proxy=["localhost",
+                                                                                      "127.0.0.1",
+                                                                                      "::1",
+                                                                                      "[::1]",
+                                                                                      "198.19.0.1",
+                                                                                      "198.19.0.2",
+                                                                                      "fd8b:4f84:7d32:99::1",
+                                                                                      "[fd8b:4f84:7d32:99::1]",
+                                                                                      "fd8b:4f84:7d32:99::2",
+                                                                                      "[fd8b:4f84:7d32:99::2]"]
+Setting httpc proxy: scheme=proxy host="hatch-egress-proxy" port=3128 no_proxy=["localhost",
+                                                                                "127.0.0.1",
+                                                                                "::1",
+                                                                                "[::1]",
+                                                                                "198.19.0.1",
+                                                                                "198.19.0.2",
+                                                                                "fd8b:4f84:7d32:99::1",
+                                                                                "[fd8b:4f84:7d32:99::1]",
+                                                                                "fd8b:4f84:7d32:99::2",
+                                                                                "[fd8b:4f84:7d32:99::2]"]
+===> Analyzing applications...
+===> Compiling metrics
+Setting httpc proxy: scheme=https_proxy host="hatch-egress-proxy" port=3128 no_proxy=["localhost",
+                                                                                      "127.0.0.1",
+                                                                                      "::1",
+                                                                                      "[::1]",
+                                                                                      "198.19.0.1",
+                                                                                      "198.19.0.2",
+                                                                                      "fd8b:4f84:7d32:99::1",
+                                                                                      "[fd8b:4f84:7d32:99::1]",
+                                                                                      "fd8b:4f84:7d32:99::2",
+                                                                                      "[fd8b:4f84:7d32:99::2]"]
+Setting httpc proxy: scheme=proxy host="hatch-egress-proxy" port=3128 no_proxy=["localhost",
+                                                                                "127.0.0.1",
+                                                                                "::1",
+                                                                                "[::1]",
+                                                                                "198.19.0.1",
+                                                                                "198.19.0.2",
+                                                                                "fd8b:4f84:7d32:99::1",
+                                                                                "[fd8b:4f84:7d32:99::1]",
+                                                                                "fd8b:4f84:7d32:99::2",
+                                                                                "[fd8b:4f84:7d32:99::2]"]
+===> Analyzing applications...
+===> Compiling hackney
+==> ex_gram
+Compiling 53 files (.ex)
+Compiling lib/ex_gram.ex (it's taking more than 10s)
+Generated ex_gram app
+==> server_sent_events
+Compiling 1 file (.ex)
+Generated server_sent_events app
+==> castore
+Compiling 1 file (.ex)
+Generated castore app
+==> redix
+Compiling 17 files (.ex)
+Generated redix app
+==> excoveralls
+Compiling 29 files (.ex)
+Generated excoveralls app
+==> octo_fetch
+Compiling 3 files (.ex)
+Generated octo_fetch app
+==> mint
+Compiling 1 file (.erl)
+Compiling 20 files (.ex)
+Generated mint app
+==> finch
+Compiling 23 files (.ex)
+Generated finch app
+==> anubis_mcp
+Compiling 96 files (.ex)
+Generated anubis_mcp app
+==> req
+Compiling 19 files (.ex)
+Generated req app
+==> elixir_make
+Compiling 8 files (.ex)
+Generated elixir_make app
+==> argon2_elixir
+mkdir -p /var/tmp/q30-build/_build/test/lib/argon2_elixir/priv
+cc -g -O3 -pthread -Wall -I"/home/hatch/workspace/tools/otp/OTP-27.3.4/erts-15.2.7/include" -Iargon2/include -Iargon2/src -Ic_src -shared -fPIC -fvisibility=hidden -Wl,-soname,libargon2.so.0 argon2/src/argon2.c argon2/src/core.c argon2/src/blake2/blake2b.c argon2/src/thread.c argon2/src/encoding.c argon2/src/ref.c c_src/argon2_nif.c -o /var/tmp/q30-build/_build/test/lib/argon2_elixir/priv/argon2_nif.so
+Compiling 3 files (.ex)
+Generated argon2_elixir app
+==> cybernetic
+Setting httpc proxy: scheme=https_proxy host="hatch-egress-proxy" port=3128 no_proxy=["localhost",
+                                                                                      "127.0.0.1",
+                                                                                      "::1",
+                                                                                      "[::1]",
+                                                                                      "198.19.0.1",
+                                                                                      "198.19.0.2",
+                                                                                      "fd8b:4f84:7d32:99::1",
+                                                                                      "[fd8b:4f84:7d32:99::1]",
+                                                                                      "fd8b:4f84:7d32:99::2",
+                                                                                      "[fd8b:4f84:7d32:99::2]"]
+Setting httpc proxy: scheme=proxy host="hatch-egress-proxy" port=3128 no_proxy=["localhost",
+                                                                                "127.0.0.1",
+                                                                                "::1",
+                                                                                "[::1]",
+                                                                                "198.19.0.1",
+                                                                                "198.19.0.2",
+                                                                                "fd8b:4f84:7d32:99::1",
+                                                                                "[fd8b:4f84:7d32:99::1]",
+                                                                                "fd8b:4f84:7d32:99::2",
+                                                                                "[fd8b:4f84:7d32:99::2]"]
+===> Analyzing applications...
+===> Compiling chatterbox
+Setting httpc proxy: scheme=https_proxy host="hatch-egress-proxy" port=3128 no_proxy=["localhost",
+                                                                                      "127.0.0.1",
+                                                                                      "::1",
+                                                                                      "[::1]",
+                                                                                      "198.19.0.1",
+                                                                                      "198.19.0.2",
+                                                                                      "fd8b:4f84:7d32:99::1",
+                                                                                      "[fd8b:4f84:7d32:99::1]",
+                                                                                      "fd8b:4f84:7d32:99::2",
+                                                                                      "[fd8b:4f84:7d32:99::2]"]
+Setting httpc proxy: scheme=proxy host="hatch-egress-proxy" port=3128 no_proxy=["localhost",
+                                                                                "127.0.0.1",
+                                                                                "::1",
+                                                                                "[::1]",
+                                                                                "198.19.0.1",
+                                                                                "198.19.0.2",
+                                                                                "fd8b:4f84:7d32:99::1",
+                                                                                "[fd8b:4f84:7d32:99::1]",
+                                                                                "fd8b:4f84:7d32:99::2",
+                                                                                "[fd8b:4f84:7d32:99::2]"]
+===> Analyzing applications...
+===> Compiling grpcbox
+==> websock
+Compiling 1 file (.ex)
+Generated websock app
+==> httpoison
+Compiling 3 files (.ex)
+Generated httpoison app
+==> cybernetic
+Setting httpc proxy: scheme=https_proxy host="hatch-egress-proxy" port=3128 no_proxy=["localhost",
+                                                                                      "127.0.0.1",
+                                                                                      "::1",
+                                                                                      "[::1]",
+                                                                                      "198.19.0.1",
+                                                                                      "198.19.0.2",
+                                                                                      "fd8b:4f84:7d32:99::1",
+                                                                                      "[fd8b:4f84:7d32:99::1]",
+                                                                                      "fd8b:4f84:7d32:99::2",
+                                                                                      "[fd8b:4f84:7d32:99::2]"]
+Setting httpc proxy: scheme=proxy host="hatch-egress-proxy" port=3128 no_proxy=["localhost",
+                                                                                "127.0.0.1",
+                                                                                "::1",
+                                                                                "[::1]",
+                                                                                "198.19.0.1",
+                                                                                "198.19.0.2",
+                                                                                "fd8b:4f84:7d32:99::1",
+                                                                                "[fd8b:4f84:7d32:99::1]",
+                                                                                "fd8b:4f84:7d32:99::2",
+                                                                                "[fd8b:4f84:7d32:99::2]"]
+===> Analyzing applications...
+===> Compiling cowlib
+Setting httpc proxy: scheme=https_proxy host="hatch-egress-proxy" port=3128 no_proxy=["localhost",
+                                                                                      "127.0.0.1",
+                                                                                      "::1",
+                                                                                      "[::1]",
+                                                                                      "198.19.0.1",
+                                                                                      "198.19.0.2",
+                                                                                      "fd8b:4f84:7d32:99::1",
+                                                                                      "[fd8b:4f84:7d32:99::1]",
+                                                                                      "fd8b:4f84:7d32:99::2",
+                                                                                      "[fd8b:4f84:7d32:99::2]"]
+Setting httpc proxy: scheme=proxy host="hatch-egress-proxy" port=3128 no_proxy=["localhost",
+                                                                                "127.0.0.1",
+                                                                                "::1",
+                                                                                "[::1]",
+                                                                                "198.19.0.1",
+                                                                                "198.19.0.2",
+                                                                                "fd8b:4f84:7d32:99::1",
+                                                                                "[fd8b:4f84:7d32:99::1]",
+                                                                                "fd8b:4f84:7d32:99::2",
+                                                                                "[fd8b:4f84:7d32:99::2]"]
+===> Analyzing applications...
+===> Compiling cowboy
+Setting httpc proxy: scheme=https_proxy host="hatch-egress-proxy" port=3128 no_proxy=["localhost",
+                                                                                      "127.0.0.1",
+                                                                                      "::1",
+                                                                                      "[::1]",
+                                                                                      "198.19.0.1",
+                                                                                      "198.19.0.2",
+                                                                                      "fd8b:4f84:7d32:99::1",
+                                                                                      "[fd8b:4f84:7d32:99::1]",
+                                                                                      "fd8b:4f84:7d32:99::2",
+                                                                                      "[fd8b:4f84:7d32:99::2]"]
+Setting httpc proxy: scheme=proxy host="hatch-egress-proxy" port=3128 no_proxy=["localhost",
+                                                                                "127.0.0.1",
+                                                                                "::1",
+                                                                                "[::1]",
+                                                                                "198.19.0.1",
+                                                                                "198.19.0.2",
+                                                                                "fd8b:4f84:7d32:99::1",
+                                                                                "[fd8b:4f84:7d32:99::1]",
+                                                                                "fd8b:4f84:7d32:99::2",
+                                                                                "[fd8b:4f84:7d32:99::2]"]
+===> Analyzing applications...
+===> Compiling cowboy_telemetry
+==> plug_cowboy
+Compiling 5 files (.ex)
+Generated plug_cowboy app
+==> websock_adapter
+Compiling 4 files (.ex)
+Generated websock_adapter app
+==> phoenix
+Compiling 71 files (.ex)
+Generated phoenix app
+==> phoenix_live_view
+Compiling 39 files (.ex)
+     warning: incompatible types given to String.to_atom/1:
+
+         String.to_atom(template)
+
+     given types:
+
+         -dynamic(false or {term(), binary()})-
+
+     but expected one of:
+
+         binary()
+
+     where "template" was given the type:
+
+         # type: dynamic(false or {term(), binary()})
+         # from: lib/phoenix_live_view/router.ex:300:18
+         template = Phoenix.LiveView.Utils.normalize_layout(template)
+
+     typing violation found at:
+     │
+ 301 │         Map.put(acc, :root_layout, {mod, String.to_atom(template)})
+     │                                                 ~
+     │
+     └─ lib/phoenix_live_view/router.ex:301:49: Phoenix.LiveView.Router.validate_live_session_opts/3
+
+Generated phoenix_live_view app
+==> prom_ex
+Compiling 40 files (.ex)
+Generated prom_ex app
+==> phoenix_live_dashboard
+Compiling 36 files (.ex)
+Generated phoenix_live_dashboard app
+==> jido_keys
+Compiling 5 files (.ex)
+Generated jido_keys app
+==> req_llm
+Compiling 45 files (.ex)
+Generated req_llm app
+==> nanoid
+Compiling 4 files (.ex)
+Generated nanoid app
+==> opentelemetry_api
+Compiling 19 files (.erl)
+Compiling 5 files (.ex)
+Generated opentelemetry_api app
+==> cybernetic
+Setting httpc proxy: scheme=https_proxy host="hatch-egress-proxy" port=3128 no_proxy=["localhost",
+                                                                                      "127.0.0.1",
+                                                                                      "::1",
+                                                                                      "[::1]",
+                                                                                      "198.19.0.1",
+                                                                                      "198.19.0.2",
+                                                                                      "fd8b:4f84:7d32:99::1",
+                                                                                      "[fd8b:4f84:7d32:99::1]",
+                                                                                      "fd8b:4f84:7d32:99::2",
+                                                                                      "[fd8b:4f84:7d32:99::2]"]
+Setting httpc proxy: scheme=proxy host="hatch-egress-proxy" port=3128 no_proxy=["localhost",
+                                                                                "127.0.0.1",
+                                                                                "::1",
+                                                                                "[::1]",
+                                                                                "198.19.0.1",
+                                                                                "198.19.0.2",
+                                                                                "fd8b:4f84:7d32:99::1",
+                                                                                "[fd8b:4f84:7d32:99::1]",
+                                                                                "fd8b:4f84:7d32:99::2",
+                                                                                "[fd8b:4f84:7d32:99::2]"]
+===> Analyzing applications...
+===> Compiling opentelemetry
+Setting httpc proxy: scheme=https_proxy host="hatch-egress-proxy" port=3128 no_proxy=["localhost",
+                                                                                      "127.0.0.1",
+                                                                                      "::1",
+                                                                                      "[::1]",
+                                                                                      "198.19.0.1",
+                                                                                      "198.19.0.2",
+                                                                                      "fd8b:4f84:7d32:99::1",
+                                                                                      "[fd8b:4f84:7d32:99::1]",
+                                                                                      "fd8b:4f84:7d32:99::2",
+                                                                                      "[fd8b:4f84:7d32:99::2]"]
+Setting httpc proxy: scheme=proxy host="hatch-egress-proxy" port=3128 no_proxy=["localhost",
+                                                                                "127.0.0.1",
+                                                                                "::1",
+                                                                                "[::1]",
+                                                                                "198.19.0.1",
+                                                                                "198.19.0.2",
+                                                                                "fd8b:4f84:7d32:99::1",
+                                                                                "[fd8b:4f84:7d32:99::1]",
+                                                                                "fd8b:4f84:7d32:99::2",
+                                                                                "[fd8b:4f84:7d32:99::2]"]
+===> Analyzing applications...
+===> Compiling opentelemetry_exporter
+==> opentelemetry_telemetry
+Compiling 1 file (.erl)
+Compiling 1 file (.ex)
+Generated opentelemetry_telemetry app
+==> opentelemetry_process_propagator
+Compiling 1 file (.erl)
+Compiling 4 files (.ex)
+Generated opentelemetry_process_propagator app
+==> opentelemetry_ecto
+Compiling 1 file (.ex)
+Generated opentelemetry_ecto app
+==> opentelemetry_phoenix
+Compiling 2 files (.ex)
+Generated opentelemetry_phoenix app
+==> cybernetic
+Compiling 234 files (.ex)
+     warning: default values for the optional arguments in fetch_all_pages/3 are never used
+     │
+ 262 │   defp fetch_all_pages(state, post_type, extra_params \\ []) do
+     │        ~
+     │
+     └─ lib/cybernetic/content/connectors/wordpress.ex:262:8: Cybernetic.Content.Connectors.WordPress (module)
+
+     warning: function simulate_vsm_fluctuation/0 is unused
+     │
+ 497 │   defp simulate_vsm_fluctuation do
+     │        ~
+     │
+     └─ lib/cybernetic/edge/gateway/home_live.ex:497:8: Cybernetic.Edge.Gateway.HomeLive (module)
+
+     warning: function log_class/1 is unused
+     │
+ 502 │   defp log_class(line) do
+     │        ~
+     │
+     └─ lib/cybernetic/edge/gateway/home_live.ex:502:8: Cybernetic.Edge.Gateway.HomeLive (module)
+
+     warning: function initial_vsm_states/0 is unused
+     │
+ 487 │   defp initial_vsm_states do
+     │        ~
+     │
+     └─ lib/cybernetic/edge/gateway/home_live.ex:487:8: Cybernetic.Edge.Gateway.HomeLive (module)
+
+     warning: clauses with the same name and arity (number of arguments) should be grouped together, "def handle_info/2" was previously defined (lib/cybernetic/intelligence/crdt/belief_set.ex:469)
+     │
+ 535 │   def handle_info({:belief_delta, %{node_id: from_node}, _audience}, state)
+     │       ~
+     │
+     └─ lib/cybernetic/intelligence/crdt/belief_set.ex:535:7
+
+     warning: clauses with the same name and arity (number of arguments) should be grouped together, "defp perform_operation/3" was previously defined (lib/cybernetic/mcp/tools/database_tool.ex:144)
+     │
+ 240 │   defp perform_operation("analyze", params, _context) do
+     │        ~
+     │
+     └─ lib/cybernetic/mcp/tools/database_tool.ex:240:8
+
+     warning: function format_query_error/1 is unused
+     │
+ 581 │   defp format_query_error(%Postgrex.Error{postgres: %{code: _code, message: _msg}}) do
+     │        ~
+     │
+     └─ lib/cybernetic/mcp/tools/database_tool.ex:581:8: Cybernetic.MCP.Tools.DatabaseTool (module)
+
+    warning: module attribute @read_only_enforced was set but never used
+    │
+ 21 │   @read_only_enforced Application.compile_env(:cybernetic, :database_tool)[:read_only_enforced] !=
+    │   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    │
+    └─ lib/cybernetic/mcp/tools/database_tool.ex:21: Cybernetic.MCP.Tools.DatabaseTool (module)
+
+     warning: clauses with the same name and arity (number of arguments) should be grouped together, "def handle_call/3" was previously defined (lib/cybernetic/vsm/system2/coordinator.ex:57)
+     │
+ 120 │   def handle_call({:reserve_slot, topic}, _from, state) do
+     │       ~
+     │
+     └─ lib/cybernetic/vsm/system2/coordinator.ex:120:7
+
+     warning: variable "default" is unused (if the variable is not meant to be used, prefix it with an underscore)
+     │
+ 514 │   defp resolve_value(value, default) when is_binary(value) and value != "", do: value
+     │                             ~~~~~~~
+     │
+     └─ lib/cybernetic/vsm/system4/providers/openai.ex:514:29: Cybernetic.VSM.System4.Providers.OpenAI.resolve_value/2
+
+     warning: function format_chat_response/1 is unused
+     │
+ 173 │   defp format_chat_response(result), do: format_generate_response(result)
+     │        ~
+     │
+     └─ lib/cybernetic/vsm/system4/providers/req_llm_provider.ex:173:8: Cybernetic.VSM.System4.Providers.ReqLLMProvider (module)
+
+     warning: function format_analyze_response/1 is unused
+     │
+ 161 │   defp format_analyze_response(result), do: format_generate_response(result)
+     │        ~
+     │
+     └─ lib/cybernetic/vsm/system4/providers/req_llm_provider.ex:161:8: Cybernetic.VSM.System4.Providers.ReqLLMProvider (module)
+
+     warning: variable "meta" is unused (if the variable is not meant to be used, prefix it with an underscore)
+     │
+ 123 │           [{^sop_id, cur, meta}] ->
+     │                           ~
+     │
+     └─ lib/cybernetic/vsm/system5/sop_engine.ex:123:27: Cybernetic.VSM.System5.SOPEngine.handle_call/3
+
+Compiling lib/cybernetic/postgrex_types.ex (it's taking more than 10s)
+     warning: the following clause will never match:
+
+         {:ok, policies}
+
+     because it attempts to match on the result of:
+
+         list_policies()
+
+     which has type:
+
+         dynamic({:error, :not_available})
+
+     typing violation found at:
+     │
+ 156 │       {:ok, policies} when is_list(policies) and policies != [] ->
+     │       ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+     │
+     └─ lib/cybernetic/workers/telegram_dispatcher.ex:156: Cybernetic.Workers.TelegramDispatcher.execute_command/2
+
+     warning: the following clause will never match:
+
+         {:ok, []}
+
+     because it attempts to match on the result of:
+
+         list_policies()
+
+     which has type:
+
+         dynamic({:error, :not_available})
+
+     typing violation found at:
+     │
+ 165 │       {:ok, []} ->
+     │       ~~~~~~~~~~~~
+     │
+     └─ lib/cybernetic/workers/telegram_dispatcher.ex:165: Cybernetic.Workers.TelegramDispatcher.execute_command/2
+
+    warning: got "@impl true" for function chat/2 but no behaviour specifies such callback. The known callbacks are:
+
+      * Cybernetic.VSM.System4.LLMProvider.analyze_episode/2 (function)
+      * Cybernetic.VSM.System4.LLMProvider.capabilities/0 (function)
+      * Cybernetic.VSM.System4.LLMProvider.embed/2 (function)
+      * Cybernetic.VSM.System4.LLMProvider.generate/2 (function)
+      * Cybernetic.VSM.System4.LLMProvider.health_check/0 (function)
+
+    │
+ 91 │   def chat(messages, opts \\ []) do
+    │   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    │
+    └─ lib/cybernetic/vsm/system4/providers/req_llm_provider.ex:91: Cybernetic.VSM.System4.Providers.ReqLLMProvider (module)
+
+     warning: the following clause will never match:
+
+         {:error, reason}
+
+     because it attempts to match on the result of:
+
+         Cybernetic.VSM.System5.SOPShim.from_s4(episode, res)
+
+     which has type:
+
+         dynamic({:ok, term()})
+
+     typing violation found at:
+     │
+ 131 │         {:error, reason} ->
+     │         ~~~~~~~~~~~~~~~~~~~
+     │
+     └─ lib/cybernetic/vsm/system4/llm_bridge.ex:131: Cybernetic.VSM.System4.LLMBridge.notify_sop_engine/2
+
+    warning: nil.load/2 is undefined (module nil is not available or is yet to be defined)
+    │
+ 43 │       impl -> impl.load(bytes, Keyword.merge(@default_limits, opts))
+    │                    ~
+    │
+    └─ lib/cybernetic/edge/wasm/validator.ex:43:20: Cybernetic.Edge.WASM.Validator.load/2
+
+    warning: nil.validate/3 is undefined (module nil is not available or is yet to be defined)
+    │
+ 58 │         res = impl.validate(instance, message, Keyword.merge(@default_limits, opts))
+    │                    ~
+    │
+    └─ lib/cybernetic/edge/wasm/validator.ex:58:20: Cybernetic.Edge.WASM.Validator.validate/3
+
+Generated cybernetic app
+You have configured application :req_anthropic in your configuration file,
+but the application is not available.
+
+This usually means one of:
+
+  1. You have not added the application as a dependency in a mix.exs file.
+
+  2. You are configuring an application that does not really exist.
+
+Please ensure :req_anthropic exists or remove the configuration.
+
+21:38:34.640 [notice]     :alarm_handler: {:set, {:system_memory_high_watermark, []}}
+21:38:35.000 [debug] JidoKeys.Server loaded 56 configuration variables
+21:38:35.029 [debug] Provider registry initialized with 47 providers (6 with modules, 41 metadata-only)
+21:38:35.345 [info] Loading 121 CA(s) from :otp store
+21:38:35.347 [info] Starting in minimal test mode - only essential services
+21:38:35.353 [info] JWKSCache started with 300000ms TTL
+21:38:35.354 [info] LockoutStore started, owning :auth_lockouts
+21:38:35.932 [info] AuthManager started with JWT auth and RBAC
+21:38:35.933 [info] S3 RateLimiter initialized with budgets: [:api_gateway, :mcp_tools, :s4_llm, :s5_policy]
+test gate: :skip_if_no_api_keys excluded — no ANTHROPIC_API_KEY, OPENAI_API_KEY or TOGETHER_API_KEY is set in the environment
+test gate: :requires_vsm_supervisor excluded — Cybernetic.VSM.Supervisor is not running (minimal test mode; the full tree boots under config/integration.exs)
+test gate: :amqp_required excluded — RabbitMQ not available at localhost:5672
+21:38:36.004 [error] Postgrex.Protocol (#PID<0.15157.0>) failed to connect: ** (DBConnection.ConnectionError) tcp connect (localhost:5432): connection refused - :econnrefused
+21:38:36.004 [error] Postgrex.Protocol (#PID<0.15155.0>) failed to connect: ** (DBConnection.ConnectionError) tcp connect (localhost:5432): connection refused - :econnrefused
+21:38:36.004 [error] Postgrex.Protocol (#PID<0.15161.0>) failed to connect: ** (DBConnection.ConnectionError) tcp connect (localhost:5432): connection refused - :econnrefused
+21:38:36.004 [error] Postgrex.Protocol (#PID<0.15156.0>) failed to connect: ** (DBConnection.ConnectionError) tcp connect (localhost:5432): connection refused - :econnrefused
+21:38:36.004 [error] Postgrex.Protocol (#PID<0.15159.0>) failed to connect: ** (DBConnection.ConnectionError) tcp connect (localhost:5432): connection refused - :econnrefused
+21:38:36.005 [error] Postgrex.Protocol (#PID<0.15163.0>) failed to connect: ** (DBConnection.ConnectionError) tcp connect (localhost:5432): connection refused - :econnrefused
+21:38:36.004 [error] Postgrex.Protocol (#PID<0.15160.0>) failed to connect: ** (DBConnection.ConnectionError) tcp connect (localhost:5432): connection refused - :econnrefused
+21:38:36.004 [error] Postgrex.Protocol (#PID<0.15164.0>) failed to connect: ** (DBConnection.ConnectionError) tcp connect (localhost:5432): connection refused - :econnrefused
+21:38:36.005 [error] Postgrex.Protocol (#PID<0.15158.0>) failed to connect: ** (DBConnection.ConnectionError) tcp connect (localhost:5432): connection refused - :econnrefused
+21:38:36.012 [error] Postgrex.Protocol (#PID<0.15162.0>) failed to connect: ** (DBConnection.ConnectionError) tcp connect (localhost:5432): connection refused - :econnrefused
+21:38:36.034 [info] Registered 6 builtin MCP tools
+21:38:36.034 [info] MCP Registry ready with builtin tools
+Running ExUnit with seed: 17005, max_cases: 8
+Excluding tags: [:amqp_required, :requires_vsm_supervisor, :skip_if_no_api_keys]
+
+    warning: variable "context" is unused (if the variable is not meant to be used, prefix it with an underscore)
+    │
+ 36 │   test "S1 to S2 trace propagation", context do
+    │                                      ~~~~~~~
+    │
+    └─ test/integration/otel_trace_propagation_test.exs:36:38: Cybernetic.Integration.OTELTracePropagationTest."test S1 to S2 trace propagation"/1
+
+    warning: variable "context" is unused (if the variable is not meant to be used, prefix it with an underscore)
+    │
+ 63 │   test "NonceBloom validation with tracing", context do
+    │                                              ~~~~~~~
+    │
+    └─ test/integration/otel_trace_propagation_test.exs:63:46: Cybernetic.Integration.OTELTracePropagationTest."test NonceBloom validation with tracing"/1
+
+    warning: variable "context" is unused (if the variable is not meant to be used, prefix it with an underscore)
+    │
+ 91 │   test "end-to-end S1→S2→Security trace flow", context do
+    │                                                ~~~~~~~
+    │
+    └─ test/integration/otel_trace_propagation_test.exs:91:48: Cybernetic.Integration.OTELTracePropagationTest."test end-to-end S1→S2→Security trace flow"/1
+
+     warning: variable "context" is unused (there is a variable with the same name in the context, use the pin operator (^) to match on it or prefix this variable with underscore if it is not meant to be used)
+     │
+ 130 │       context = :otel_ctx.get_current()
+     │       ~
+     │
+     └─ test/integration/otel_trace_propagation_test.exs:130:7: Cybernetic.Integration.OTELTracePropagationTest."test trace context injection and extraction"/1
+
+     warning: variable "context" is unused (if the variable is not meant to be used, prefix it with an underscore)
+     │
+ 126 │   test "trace context injection and extraction", context do
+     │                                                  ~~~~~~~
+     │
+     └─ test/integration/otel_trace_propagation_test.exs:126:50: Cybernetic.Integration.OTELTracePropagationTest."test trace context injection and extraction"/1
+
+     warning: variable "context" is unused (if the variable is not meant to be used, prefix it with an underscore)
+     │
+ 152 │   test "telemetry integration with spans", context do
+     │                                            ~~~~~~~
+     │
+     └─ test/integration/otel_trace_propagation_test.exs:152:44: Cybernetic.Integration.OTELTracePropagationTest."test telemetry integration with spans"/1
+
+    warning: :otel_batch_processor.force_flush/0 is undefined or private. Did you mean:
+
+          * force_flush/1
+
+    │
+ 28 │       :otel_batch_processor.force_flush()
+    │                             ~
+    │
+    └─ test/integration/otel_trace_propagation_test.exs:28:29: Cybernetic.Integration.OTELTracePropagationTest.__ex_unit_setup_0/1
+
+
+
+  1) test trace context injection and extraction (Cybernetic.Integration.OTELTracePropagationTest)
+     test/integration/otel_trace_propagation_test.exs:126
+     ** (FunctionClauseError) no function clause matching in anonymous fn/1 in Cybernetic.Integration.OTELTracePropagationTest."test trace context injection and extraction"/1
+
+     The following arguments were given to anonymous fn/1 in Cybernetic.Integration.OTELTracePropagationTest."test trace context injection and extraction"/1:
+
+         # 1
+         {:traceparent, :longstr, "00-eea1abe2104944c1bb9b5a9b724eaf91-44b08f8635347de7-01"}
+
+     code: OTEL.with_span "test.context_propagation", %{"test" => "manual"} do
+     stacktrace:
+       test/integration/otel_trace_propagation_test.exs:138: anonymous fn/1 in Cybernetic.Integration.OTELTracePropagationTest."test trace context injection and extraction"/1
+       (elixir 1.18.4) lib/enum.ex:4315: Enum.predicate_list/3
+       test/integration/otel_trace_propagation_test.exs:138: anonymous fn/0 in Cybernetic.Integration.OTELTracePropagationTest."test trace context injection and extraction"/1
+       (cybernetic 0.1.0) lib/cybernetic/telemetry/otel.ex:223: anonymous fn/2 in Cybernetic.Telemetry.OTEL.do_with_span/3
+       (opentelemetry 1.6.0) /var/tmp/q30-build/deps/opentelemetry/src/otel_tracer_default.erl:47: :otel_tracer_default.with_span/5
+       test/integration/otel_trace_propagation_test.exs:128: (test)
+
+21:38:36.149 [warning] Message validation failed: :replay
+
+
+  2) test end-to-end S1→S2→Security trace flow (Cybernetic.Integration.OTELTracePropagationTest)
+     test/integration/otel_trace_propagation_test.exs:91
+     ** (exit) exited in: GenServer.call(Cybernetic.VSM.System2.Coordinator, {:reserve_slot, "test_flow"}, 5000)
+         ** (EXIT) no process: the process is not alive or there's no process currently associated with the given name, possibly because its application isn't started
+     code: OTEL.with_span "external.request", %{"source" => "api", "endpoint" => "/coordinate"} do
+     stacktrace:
+       (elixir 1.18.4) lib/gen_server.ex:1121: GenServer.call/3
+       test/integration/otel_trace_propagation_test.exs:108: anonymous fn/2 in Cybernetic.Integration.OTELTracePropagationTest."test end-to-end S1→S2→Security trace flow"/1
+       (cybernetic 0.1.0) lib/cybernetic/telemetry/otel.ex:223: anonymous fn/2 in Cybernetic.Telemetry.OTEL.do_with_span/3
+       (opentelemetry 1.6.0) /var/tmp/q30-build/deps/opentelemetry/src/otel_tracer_default.erl:47: :otel_tracer_default.with_span/5
+       (cybernetic 0.1.0) lib/cybernetic/telemetry/otel.ex:223: anonymous fn/2 in Cybernetic.Telemetry.OTEL.do_with_span/3
+       (opentelemetry 1.6.0) /var/tmp/q30-build/deps/opentelemetry/src/otel_tracer_default.erl:47: :otel_tracer_default.with_span/5
+       (cybernetic 0.1.0) lib/cybernetic/telemetry/otel.ex:223: anonymous fn/2 in Cybernetic.Telemetry.OTEL.do_with_span/3
+       (opentelemetry 1.6.0) /var/tmp/q30-build/deps/opentelemetry/src/otel_tracer_default.erl:47: :otel_tracer_default.with_span/5
+       test/integration/otel_trace_propagation_test.exs:93: (test)
+
+
+
+  3) test S1 to S2 trace propagation (Cybernetic.Integration.OTELTracePropagationTest)
+     test/integration/otel_trace_propagation_test.exs:36
+     ** (exit) exited in: GenServer.call(Cybernetic.VSM.System2.Coordinator, {:reserve_slot, "test_topic"}, 5000)
+         ** (EXIT) no process: the process is not alive or there's no process currently associated with the given name, possibly because its application isn't started
+     code: OTEL.with_span "s1.operation", %{"operation" => "test_coordination"} do
+     stacktrace:
+       (elixir 1.18.4) lib/gen_server.ex:1121: GenServer.call/3
+       test/integration/otel_trace_propagation_test.exs:45: anonymous fn/1 in Cybernetic.Integration.OTELTracePropagationTest."test S1 to S2 trace propagation"/1
+       (cybernetic 0.1.0) lib/cybernetic/telemetry/otel.ex:223: anonymous fn/2 in Cybernetic.Telemetry.OTEL.do_with_span/3
+       (opentelemetry 1.6.0) /var/tmp/q30-build/deps/opentelemetry/src/otel_tracer_default.erl:47: :otel_tracer_default.with_span/5
+       (cybernetic 0.1.0) lib/cybernetic/telemetry/otel.ex:223: anonymous fn/2 in Cybernetic.Telemetry.OTEL.do_with_span/3
+       (opentelemetry 1.6.0) /var/tmp/q30-build/deps/opentelemetry/src/otel_tracer_default.erl:47: :otel_tracer_default.with_span/5
+       test/integration/otel_trace_propagation_test.exs:38: (test)
+
+
+
+  4) test telemetry integration with spans (Cybernetic.Integration.OTELTracePropagationTest)
+     test/integration/otel_trace_propagation_test.exs:152
+     ** (exit) exited in: GenServer.call(Cybernetic.VSM.System2.Coordinator, {:reserve_slot, "telemetry_test"}, 5000)
+         ** (EXIT) no process: the process is not alive or there's no process currently associated with the given name, possibly because its application isn't started
+     code: OTEL.with_span "test.telemetry_integration", %{"component" => "telemetry"} do
+     stacktrace:
+       (elixir 1.18.4) lib/gen_server.ex:1121: GenServer.call/3
+       test/integration/otel_trace_propagation_test.exs:158: anonymous fn/0 in Cybernetic.Integration.OTELTracePropagationTest."test telemetry integration with spans"/1
+       (cybernetic 0.1.0) lib/cybernetic/telemetry/otel.ex:223: anonymous fn/2 in Cybernetic.Telemetry.OTEL.do_with_span/3
+       (opentelemetry 1.6.0) /var/tmp/q30-build/deps/opentelemetry/src/otel_tracer_default.erl:47: :otel_tracer_default.with_span/5
+       test/integration/otel_trace_propagation_test.exs:154: (test)
+
+
+
+  5) test NonceBloom validation with tracing (Cybernetic.Integration.OTELTracePropagationTest)
+     test/integration/otel_trace_propagation_test.exs:63
+     Message validation failed: :replay
+     code: OTEL.with_span "test.nonce_validation", %{"component" => "security"} do
+     stacktrace:
+       (cybernetic 0.1.0) lib/cybernetic/telemetry/otel.ex:223: anonymous fn/2 in Cybernetic.Telemetry.OTEL.do_with_span/3
+       (opentelemetry 1.6.0) /var/tmp/q30-build/deps/opentelemetry/src/otel_tracer_default.erl:47: :otel_tracer_default.with_span/5
+       test/integration/otel_trace_propagation_test.exs:64: (test)
+
+
+Finished in 0.09 seconds (0.00s async, 0.09s sync)
+5 tests, 5 failures
+[os_mon] cpu supervisor port (cpu_sup): Erlang has closed
+[os_mon] memory supervisor port (memsup): Erlang has closed

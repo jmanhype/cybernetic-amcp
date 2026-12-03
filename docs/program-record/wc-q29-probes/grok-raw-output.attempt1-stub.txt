@@ -1,0 +1,1 @@
+The design's arithmetic and the OTP fate story are both checkable against the provider retry clauses and `GenServer.call` exit semantics. I'll verify those against the excerpts and the tree at `2a5e070` before scoring each claim.

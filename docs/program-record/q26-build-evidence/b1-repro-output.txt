@@ -1,0 +1,7 @@
+=== b1_repro (pristine 2a5e070, unfixed) 2026-12-02T15:15:21Z ===
+memory_present=nil
+service_present=nil
+monitor_present_before=nil
+monitor_started=#PID<0.423.0>
+MONITOR_EXITED_AFTER_MS=4308
+EXIT_REASON={:noproc, {GenServer, :call, [Cybernetic.VSM.System4.Memory, :stats, 5000]}}

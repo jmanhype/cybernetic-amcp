@@ -1,0 +1,24 @@
+# Q-47 branch failure accounting — fix/q47-strike-integration-env off f31241b
+# Full suite on the branch tree: 1,481 tests, 3 failures, 27 excluded.
+# Attributable to the Q-47 diff: ZERO (canonical baseline failures-baseline-0.txt holds).
+
+test Error Handling AMQP connection failure triggers reconnection (Cybernetic.Integration.VSMPathTest)
+  CONTROLLED — documented load-order artifact (baseline-0: "function_exported? load-order
+  artifact"). Both Cybernetic.Transport.AMQP.Connection and
+  Cybernetic.Core.Transport.AMQP.Connection exist and export reconnect/0 (verified in
+  lib/); the assertion is false only when neither module is loaded yet. Pristine-tree
+  control under matched compile state reproduces the identical failure (pristine passed
+  its first run only because a full recompile had loaded the modules into the VM;
+  second, fully-compiled pristine run failed identically). Tree-identity: the Q-47 diff
+  touches nothing in the AMQP/transport path.
+
+test session validation under load concurrent authentications should not corrupt state (Cybernetic.Security.AuthConcurrencyTest)
+  CONTROLLED — documented load flake (baseline-0). Isolation re-run of the file on the
+  branch tree: passes.
+
+test transport path fires the s2.reserve_slot span with slot_reserved event (Cybernetic.VSM.System2.CoordinatorTransportDispatchTest)
+  CONTROLLED — Q-45's known order-dependence (baseline-0: "default seed may fail, seed 1
+  passes"). Isolation with --seed 1 on the branch tree: 10 tests, 0 failures.
+
+# Exclusions: 27, identical to the Q-42 merge run — the :requires_vsm_supervisor gate
+# still excludes in minimal test mode exactly as before (D5 bar).

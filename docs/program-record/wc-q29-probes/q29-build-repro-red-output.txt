@@ -1,0 +1,15 @@
+Q-29 build bar §11.1 — reproduction-red on pristine 2a5e070
+Run: 2026-12-02, /var/tmp/q29-build (pristine copy of 2a5e070 + scratch test only)
+Scratch test: test/cybernetic/vsm/system4/q29_repro_red_test.exs (build copy only, not committed)
+Delay stub: accepts, sleeps 6 s, responds 200; Anthropic base_url pointed at it; proxy env scrubbed (Q-27 G2).
+Assertions: external caller exits with nested {{:timeout, {GenServer, :call, _}}, {GenServer, :call, _}};
+captured Service pid dead; captured s4_provider_anthropic breaker pid dead.
+
+Result: 1 test, 0 failures — RED CONFIRMED (the defect reproduces exactly as designed).
+
+Tail of run output:
+Running ExUnit with seed: 794719, max_cases: 8
+Excluding tags: [:requires_otel_spans, :amqp_required, :requires_vsm_supervisor, :skip_if_no_api_keys]
+.
+Finished in 6.8 seconds (0.00s async, 6.8s sync)
+1 test, 0 failures

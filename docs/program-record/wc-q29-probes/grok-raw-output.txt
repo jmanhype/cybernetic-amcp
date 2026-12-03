@@ -1,0 +1,87 @@
+The design's arithmetic and the OTP kill-chain are the load-bearing claims. I'll re-derive both from the provider and breaker code at `2a5e070`, not from the write-up.
+
+The 194 s headline does not survive the retry clauses. The 5 s kill of the Service and its linked breakers does. Option B lengthens that fuse and leaves it armed.
+
+## Verdicts
+
+| # | Claim | Verdict | Why |
+|---|---|---|---|
+| C1 | `call/3` defaults to 5 000 ms, and the only `lib/` caller passes no timeout, so every provider attempt is caller-capped at 5 s. | **SURVIVES** | Excerpt `call/3` is `timeout \\ 5000` and `GenServer.call(..., timeout)`. `attempt_providers` calls `AdaptiveCircuitBreaker.call(name, fn -> ... end)` with no third argument. |
+| C2 | One attempt's worst case is 3 × (30 s + 30 s) + ≤14 s ≈ **194 s**; receive-hang-only ≈ **104 s**; mismatch **~21–39×**. | **REFUTED** | Those terms are not one path. See the re-derivation. 104 s adds 5xx sleeps to a path that does not sleep. 194 s is not a worst case. |
+| C3 | A full chain is ~13 min (4 × worst case) while the public call dies at 30 s. Three of the four budgets cannot be honoured; the smallest wins by killing processes. | **WEAKENED** | The 5 s cap fires inside `handle_call` and the public 30 s (`@default_timeout`) never gets a vote. The 13 min figure multiplies the bogus 194 s by four, and the fourth rule entry is `:ollama` (5 s / 60 s), which the design already excluded from the shared shape. Today the chain does not run: the first slow attempt exits `attempt_providers` before the next provider. |
+| C4 | The wrapped fun runs inside the breaker, so that process is stuck in `handle_call` for the whole attempt. | **SURVIVES** | `handle_call({:call, fun})` calls `execute_and_handle_result`, which does `result = fun.()`. No spawn. Mailbox of that breaker does not move until `fun.()` returns. |
+| C5 | While the attempt runs, the Service's `get_state` calls stall behind it and the `try/rescue` turns a timeout into `%{state: :closed, health_score: 1.0}`, so ordering silently degrades. | **REFUTED** | The Service is one GenServer. Ordering and `Breaker.call` are the same `handle_call`. It cannot be inside `GenServer.call` to the breaker and also reach `get_state`. The next `analyze` sits in the **Service** mailbox and only sorts after the breaker callback has already returned. Separately, `rescue` does not catch this failure. `GenServer.call` on timeout does `exit({:timeout, {GenServer, :call, _}})`. `rescue` catches exceptions only. The clause at the sort site is dead for timeout and for `{:noproc, _}`. A real `get_state` timeout kills the Service. It does not degrade the sort key. |
+| C6 | At 5 s the Service, mid-`handle_call({:analyze, …})`, terminates with `{:timeout, {GenServer, :call, _}}`. | **SURVIVES** | Nothing in `attempt_providers` catches the exit. An uncaught exit from `handle_call` terminates the GenServer. The reason on **that** process is the inner call's `{:timeout, {GenServer, :call, [breaker, …]}}`. "Raises" is the wrong verb (it is an exit), and the **external** `analyze_episode/1` caller does not see that bare shape. Elixir wraps the caller's exit as `{server_reason, {GenServer, :call, [Service, req, 30_000]}}`, i.e. `{{:timeout, {GenServer, :call, _}}, {GenServer, :call, _}}`. |
+| C7 | Breakers are `start_link`ed from `init/1`, do not trap exits, and the Service's exit kills all of them, including the one in `fun.()`. The attempt dies with its breaker. | **SURVIVES** | `init_circuit_breakers` calls `AdaptiveCircuitBreaker.start_link` in the Service process, so they are linked. No `Process.flag(:trap_exit, …)` in either module. An untrapped exit signal is not intercepted by the `catch :exit` around `fun.()` (that catches a local `exit/1` only). A process blocked in hackney's `receive` still dies. "All four" is the provider-rules census; the excerpt shows the loop over `providers`, not the map literal. |
+| C8 | No success/failure is recorded, and the late HTTPoison response lands in a dead process's mailbox. | **WEAKENED** | Recording survives as a claim: `handle_success` / `handle_failure` run only after `fun.()` returns, on the reply path. The process is killed first, so those counters do not move. The mailbox sentence is false. A dead pid has no mailbox. Synchronous `HTTPoison.post` is the breaker running hackney, not a late message to a corpse. The link kills the breaker before `{:reply, …}`. |
+| C9 | The supervisor restarts the Service, `init/1` rebuilds breakers at zero, and one slow provider wipes breaker memory. Without the link the breaker would finish, record, and drop the reply. | **WEAKENED** | The counterfactual is real OTP: `GenServer.call` timeout demonitors and exits the caller; it does not kill the callee; `{:reply, _, new_state}` records, then the reply to a dead caller is discarded. The link forecloses that. In-process counter loss on death holds. "Supervisor restarts" is not in the excerpts (no child spec, no `:permanent`/`:transient`, no max_restarts). `Memory.store` runs inside the fun **before** `analyze_episode`; that write is outside the breaker and survives the kill. "Total loss" is too big. |
+| C10 | `timeout_ms: 30_000` on `start_link` is not the call timeout. Ollama's 5 s/60 s still hits the same 5 s cap. | **SURVIVES** | `timeout_ms:` is a `start_link` argument. The call timeout is the third argument of `call/3`. Ollama is reached only through `attempt_providers`'s `Breaker.call` with the default. |
+| C11 | The Router path does not use the breaker, so this fix does not cover it. | **SURVIVES** | No router source in the excerpts, and nothing in the Service/breaker excerpts contradicts the split. The provider hang still exists for any caller that invokes `analyze_episode` on the module directly. |
+| C12 | Option B fixes the defect. C is the better architecture but should be declined because it re-opens the Q-27 throw/exit/raise seam. | **REFUTED** | B keeps `fun.()` inside the linked breaker's `handle_call` and only passes a bigger integer. Any overrun still exits the Service and still kills every breaker. The Q-27 catch is already the regression lock; using it as a reason to keep the kill is sunk cost. C as written also overclaims: a Service-side `GenServer.call` timeout still exits the Service, and the `start_link` children still die, unless v2 catches that exit or stops parenting the breakers from the Service. |
+| C13 | If the public 30 s stays, the same defect survives one level up: the API caller exits at 30 s while the Service works on. | **WEAKENED** | The caller does exit. `analyze_episode/1` and `route_episode/1` catch only `:exit, {:noproc, _}`. A client timeout is a monitor expiry, not a link: the Service keeps running, the breaker **does** record, the reply is discarded. That is a wedged Service mailbox and dead clients, not the C7 state wipe. Calling it the same defect is wrong. |
+| C14 | D5: leave Retry-After uncapped; the attempt budget is a caller-side cap and the sleep is merely provider-side. | **REFUTED** | The sleep is inside `fun.()` inside the capped `GenServer.call` (`:timer.sleep(get_retry_delay(response))` on every 429, including the last, before the `retries_left == 0` clause). If the sleep exceeds the cap, the cap is the original bug. |
+| C15 | D4: keep the 5 s default and document it. | **WEAKENED** | The default is what this bug is. The only current `lib/` caller can pass a timeout and the next caller that does not will reintroduce C6–C7. A moduledoc warning does not change `timeout \\ 5000`. |
+| C16 | A 6 s accept-and-sleep stub proves the defect, and the same stub under a 10 s budget proves the fix, including "outcome recorded." | **WEAKENED** | A socket held for 6 s will trip the 5 s call and can kill the Service and the linked breakers. It proves nothing about retries, backoff, 429, or the public 30 s (6 < 30), so the green test stays green if D3 is skipped. "Receives the `{:timeout}` exit" is the wrong pattern for the external caller (C6). "The Service is dead" races a supervisor restart of the registered name. A stub that closes produces `%HTTPoison.Error{reason: :closed}`, which is the non-retry clause, so the green test never enters the loop the census is about. |
+| C17 | Option D (shrink provider timeouts to fit 5 s) is the wrong direction. Do not default any of these calls to `:infinity`. | **SURVIVES** | Real calls outlive 5 s, so fitting the breaker by shrinking the provider fails closed. `:infinity` on this `GenServer.call` wedges the Service and the breaker with no signal. Both constraints stand. |
+
+## Arithmetic re-derivation
+
+Phase timers do not add the way §2 adds them.
+
+- HTTPoison `:timeout` is hackney `connect_timeout`. Hackney reports that expiry as `:connect_timeout`. `recv_timeout` expiry is `:timeout`. (HTTPoison issue #215, maintainer's distinction; HTTPoison puts the hackney atom on `%HTTPoison.Error{reason:}` unchanged.)
+- `recv_timeout` is the timeout on each receive, not a deadline for the response. A peer that dribbles faster than 30 s never produces `:timeout`. That attempt is unbounded.
+- "Accepts, stalls, then dribbles" is not 60 s. A fast accept plus silence is ~30 s and then `:timeout`. Dribble after that never happens, because the socket already failed. Dribble instead of silence does not fail.
+
+Retry predicates in `make_request_with_retry/5`, start argument `3` (three HTTP tries, then the `0` clause returns `{:error, :max_retries_exceeded}` with no request):
+
+| Outcome | Sleep | Retries |
+|---|---|---|
+| `%HTTPoison.Error{reason: :timeout}` (recv) | none | yes, immediate |
+| `%HTTPoison.Error{reason: :connect_timeout}` and every other reason (`:closed`, `:checkout_timeout`, `:proxy_error`, `:econnrefused`, …) | none | **no**. One attempt, then `{:error, {:network_error, reason}}` |
+| status ≥ 500 | `exponential_backoff(4 - retries_left)` = 2 s, then 4 s, then 8 s | yes |
+| 429 | `get_retry_delay/1`, default 1 s, **no cap**, three sleeps (the sleep runs before the recursive call, including the one that lands on the `0` clause) | yes |
+| other status, including 408 | none | **no** |
+
+`exponential_backoff/1` itself is `min(1000 * 2^attempt, 30_000) |> round()`. For attempts 1, 2, 3 that is 2 000 + 4 000 + 8 000 = 14 000. That sum is real. It is attached only to the 5xx clause.
+
+Bounded durations for one Anthropic-shaped call:
+
+- Connect blackhole: **30 s**, once. Not retried. Not 3 × 30 s.
+- Receive-hang: **3 × 30 s = 90 s**, no backoff. The design's 104 s is 90 + 14 taken from the wrong clause.
+- Adversarial stack on the retryable error (connect succeeds at the 30 s deadline, then silence for 30 s, three times): **180 s**, still no backoff. This is the upper bound of the `:timeout` path, not the normal one.
+- 5xx, same stacked arrival, then the three backoffs: **180 + 14 = 194 s**. This is the only way to print 194, and it is the 5xx path. §2 attaches it to "timeout + recv_timeout + backoff" as if they co-occurred on a timeout.
+- 429: **3 × (time-to-status) + 3 × Retry-After**. Default 1 s sleeps sit under 194 s. A server-named Retry-After does not. Three of them still do not. Outside the headline.
+- Dribble: **no finite bound.**
+- Other 4xx / non-`:timeout` errors: **one** attempt.
+
+Against a 5 s call cap the honest bounded ratios are **6×** (connect blackhole), **18×** (receive-hang), **36×** (stacked `:timeout` retries), **~39×** (stacked 5xx plus backoff). The published 21–39× pair (104/5 and 194/5) matches none of those. The true worst case is unbounded, so the mismatch factor is not a finite 39×.
+
+Chain: `:general` and `:fast` list four providers, the last being `:ollama` (`timeout` 5_000, `recv_timeout` 60_000). No Ollama retry function is in the excerpts, so 4 × 194 s ≈ 13 min is not a derivation. Three shared-shape receive-hangs are 270 s before Ollama is even called. Latent only: the 5 s exit aborts the walk on the first slow provider.
+
+## Option B vs Option C
+
+Reject B.
+
+B does not make the kill unreachable. It passes a ~200 s integer into the same `GenServer.call` and leaves the breakers `start_link`ed from `init/1` with no `trap_exit`. The budget B wants to derive, `attempts × (timeout + recv_timeout) + backoff`, is the formula C2 just got wrong, ignores the `:timeout` / `:connect_timeout` split, ignores Ollama's 60 s recv, and ignores uncapped Retry-After and dribble. D5 then says to accept the overrun. An overrun is C6–C7 again: Service exit, all breaker memory gone.
+
+What a caller of `analyze_episode/1` gets under B:
+
+- Public timeout left at 30 s (D3 deferred): at 30 s the **client** exits. `catch :noproc` does not match. The Service does not die. The in-flight attempt runs on, records, and the reply is dropped. Every `analyze_episode` and `route_episode` behind it shares that one mailbox and dies on its own 30 s timer while queued. Breaker state survives. That is a different outage from today, and it is still an outage.
+- Public timeout raised to a chain budget: the client blocks for the whole worst case. One slow `:general` chain occupies the only Service process for minutes, so routing stalls behind it. If Retry-After or a dribble exceeds the guess, both the Service and the client die and the breakers come back at zero.
+
+C is the right direction and the sketch does not yet earn it. "A caller that times out no longer kills anything" is false while the caller is the Service, the Service does not catch the exit, and the breakers are linked children of the Service. A task around `fun.()` does not change that. The Q-27 seam is a captured contract (`rescue` / `catch :exit` / `catch :throw, {:error, reason}`), not a reason to keep executing HTTP inside `handle_call`. v2 can pick C only if the task supervision, the Service's `catch :exit` on the breaker call, and the breaker parent are specified so a timeout records the outcome and leaves the other three breakers' counters in place.
+
+A vs B is one design: same kill, different literal. D2's "derived so it cannot drift" is false if the number is a second copy of `30_000` in config while the providers keep their own.
+
+## Gates for v2
+
+1. Recompute every duration from the clauses above. Connect expiry (`:connect_timeout`) is one shot. Recv expiry (`:timeout`) retries with no sleep. Backoff is 5xx only (2+4+8 s). 429 is three sleeps with no cap. `recv_timeout` is inactivity. Publish no single "worst case" that mixes those paths.
+2. Put a real deadline around the provider call, covering connect, recv, 5xx backoff, and Retry-After, charged against time already spent. A GenServer timeout that is shorter than the work it wraps is the defect, not a policy. Confirm the reason atoms on the locked HTTPoison/hackney versions.
+3. Include Ollama's 5_000/60_000 and its actual retry function in the same table. Do not multiply the Anthropic shape by `@provider_rules` length.
+4. Do not use `rescue` to absorb `GenServer.call`. Any fallback around `get_state` or `call` has to be `catch :exit`.
+5. State who calls `get_state` while a fun is in flight. The Service cannot. Drop the silent-degrade claim, or name a real second process.
+6. The approved design has to keep the Service process and the other breakers alive when one attempt overruns, and it has to record that attempt. A larger timeout that still runs `fun.()` inside the linked breaker does not pass this gate. If the design is C: name the task's supervisor, catch the Service's call exit, and stop implying a task alone unlinks the breakers. Preserve the Q-27 reply shapes under test, without using that as a reason to skip the structural fix.
+7. Treat the public 30 s as its own mode (client dies, Service continues, counters update, `route_episode` queues behind the same process), not as "Q-29 one level up." The public functions today turn only `{:noproc, _}` into a tuple.
+8. One source of truth for the time budget. Do not reuse the existing `budget:` option passed into `module.analyze_episode` (that argument is already on the provider call).
+9. Tests, or no build: red case on pristine `2a5e070` matches the nested external exit and monitors the specific pids, so a restart cannot flake "process is dead." Green case must exceed the **public** timeout, not just 6 s against 5 s, and show the Service pid and all breaker pids still alive with the counter moved. A separate case must exceed the proposed budget via Retry-After or a stall and still not wipe the other breakers. Q-27 tests staying green is required and does not prove any of that. A 6 s stub that closes exercises `:closed`, which does not retry.
+10. Cite the Service child spec before claiming a restart zeroes state. Account for `Memory.store` already having run. No `:infinity` default, no shrinking provider timeouts to 5 s, no Router edits, no change to the exhausted-chain error.

@@ -1,0 +1,8 @@
+Error (server_error): gemini-3.1-pro-preview is currently experiencing high demand, spikes in demand are usually temporary. Please try again later.
+HTTP status: 503
+Fix:
+  - The server failed to process the request — retry after a short delay
+Details:
+  {
+    "code": "service_unavailable"
+  }

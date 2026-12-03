@@ -1,0 +1,364 @@
+     warning: function format_chat_response/1 is unused
+     │
+ 173 │   defp format_chat_response(result), do: format_generate_response(result)
+     │        ~
+     │
+     └─ lib/cybernetic/vsm/system4/providers/req_llm_provider.ex:173:8: Cybernetic.VSM.System4.Providers.ReqLLMProvider (module)
+
+     warning: function format_analyze_response/1 is unused
+     │
+ 161 │   defp format_analyze_response(result), do: format_generate_response(result)
+     │        ~
+     │
+     └─ lib/cybernetic/vsm/system4/providers/req_llm_provider.ex:161:8: Cybernetic.VSM.System4.Providers.ReqLLMProvider (module)
+
+    warning: got "@impl true" for function chat/2 but no behaviour specifies such callback. The known callbacks are:
+
+      * Cybernetic.VSM.System4.LLMProvider.analyze_episode/2 (function)
+      * Cybernetic.VSM.System4.LLMProvider.capabilities/0 (function)
+      * Cybernetic.VSM.System4.LLMProvider.embed/2 (function)
+      * Cybernetic.VSM.System4.LLMProvider.generate/2 (function)
+      * Cybernetic.VSM.System4.LLMProvider.health_check/0 (function)
+
+    │
+ 91 │   def chat(messages, opts \\ []) do
+    │   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    │
+    └─ lib/cybernetic/vsm/system4/providers/req_llm_provider.ex:91: Cybernetic.VSM.System4.Providers.ReqLLMProvider (module)
+
+    warning: nil.load/2 is undefined (module nil is not available or is yet to be defined)
+    │
+ 43 │       impl -> impl.load(bytes, Keyword.merge(@default_limits, opts))
+    │                    ~
+    │
+    └─ lib/cybernetic/edge/wasm/validator.ex:43:20: Cybernetic.Edge.WASM.Validator.load/2
+
+    warning: nil.validate/3 is undefined (module nil is not available or is yet to be defined)
+    │
+ 58 │         res = impl.validate(instance, message, Keyword.merge(@default_limits, opts))
+    │                    ~
+    │
+    └─ lib/cybernetic/edge/wasm/validator.ex:58:20: Cybernetic.Edge.WASM.Validator.validate/3
+
+     warning: the following clause will never match:
+
+         {:error, reason}
+
+     because it attempts to match on the result of:
+
+         Cybernetic.VSM.System5.SOPShim.from_s4(episode, res)
+
+     which has type:
+
+         dynamic({:ok, term()})
+
+     typing violation found at:
+     │
+ 131 │         {:error, reason} ->
+     │         ~~~~~~~~~~~~~~~~~~~
+     │
+     └─ lib/cybernetic/vsm/system4/llm_bridge.ex:131: Cybernetic.VSM.System4.LLMBridge.notify_sop_engine/2
+
+     warning: function simulate_vsm_fluctuation/0 is unused
+     │
+ 497 │   defp simulate_vsm_fluctuation do
+     │        ~
+     │
+     └─ lib/cybernetic/edge/gateway/home_live.ex:497:8: Cybernetic.Edge.Gateway.HomeLive (module)
+
+     warning: function log_class/1 is unused
+     │
+ 502 │   defp log_class(line) do
+     │        ~
+     │
+     └─ lib/cybernetic/edge/gateway/home_live.ex:502:8: Cybernetic.Edge.Gateway.HomeLive (module)
+
+     warning: function initial_vsm_states/0 is unused
+     │
+ 487 │   defp initial_vsm_states do
+     │        ~
+     │
+     └─ lib/cybernetic/edge/gateway/home_live.ex:487:8: Cybernetic.Edge.Gateway.HomeLive (module)
+
+     warning: variable "default" is unused (if the variable is not meant to be used, prefix it with an underscore)
+     │
+ 514 │   defp resolve_value(value, default) when is_binary(value) and value != "", do: value
+     │                             ~~~~~~~
+     │
+     └─ lib/cybernetic/vsm/system4/providers/openai.ex:514:29: Cybernetic.VSM.System4.Providers.OpenAI.resolve_value/2
+
+     warning: default values for the optional arguments in fetch_all_pages/3 are never used
+     │
+ 262 │   defp fetch_all_pages(state, post_type, extra_params \\ []) do
+     │        ~
+     │
+     └─ lib/cybernetic/content/connectors/wordpress.ex:262:8: Cybernetic.Content.Connectors.WordPress (module)
+
+     warning: clauses with the same name and arity (number of arguments) should be grouped together, "def handle_info/2" was previously defined (lib/cybernetic/intelligence/crdt/belief_set.ex:469)
+     │
+ 535 │   def handle_info({:belief_delta, %{node_id: from_node}, _audience}, state)
+     │       ~
+     │
+     └─ lib/cybernetic/intelligence/crdt/belief_set.ex:535:7
+
+     warning: clauses with the same name and arity (number of arguments) should be grouped together, "def handle_call/3" was previously defined (lib/cybernetic/vsm/system2/coordinator.ex:56)
+     │
+ 119 │   def handle_call({:reserve_slot, topic}, _from, state) do
+     │       ~
+     │
+     └─ lib/cybernetic/vsm/system2/coordinator.ex:119:7
+
+     warning: variable "meta" is unused (if the variable is not meant to be used, prefix it with an underscore)
+     │
+ 123 │           [{^sop_id, cur, meta}] ->
+     │                           ~
+     │
+     └─ lib/cybernetic/vsm/system5/sop_engine.ex:123:27: Cybernetic.VSM.System5.SOPEngine.handle_call/3
+
+     warning: clauses with the same name and arity (number of arguments) should be grouped together, "defp perform_operation/3" was previously defined (lib/cybernetic/mcp/tools/database_tool.ex:144)
+     │
+ 240 │   defp perform_operation("analyze", params, _context) do
+     │        ~
+     │
+     └─ lib/cybernetic/mcp/tools/database_tool.ex:240:8
+
+     warning: function format_query_error/1 is unused
+     │
+ 581 │   defp format_query_error(%Postgrex.Error{postgres: %{code: _code, message: _msg}}) do
+     │        ~
+     │
+     └─ lib/cybernetic/mcp/tools/database_tool.ex:581:8: Cybernetic.MCP.Tools.DatabaseTool (module)
+
+    warning: module attribute @read_only_enforced was set but never used
+    │
+ 21 │   @read_only_enforced Application.compile_env(:cybernetic, :database_tool)[:read_only_enforced] !=
+    │   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    │
+    └─ lib/cybernetic/mcp/tools/database_tool.ex:21: Cybernetic.MCP.Tools.DatabaseTool (module)
+
+You have configured application :req_anthropic in your configuration file,
+but the application is not available.
+
+This usually means one of:
+
+  1. You have not added the application as a dependency in a mix.exs file.
+
+  2. You are configuring an application that does not really exist.
+
+Please ensure :req_anthropic exists or remove the configuration.
+
+19:07:16.871 [notice]     :alarm_handler: {:set, {:system_memory_high_watermark, []}}
+19:07:17.370 [debug] JidoKeys.Server loaded 56 configuration variables
+19:07:17.735 [debug] Provider registry initialized with 47 providers (6 with modules, 41 metadata-only)
+19:07:18.214 [info] Loading 121 CA(s) from :otp store
+19:07:18.223 [info] Starting in minimal test mode - only essential services
+19:07:18.291 [info] JWKSCache started with 300000ms TTL
+19:07:18.292 [info] LockoutStore started, owning :auth_lockouts
+19:07:18.919 [info] AuthManager started with JWT auth and RBAC
+19:07:18.920 [info] S3 RateLimiter initialized with budgets: [:api_gateway, :mcp_tools, :s4_llm, :s5_policy]
+test gate: :skip_if_no_api_keys excluded — no ANTHROPIC_API_KEY, OPENAI_API_KEY or TOGETHER_API_KEY is set in the environment
+test gate: :requires_vsm_supervisor excluded — Cybernetic.VSM.Supervisor is not running (minimal test mode; the full tree boots under config/integration.exs)
+test gate: :amqp_required excluded — RabbitMQ not available at localhost:5672
+test gate: :requires_otel_spans excluded — Cybernetic.Telemetry.OTEL.with_span/3 does not wrap its block in a span in this build (:otel_tracer.current_span_ctx/0 is :undefined inside the block)
+19:07:19.021 [info] Registered 6 builtin MCP tools
+19:07:19.022 [info] MCP Registry ready with builtin tools
+Running ExUnit with seed: 99981, max_cases: 8
+Excluding tags: [:requires_otel_spans, :amqp_required, :requires_vsm_supervisor, :skip_if_no_api_keys]
+
+
+
+  1) test total provider failure returns {:error, "No providers available"} as a value and every process lives (Cybernetic.VSM.System4.ServiceNetworkErrorTest)
+     test/cybernetic/vsm/system4/service_network_error_test.exs:60
+     ** (exit) exited in: GenServer.call(Cybernetic.VSM.System4.Service, {:analyze, %Cybernetic.VSM.System4.Episode{id: "186c10062d7175c9c114877d0b37b7b6", kind: :classification, title: "q27 closed-port analysis", context: %{}, data: %{}, metadata: %{}, priority: :normal, created_at: ~U[2026-11-30 19:07:19.629132Z], source_system: :unknown}, []}, 30000)
+         ** (EXIT) bad return value: {:error, {:network_error, :econnrefused}}
+     code: assert {:error, "No providers available"} = Service.analyze_episode(episode)
+     stacktrace:
+       (elixir 1.18.4) lib/gen_server.ex:1128: GenServer.call/3
+       (cybernetic 0.1.0) lib/cybernetic/vsm/system4/service.ex:67: Cybernetic.VSM.System4.Service.analyze_episode/2
+       test/cybernetic/vsm/system4/service_network_error_test.exs:66: (test)
+
+     The following output was logged:
+     19:07:19.616 [info] S4 Memory service initialized
+     19:07:19.622 [info] Adaptive circuit breaker 's4_provider_openai' initialized
+     19:07:19.623 [info] Started circuit breaker for S4 provider: openai
+     19:07:19.623 [info] Adaptive circuit breaker 's4_provider_anthropic' initialized
+     19:07:19.623 [info] Started circuit breaker for S4 provider: anthropic
+     19:07:19.623 [info] S4 Service initialized with providers: [:openai, :anthropic]
+     19:07:19.675 [error] GenServer Cybernetic.VSM.System4.Memory terminating
+     ** (FunctionClauseError) no function clause matching in Cybernetic.Intelligence.Embeddings.embed/2
+         (cybernetic 0.1.0) lib/cybernetic/intelligence/embeddings.ex:57: Cybernetic.Intelligence.Embeddings.embed(%{}, [])
+         (cybernetic 0.1.0) lib/cybernetic/vsm/system4/memory.ex:346: Cybernetic.VSM.System4.Memory.entry_embedding/1
+         (cybernetic 0.1.0) lib/cybernetic/vsm/system4/memory.ex:139: Cybernetic.VSM.System4.Memory.handle_cast/2
+         (stdlib 6.2.2) gen_server.erl:2371: :gen_server.try_handle_cast/3
+         (stdlib 6.2.2) gen_server.erl:2433: :gen_server.handle_msg/6
+         (stdlib 6.2.2) proc_lib.erl:329: :proc_lib.init_p_do_apply/3
+     Last message: {:"$gen_cast", {:store, "186c10062d7175c9c114877d0b37b7b6", :user, %{}, %{}}}
+     State: %Cybernetic.VSM.System4.Memory{table: :s4_memory, contexts: %{}, embeddings_cache: %{}, stats: %{total_tokens: 0, total_entries: 0, cache_hits: 0, cache_misses: 0}}
+     19:07:19.702 [info] S4 Memory service initialized
+     19:07:19.723 [error] HTTP request failed: :econnrefused
+     19:07:19.724 [error] Anthropic API request failed: {:network_error, :econnrefused}
+     19:07:19.724 [error] GenServer {Cybernetic.Core.Resilience.AdaptiveCircuitBreaker.Registry, :s4_provider_anthropic} terminating
+     ** (stop) bad return value: {:error, {:network_error, :econnrefused}}
+     Last message (from Cybernetic.VSM.System4.Service): {:call, #Function<0.114375900/0 in Cybernetic.VSM.System4.Service.attempt_providers/4>}
+     State: %Cybernetic.Core.Resilience.AdaptiveCircuitBreaker{name: :s4_provider_anthropic, state: :closed, failure_count: 0, success_count: 0, last_failure_time: nil, timeout_ms: 30000, failure_threshold: 3, success_threshold: 2, health_score: 1.0, health_decay: 0.95, adaptation_rate: 0.1, failure_history: {[], []}, success_history: {[], []}, adaptive_threshold: 3, recovery_timer: nil, recovery_deadline: nil, transition_ref: nil}
+     Client Cybernetic.VSM.System4.Service is alive
+     
+         (stdlib 6.2.2) gen.erl:260: :gen.do_call/4
+         (elixir 1.18.4) lib/gen_server.ex:1125: GenServer.call/3
+         (cybernetic 0.1.0) lib/cybernetic/vsm/system4/service.ex:319: Cybernetic.VSM.System4.Service.attempt_providers/4
+         (cybernetic 0.1.0) lib/cybernetic/vsm/system4/service.ex:123: Cybernetic.VSM.System4.Service.handle_call/3
+         (stdlib 6.2.2) gen_server.erl:2381: :gen_server.try_handle_call/4
+         (stdlib 6.2.2) gen_server.erl:2410: :gen_server.handle_msg/6
+         (stdlib 6.2.2) proc_lib.erl:329: :proc_lib.init_p_do_apply/3
+     
+.
+
+  2) test a throw from a half-open probe is recorded as a failure and the breaker lives (Cybernetic.Core.Resilience.AdaptiveCircuitBreakerTest)
+     test/cybernetic/core/resilience/adaptive_circuit_breaker_test.exs:348
+     ** (exit) exited in: GenServer.call({:via, Registry, {Cybernetic.Core.Resilience.AdaptiveCircuitBreaker.Registry, :breaker_test_37}}, {:call, #Function<8.115772275/0 in Cybernetic.Core.Resilience.AdaptiveCircuitBreakerTest."test a throw from a half-open probe is recorded as a failure and the breaker lives"/1>}, 5000)
+         ** (EXIT) bad return value: {:error, {:network_error, :stubbed}}
+     code: AdaptiveCircuitBreaker.call(breaker, fn ->
+     stacktrace:
+       (elixir 1.18.4) lib/gen_server.ex:1128: GenServer.call/3
+       test/cybernetic/core/resilience/adaptive_circuit_breaker_test.exs:359: (test)
+
+     The following output was logged:
+     19:07:19.782 [info] Adaptive circuit breaker 'breaker_test_37' initialized
+     19:07:19.782 [warning] Circuit breaker 'breaker_test_37' recorded failure: %RuntimeError{message: "boom"}
+     19:07:19.782 [warning] Circuit breaker 'breaker_test_37' opening (failures: 1)
+     19:07:19.783 [debug] S3 ControlSupervisor not available for circuit breaker notification
+     19:07:19.883 [info] Circuit breaker 'breaker_test_37' transitioning to half-open
+     19:07:19.883 [error] GenServer {Cybernetic.Core.Resilience.AdaptiveCircuitBreaker.Registry, :breaker_test_37} terminating
+     ** (stop) bad return value: {:error, {:network_error, :stubbed}}
+     Last message (from #PID<0.506.0>): {:call, #Function<8.115772275/0 in Cybernetic.Core.Resilience.AdaptiveCircuitBreakerTest."test a throw from a half-open probe is recorded as a failure and the breaker lives"/1>}
+     State: %Cybernetic.Core.Resilience.AdaptiveCircuitBreaker{name: :breaker_test_37, state: :half_open, failure_count: 1, success_count: 0, last_failure_time: -576460747156, timeout_ms: 100, failure_threshold: 1, success_threshold: 3, health_score: 0.8, health_decay: 0.95, adaptation_rate: 0.1, failure_history: {[-576460747156], []}, success_history: {[], []}, adaptive_threshold: 1, recovery_timer: nil, recovery_deadline: nil, transition_ref: nil}
+     Client #PID<0.506.0> is alive
+     
+         (stdlib 6.2.2) gen.erl:260: :gen.do_call/4
+         (elixir 1.18.4) lib/gen_server.ex:1125: GenServer.call/3
+         test/cybernetic/core/resilience/adaptive_circuit_breaker_test.exs:359: Cybernetic.Core.Resilience.AdaptiveCircuitBreakerTest."test a throw from a half-open probe is recorded as a failure and the breaker lives"/1
+         (ex_unit 1.18.4) lib/ex_unit/runner.ex:511: ExUnit.Runner.exec_test/2
+         (ex_unit 1.18.4) lib/ex_unit/capture_log.ex:113: ExUnit.CaptureLog.with_log/2
+         (ex_unit 1.18.4) lib/ex_unit/runner.ex:460: anonymous fn/3 in ExUnit.Runner.maybe_capture_log/3
+         (stdlib 6.2.2) timer.erl:595: :timer.tc/2
+         (ex_unit 1.18.4) lib/ex_unit/runner.ex:433: anonymous fn/6 in ExUnit.Runner.spawn_test_monitor/4
+     
+
+
+  3) test a thrown non-error value is recorded as a failure and replied as {:error, {:throw, value}} (Cybernetic.Core.Resilience.AdaptiveCircuitBreakerTest)
+     test/cybernetic/core/resilience/adaptive_circuit_breaker_test.exs:308
+     ** (exit) exited in: GenServer.call({:via, Registry, {Cybernetic.Core.Resilience.AdaptiveCircuitBreaker.Registry, :breaker_test_164}}, {:call, #Function<10.115772275/0 in Cybernetic.Core.Resilience.AdaptiveCircuitBreakerTest."test a thrown non-error value is recorded as a failure and replied as {:error, {:throw, value}}"/1>}, 5000)
+         ** (EXIT) bad return value: :hello
+     code: AdaptiveCircuitBreaker.call(breaker, fn -> throw(:hello) end)
+     stacktrace:
+       (elixir 1.18.4) lib/gen_server.ex:1128: GenServer.call/3
+       test/cybernetic/core/resilience/adaptive_circuit_breaker_test.exs:313: (test)
+
+     The following output was logged:
+     19:07:19.891 [info] Adaptive circuit breaker 'breaker_test_164' initialized
+     19:07:19.892 [error] GenServer {Cybernetic.Core.Resilience.AdaptiveCircuitBreaker.Registry, :breaker_test_164} terminating
+     ** (stop) bad return value: :hello
+     Last message (from #PID<0.519.0>): {:call, #Function<10.115772275/0 in Cybernetic.Core.Resilience.AdaptiveCircuitBreakerTest."test a thrown non-error value is recorded as a failure and replied as {:error, {:throw, value}}"/1>}
+     State: %Cybernetic.Core.Resilience.AdaptiveCircuitBreaker{name: :breaker_test_164, state: :closed, failure_count: 0, success_count: 0, last_failure_time: nil, timeout_ms: 60000, failure_threshold: 5, success_threshold: 3, health_score: 1.0, health_decay: 0.95, adaptation_rate: 0.1, failure_history: {[], []}, success_history: {[], []}, adaptive_threshold: 5, recovery_timer: nil, recovery_deadline: nil, transition_ref: nil}
+     Client #PID<0.519.0> is alive
+     
+         (stdlib 6.2.2) gen.erl:260: :gen.do_call/4
+         (elixir 1.18.4) lib/gen_server.ex:1125: GenServer.call/3
+         test/cybernetic/core/resilience/adaptive_circuit_breaker_test.exs:313: Cybernetic.Core.Resilience.AdaptiveCircuitBreakerTest."test a thrown non-error value is recorded as a failure and replied as {:error, {:throw, value}}"/1
+         (ex_unit 1.18.4) lib/ex_unit/runner.ex:511: ExUnit.Runner.exec_test/2
+         (ex_unit 1.18.4) lib/ex_unit/capture_log.ex:113: ExUnit.CaptureLog.with_log/2
+         (ex_unit 1.18.4) lib/ex_unit/runner.ex:460: anonymous fn/3 in ExUnit.Runner.maybe_capture_log/3
+         (stdlib 6.2.2) timer.erl:595: :timer.tc/2
+         (ex_unit 1.18.4) lib/ex_unit/runner.ex:433: anonymous fn/6 in ExUnit.Runner.spawn_test_monitor/4
+     
+
+
+  4) test a thrown {:error, reason} is unwrapped verbatim, recorded as a failure, and the breaker lives (Cybernetic.Core.Resilience.AdaptiveCircuitBreakerTest)
+     test/cybernetic/core/resilience/adaptive_circuit_breaker_test.exs:292
+     ** (exit) exited in: GenServer.call({:via, Registry, {Cybernetic.Core.Resilience.AdaptiveCircuitBreaker.Registry, :breaker_test_8162}}, {:call, #Function<12.115772275/0 in Cybernetic.Core.Resilience.AdaptiveCircuitBreakerTest."test a thrown {:error, reason} is unwrapped verbatim, recorded as a failure, and the breaker lives"/1>}, 5000)
+         ** (EXIT) bad return value: {:error, {:network_error, :stubbed}}
+     code: AdaptiveCircuitBreaker.call(breaker, fn ->
+     stacktrace:
+       (elixir 1.18.4) lib/gen_server.ex:1128: GenServer.call/3
+       test/cybernetic/core/resilience/adaptive_circuit_breaker_test.exs:297: (test)
+
+     The following output was logged:
+     19:07:19.897 [info] Adaptive circuit breaker 'breaker_test_8162' initialized
+     19:07:19.897 [error] GenServer {Cybernetic.Core.Resilience.AdaptiveCircuitBreaker.Registry, :breaker_test_8162} terminating
+     ** (stop) bad return value: {:error, {:network_error, :stubbed}}
+     Last message (from #PID<0.532.0>): {:call, #Function<12.115772275/0 in Cybernetic.Core.Resilience.AdaptiveCircuitBreakerTest."test a thrown {:error, reason} is unwrapped verbatim, recorded as a failure, and the breaker lives"/1>}
+     State: %Cybernetic.Core.Resilience.AdaptiveCircuitBreaker{name: :breaker_test_8162, state: :closed, failure_count: 0, success_count: 0, last_failure_time: nil, timeout_ms: 60000, failure_threshold: 5, success_threshold: 3, health_score: 1.0, health_decay: 0.95, adaptation_rate: 0.1, failure_history: {[], []}, success_history: {[], []}, adaptive_threshold: 5, recovery_timer: nil, recovery_deadline: nil, transition_ref: nil}
+     Client #PID<0.532.0> is alive
+     
+         (stdlib 6.2.2) gen.erl:260: :gen.do_call/4
+         (elixir 1.18.4) lib/gen_server.ex:1125: GenServer.call/3
+         test/cybernetic/core/resilience/adaptive_circuit_breaker_test.exs:297: Cybernetic.Core.Resilience.AdaptiveCircuitBreakerTest."test a thrown {:error, reason} is unwrapped verbatim, recorded as a failure, and the breaker lives"/1
+         (ex_unit 1.18.4) lib/ex_unit/runner.ex:511: ExUnit.Runner.exec_test/2
+         (ex_unit 1.18.4) lib/ex_unit/capture_log.ex:113: ExUnit.CaptureLog.with_log/2
+         (ex_unit 1.18.4) lib/ex_unit/runner.ex:460: anonymous fn/3 in ExUnit.Runner.maybe_capture_log/3
+         (stdlib 6.2.2) timer.erl:595: :timer.tc/2
+         (ex_unit 1.18.4) lib/ex_unit/runner.ex:433: anonymous fn/6 in ExUnit.Runner.spawn_test_monitor/4
+     
+......
+
+  5) test an unknown message is logged and ignored, not a FunctionClauseError death (Cybernetic.Core.Resilience.AdaptiveCircuitBreakerTest)
+     test/cybernetic/core/resilience/adaptive_circuit_breaker_test.exs:370
+     Expected truthy, got false
+     code: assert Process.alive?(pid)
+     arguments:
+
+         # 1
+         #PID<0.625.0>
+
+     stacktrace:
+       test/cybernetic/core/resilience/adaptive_circuit_breaker_test.exs:383: (test)
+
+     The following output was logged:
+     19:07:19.915 [info] Adaptive circuit breaker 'breaker_test_677' initialized
+     19:07:19.915 [error] GenServer {Cybernetic.Core.Resilience.AdaptiveCircuitBreaker.Registry, :breaker_test_677} terminating
+     ** (FunctionClauseError) no function clause matching in Cybernetic.Core.Resilience.AdaptiveCircuitBreaker.handle_info/2
+         (cybernetic 0.1.0) lib/cybernetic/core/resilience/adaptive_circuit_breaker.ex:229: Cybernetic.Core.Resilience.AdaptiveCircuitBreaker.handle_info({:telemetry_event, [:cybernetic, :s4, :anthropic, :request], %{}, %{}}, %Cybernetic.Core.Resilience.AdaptiveCircuitBreaker{name: :breaker_test_677, state: :closed, failure_count: 0, success_count: 0, last_failure_time: nil, timeout_ms: 60000, failure_threshold: 5, success_threshold: 3, health_score: 1.0, health_decay: 0.95, adaptation_rate: 0.1, failure_history: {[], []}, success_history: {[], []}, adaptive_threshold: 5, recovery_timer: nil, recovery_deadline: nil, transition_ref: nil})
+         (stdlib 6.2.2) gen_server.erl:2345: :gen_server.try_handle_info/3
+         (stdlib 6.2.2) gen_server.erl:2433: :gen_server.handle_msg/6
+         (stdlib 6.2.2) proc_lib.erl:329: :proc_lib.init_p_do_apply/3
+     Last message: {:telemetry_event, [:cybernetic, :s4, :anthropic, :request], %{}, %{}}
+     State: %Cybernetic.Core.Resilience.AdaptiveCircuitBreaker{name: :breaker_test_677, state: :closed, failure_count: 0, success_count: 0, last_failure_time: nil, timeout_ms: 60000, failure_threshold: 5, success_threshold: 3, health_score: 1.0, health_decay: 0.95, adaptation_rate: 0.1, failure_history: {[], []}, success_history: {[], []}, adaptive_threshold: 5, recovery_timer: nil, recovery_deadline: nil, transition_ref: nil}
+     19:07:19.917 [info] Adaptive circuit breaker 'breaker_test_677' initialized
+     
+.
+
+  6) test thrown failures accumulate to the threshold and open the breaker; the next call does not execute the fun (Cybernetic.Core.Resilience.AdaptiveCircuitBreakerTest)
+     test/cybernetic/core/resilience/adaptive_circuit_breaker_test.exs:325
+     ** (exit) exited in: GenServer.call({:via, Registry, {Cybernetic.Core.Resilience.AdaptiveCircuitBreaker.Registry, :breaker_test_773}}, {:call, #Function<35.115772275/0 in Cybernetic.Core.Resilience.AdaptiveCircuitBreakerTest."test thrown failures accumulate to the threshold and open the breaker; the next call does not execute the fun"/1>}, 5000)
+         ** (EXIT) bad return value: {:error, {:network_error, :stubbed}}
+     code: for _ <- 1..3 do
+     stacktrace:
+       (elixir 1.18.4) lib/gen_server.ex:1128: GenServer.call/3
+       test/cybernetic/core/resilience/adaptive_circuit_breaker_test.exs:331: anonymous fn/3 in Cybernetic.Core.Resilience.AdaptiveCircuitBreakerTest."test thrown failures accumulate to the threshold and open the breaker; the next call does not execute the fun"/1
+       (elixir 1.18.4) lib/enum.ex:4507: Enum.reduce/3
+       test/cybernetic/core/resilience/adaptive_circuit_breaker_test.exs:329: (test)
+
+     The following output was logged:
+     19:07:19.975 [info] Adaptive circuit breaker 'breaker_test_773' initialized
+     19:07:19.975 [error] GenServer {Cybernetic.Core.Resilience.AdaptiveCircuitBreaker.Registry, :breaker_test_773} terminating
+     ** (stop) bad return value: {:error, {:network_error, :stubbed}}
+     Last message (from #PID<0.643.0>): {:call, #Function<35.115772275/0 in Cybernetic.Core.Resilience.AdaptiveCircuitBreakerTest."test thrown failures accumulate to the threshold and open the breaker; the next call does not execute the fun"/1>}
+     State: %Cybernetic.Core.Resilience.AdaptiveCircuitBreaker{name: :breaker_test_773, state: :closed, failure_count: 0, success_count: 0, last_failure_time: nil, timeout_ms: 60000, failure_threshold: 3, success_threshold: 3, health_score: 1.0, health_decay: 0.95, adaptation_rate: 0.1, failure_history: {[], []}, success_history: {[], []}, adaptive_threshold: 3, recovery_timer: nil, recovery_deadline: nil, transition_ref: nil}
+     Client #PID<0.643.0> is alive
+     
+         (stdlib 6.2.2) gen.erl:260: :gen.do_call/4
+         (elixir 1.18.4) lib/gen_server.ex:1125: GenServer.call/3
+         test/cybernetic/core/resilience/adaptive_circuit_breaker_test.exs:331: anonymous fn/3 in Cybernetic.Core.Resilience.AdaptiveCircuitBreakerTest."test thrown failures accumulate to the threshold and open the breaker; the next call does not execute the fun"/1
+         (elixir 1.18.4) lib/enum.ex:4507: Enum.reduce/3
+         test/cybernetic/core/resilience/adaptive_circuit_breaker_test.exs:329: Cybernetic.Core.Resilience.AdaptiveCircuitBreakerTest."test thrown failures accumulate to the threshold and open the breaker; the next call does not execute the fun"/1
+         (ex_unit 1.18.4) lib/ex_unit/runner.ex:511: ExUnit.Runner.exec_test/2
+         (ex_unit 1.18.4) lib/ex_unit/capture_log.ex:113: ExUnit.CaptureLog.with_log/2
+         (ex_unit 1.18.4) lib/ex_unit/runner.ex:460: anonymous fn/3 in ExUnit.Runner.maybe_capture_log/3
+         (stdlib 6.2.2) timer.erl:595: :timer.tc/2
+         (ex_unit 1.18.4) lib/ex_unit/runner.ex:433: anonymous fn/6 in ExUnit.Runner.spawn_test_monitor/4
+     
+....
+Finished in 2.6 seconds (0.00s async, 2.6s sync)
+18 tests, 6 failures
+[os_mon] memory supervisor port (memsup): Erlang has closed
+[os_mon] cpu supervisor port (cpu_sup): Erlang has closed

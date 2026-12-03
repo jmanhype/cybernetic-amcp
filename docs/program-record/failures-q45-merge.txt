@@ -1,0 +1,2 @@
+test Error Handling AMQP connection failure triggers reconnection (Cybernetic.Integration.VSMPathTest)
+test arming: an idle-from-boot Class P registrant draws no progress verdict until its first progress event (Cybernetic.Intelligence.Zombie.ShadowVerdictTest)

@@ -1,0 +1,7 @@
+test handle_message/3 handles operation messages (Cybernetic.VSM.System1.MessageHandlerTest)
+test prepare_request/2 DNS resolution options allows unresolvable hosts in dev by default (Cybernetic.Security.SSRFTest)
+test prepare_request/2 DNS resolution options blocks unresolvable hosts in prod by default (Cybernetic.Security.SSRFTest)
+test prepare_request/2 DNS resolution options can force blocking unresolvable hosts in dev (Cybernetic.Security.SSRFTest)
+test select_chain/2 routes code generation to openai and anthropic (Cybernetic.VSM.System4.RouterTest)
+test select_chain/2 routes policy review to anthropic and ollama (Cybernetic.VSM.System4.RouterTest)
+test select_chain/2 routes root cause analysis to anthropic and openai (Cybernetic.VSM.System4.RouterTest)

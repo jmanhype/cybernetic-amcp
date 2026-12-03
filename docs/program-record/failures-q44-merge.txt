@@ -1,0 +1,5 @@
+test D9: resource readings are real :os_mon fractions (Cybernetic.Intelligence.Policy.PolicyArtifactsTest)
+test Error Handling AMQP connection failure triggers reconnection (Cybernetic.Integration.VSMPathTest)
+test bar (f): with handlers disabled, an alert dispatches nothing and default behaviour is unchanged (Cybernetic.Core.Resilience.AlertSinkTest)
+test route/2 at real provider boundaries (design §7, Gate 8) stub 400: malformed class is permanent — no fallback, next leg never attempted (Gate 8iii) (Cybernetic.VSM.System4.RouterFallbackTest)
+test route/2 at real provider boundaries (design §7, Gate 8) stub 401: auth-class failure falls back (Gate 8ii) (Cybernetic.VSM.System4.RouterFallbackTest)

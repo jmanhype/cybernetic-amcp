@@ -1,0 +1,42 @@
+SEAT FAILURE RECORD — NOT REVIEWER OUTPUT
+Seat: Google Gemini via gemini-api CLI v0.5.0 (~/.local/bin/gemini-api).
+Brief: gemini-brief.md in this directory (17,374 bytes). Every generation attempt
+failed with the same provider-side 503 before any content was returned, so no
+Gemini review exists. Below: the verbatim CLI outputs captured from the attempts.
+
+=== generate, model gemini-4-hydrogen, --stream=false --stdin < gemini-brief.md (final loop attempt; stderr) ===
+Error (server_error): gemini-4-hydrogen is currently experiencing high demand, spikes in demand are usually temporary. Please try again later.
+HTTP status: 503
+Fix:
+  - The server failed to process the request — retry after a short delay
+Details:
+  {
+    "code": "service_unavailable"
+  }
+
+=== analyze surface, model gemini-4-hydrogen, -i gemini-brief.md (full output) ===
+Analyzing 1 input(s) with gemini-4-hydrogen...
+Error (server_error): gemini-4-hydrogen is currently experiencing high demand, spikes in demand are usually temporary. Please try again later.
+HTTP status: 503
+Fix:
+  - The server failed to process the request — retry after a short delay
+Details:
+  {
+    "code": "service_unavailable"
+  }
+
+=== final confirmation attempt, model gemini-4-hydrogen (stderr, /tmp capture) ===
+Error (server_error): gemini-4-hydrogen is currently experiencing high demand, spikes in demand are usually temporary. Please try again later.
+HTTP status: 503
+Fix:
+  - The server failed to process the request — retry after a short delay
+Details:
+  {
+    "code": "service_unavailable"
+  }
+
+=== models also probed with a minimal prompt, each returning the identical 503 ===
+gemini-3.1-pro-preview, gemini-3.1-pro-preview-customtools, gemini-3.5-flash,
+gemini-3.8-flash, gemini-pro-latest, gemini-flash-latest, gemma-4-31b-it
+=== gemini-2.5-pro probe (different error: model withdrawn) ===
+Error (not_found): This model models/gemini-2.5-pro is no longer available to new users. Please update your code to use models/gemini-3.8-flash for the latest features and improvements. / HTTP status: 404

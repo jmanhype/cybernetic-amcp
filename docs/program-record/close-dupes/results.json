@@ -1,0 +1,132 @@
+{
+  "migrated": [
+    {
+      "from": 26,
+      "to": 3,
+      "comment_id": 7119585456
+    },
+    {
+      "from": 27,
+      "to": 4,
+      "comment_id": 7119585898
+    }
+  ],
+  "closed": [
+    {
+      "issue": 25,
+      "twin": 2,
+      "verified_state_reason": true
+    },
+    {
+      "issue": 26,
+      "twin": 3,
+      "verified_state_reason": true
+    },
+    {
+      "issue": 27,
+      "twin": 4,
+      "verified_state_reason": true
+    },
+    {
+      "issue": 28,
+      "twin": 5,
+      "verified_state_reason": true
+    },
+    {
+      "issue": 29,
+      "twin": 6,
+      "verified_state_reason": true
+    },
+    {
+      "issue": 30,
+      "twin": 7,
+      "verified_state_reason": true
+    },
+    {
+      "issue": 31,
+      "twin": 8,
+      "verified_state_reason": true
+    },
+    {
+      "issue": 32,
+      "twin": 9,
+      "verified_state_reason": true
+    },
+    {
+      "issue": 33,
+      "twin": 10,
+      "verified_state_reason": true
+    },
+    {
+      "issue": 34,
+      "twin": 11,
+      "verified_state_reason": true
+    },
+    {
+      "issue": 35,
+      "twin": 12,
+      "verified_state_reason": true
+    },
+    {
+      "issue": 36,
+      "twin": 13,
+      "verified_state_reason": true
+    },
+    {
+      "issue": 37,
+      "twin": 14,
+      "verified_state_reason": true
+    },
+    {
+      "issue": 38,
+      "twin": 15,
+      "verified_state_reason": true
+    },
+    {
+      "issue": 39,
+      "twin": 16,
+      "verified_state_reason": true
+    },
+    {
+      "issue": 40,
+      "twin": 17,
+      "verified_state_reason": true
+    },
+    {
+      "issue": 41,
+      "twin": 18,
+      "verified_state_reason": true
+    },
+    {
+      "issue": 42,
+      "twin": 19,
+      "verified_state_reason": true
+    },
+    {
+      "issue": 43,
+      "twin": 20,
+      "verified_state_reason": true
+    },
+    {
+      "issue": 44,
+      "twin": 21,
+      "verified_state_reason": true
+    },
+    {
+      "issue": 45,
+      "twin": 22,
+      "verified_state_reason": true
+    },
+    {
+      "issue": 46,
+      "twin": 23,
+      "verified_state_reason": true
+    },
+    {
+      "issue": 47,
+      "twin": 24,
+      "verified_state_reason": true
+    }
+  ],
+  "failed": []
+}

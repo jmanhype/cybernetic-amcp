@@ -1,0 +1,5 @@
+test Error Handling AMQP connection failure triggers reconnection (Cybernetic.Integration.VSMPathTest)
+test PubSub relay (regression) relays {:event, "episode.analyzed", _} for matching tenant_id (Cybernetic.Integrations.OhMyOpencode.EventBridgeTest)
+test route/2 at real provider boundaries (design §7, Gate 8) stub 400: malformed class is permanent — no fallback, next leg never attempted (Gate 8iii) (Cybernetic.VSM.System4.RouterFallbackTest)
+test route/2 at real provider boundaries (design §7, Gate 8) stub 401: auth-class failure falls back (Gate 8ii) (Cybernetic.VSM.System4.RouterFallbackTest)
+test shadow match records and executes nothing; after promotion the same event executes exactly once (Cybernetic.Intelligence.CEP.WorkflowHooksWiringTest)

@@ -1,0 +1,7 @@
+test Error Handling AMQP connection failure triggers reconnection (Cybernetic.Integration.VSMPathTest)
+test intervene restart on {:system, 2} really restarts the Coordinator child (Cybernetic.VSM.System3.RestartComponentTest)
+test real Magg server: tools register and a management call round-trips (Cybernetic.MCP.MAGGAdapterTest)
+test refresh/revoke race conditions revoke during refresh should not cause errors (Cybernetic.Security.AuthConcurrencyTest)
+test route/2 at real provider boundaries (design §7, Gate 8) stub 400: malformed class is permanent — no fallback, next leg never attempted (Gate 8iii) (Cybernetic.VSM.System4.RouterFallbackTest)
+test route/2 at real provider boundaries (design §7, Gate 8) stub 401: auth-class failure falls back (Gate 8ii) (Cybernetic.VSM.System4.RouterFallbackTest)
+test session validation under load concurrent authentications should not corrupt state (Cybernetic.Security.AuthConcurrencyTest)

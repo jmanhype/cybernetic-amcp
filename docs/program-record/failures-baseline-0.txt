@@ -1,0 +1,28 @@
+# Canonical failure baseline — ZERO attributable names
+# Established 2026-12-03 by the Q-42 merge (main f31241b, tree 58c0e90a).
+# Supersedes failures-baseline-7.txt.
+#
+# The 7 names of the old baseline, in Q-42's design terms:
+# - 3 RouterTest select_chain names: now PASS (expectations corrected to the shipped chains).
+# - 1 System1.MessageHandlerTest name: EXCLUDED behind :requires_vsm_supervisor in minimal test mode.
+# - 3 SSRFTest DNS names: EXCLUDED behind the probe-based :requires_non_wildcard_dns gate on this VM
+#   (gate proven to lift with a controlled non-wildcard resolver; the tests then run and pass unmodified).
+#
+# Attributable failure names: NONE.
+#
+# Documented load-flake families (NOT baseline names; control = tree-identity + isolation re-run,
+# per Jay's 2026-11-28 flake-control protocol). Any of these may appear in a full-suite run under load:
+# - VSMPathTest rotating members (no broker on this VM; function_exported? load-order artifact)
+# - RouterFallbackTest Gate 8ii/8iii (60s hackney wait_status hang class under load; isolation all-pass)
+# - CoordinatorTransportDispatchTest span test (Q-45 order-dependence; default seed may fail, seed 1 passes)
+# - AuthConcurrencyTest / AuthManagerTest (load; isolation pass)
+# - ControlSupervisorHealthTest (load; isolation pass)
+# - RecursiveVSMTest bar (b) (timing; isolation pass)
+# - EventBridgeTest (on_exit race; isolation pass)
+# - WorkflowHooksWiringTest (on_exit GenServer.stop noproc race in test setup; isolation pass)
+# - DynamicCollectorTest, CRDTMergeTest, RestartComponentTest, ContextGraphTest (sync timing),
+#   LamportClock/CausalityTest, DynamicTracingTest (timing), ShadowVerdictTest (arming),
+#   Goldrush.EngineShadowTest, Goldrush.TelemetryWindowTest (setup helper),
+#   PolicyIntelligenceScorersTest (timing), PolicyArtifactsTest (on_exit race),
+#   Audit.LogTest (writer isolation), MonitorRedisCheckTest B5 (fake-Redis sequencing under load),
+#   MAGGAdapterTest (no magg binary on this VM — environment gap)

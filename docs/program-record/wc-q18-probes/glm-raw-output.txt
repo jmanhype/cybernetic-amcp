@@ -1,0 +1,137 @@
+# Adversarial Review — Q18-DESIGN.md
+
+## 1. Verdict Table
+
+| ID | Verdict | Decisive evidence |
+|----|---------|-------------------|
+| C1 | **SURVIVES** | Exhibit 5 attests all four parts ("goal → decomposed, capability-aware, executable plan"); caveat: ISSUE-CATALOG-62.md itself is not in the pack, and part (4) is #65-scoped chain demand |
+| C2 | **WEAKENED** | `Map.merge(%{id:, status: :pending, dependencies: []}, step)` (Exhibit 1, `merge_contributions/1`) — caller's `dependencies`/`status`/`id` **override** the defaults, so "never populated" and "reindex" are false as letters; substance (no decomposition/lookup/traversal/execution) holds |
+| C3 | **WEAKENED** | Cancel guard rejects only `[:complete, :cancelled]` (plan_board.ex:289) — cancel from `:ready` **succeeds**; ":ready is terminal… no transition leaves it" is false, and §7's own behaviour bar ("cancel from … :ready … still covered") contradicts §2 |
+| C4 | **WEAKENED** | lib/+config/ caller claim corroborated (Exhibits 2, 9); but census bullet "zero hits for request_plan … anywhere in … test/" contradicts the design's own claim of 18 tests exercising those functions — the census contains at least one false statement; topic grep scoped to lib/ only; application.ex:274 not in pack |
+| C5 | **SURVIVES** | Exhibit 3 API has no plan-step parameter; census: only supervisor.ex references outside the file; near-landing: excerpt is partial (server callbacks unseen), moot given zero callers |
+| C6 | **WEAKENED** | PlanBoard-directed half censused (zero `request_plan` hits); SOP shape/governance verified from Exhibit 8; but "VSM S3/S5 flows formulate no goals" is a negative over code **not in the pack**, and Exhibit 8 truncates mid-sentence at the S4 reroute |
+| C7 | **WEAKENED** | `hermes/registry.ex` and `capabilities/registry.ex` are **not in the evidence pack** — line numbers :133/:136/:142 and function existence unverifiable; nothing contradicts |
+| C8 | **WEAKENED** | First half forced by text (KILL/KEEP dispositions apply to intents, per Exhibit 4's batch; you don't "KILL" a doc overclaim); but "not an open product question" overstates — the ruling never mentions FR8.4 or restatement, and the same file says rulings don't self-execute; D1–D5 are new decisions |
+| C9 | **WEAKENED** | Counter-precedent in the pack: the 2026-11-29 re-matrix (Exhibit 7) post-dates the 2026-11-28 KILL and **still scored FR8.4 as STILL** against the committed text — rulings alone demonstrably don't stop the scoring, and D4 leaves the de facto register unamended with no in-doc pointer |
+| C10 | **SURVIVES** | Exhibit 8 shows SOPs are authored + gated + **executed**; per-goal templates are procedure authoring; B's no-executor half rests on C5 (survives). Near-landing: B is selection-not-authoring, but that only makes it *worse* than duplication |
+| C11 | **SURVIVES** | Contingent on the census; `Registry.discover` existence-validation is not an outcome check; standalone C independently barred by the standing KILL |
+| C12 | **SURVIVES** | "Only option making FR8.4-as-written true" follows from C1+C5; reversal requirement follows from C8's surviving first half; "phase-sized" sizing unverifiable (queue not in pack) but not load-bearing |
+| C13 | **SURVIVES** | "code stays" contradiction is textual (Exhibit 4); "buys nothing over A" is even understated — E *without* restatement leaves the FR overclaim fully scored |
+| C14 | **SURVIVES** | Full-source scan confirms plan-level `:executing`×1 (typespec), `:complete`×3 (typespec, :289 guard, :361 filter) are all references; unreachable → behaviour-neutral; broadcast/telemetry payloads carry no trimmed atoms. Test file not in pack — the disclosure bar covers it |
+| C15 | **WEAKENED** | "Only the FR statement and the typespec overclaim" is **refuted by Exhibit 1 itself**: moduledoc line 4 claims "AMQP topic routing" (the module uses Phoenix.PubSub), and `finalize_plan`'s @doc says "prepare for execution"; tests-honest half unverifiable (file absent, and impeached by the contradictory census bullet) |
+
+---
+
+## 2. Per-Claim Discussion
+
+### C2 — WEAKENED (letter refuted, substance intact)
+
+`merge_contributions/1` is:
+
+```elixir
+Map.merge(%{id: "step-#{idx}", status: :pending, dependencies: []}, step)
+```
+
+`Map.merge/2` gives the **second** argument precedence. A contributor who submits `%{dependencies: ["step-3"], status: :running, id: "my-id"}` has all three survive into the finalized plan. So the design's §2 statement that the merge "defaults it to `[]` and nothing ever populates… it" and "reindex[es] as step-0…n" is wrong in mechanism: the board populates nothing, but it will faithfully carry contributor-populated dependencies, statuses (including `:running`), and ids it does not control. What survives — and it is the load-bearing part — is that the board itself never populates dependencies and **never traverses them**: no topological sort, no dependency validation, flat priority-ordered list. Same nit on "write-only goal": the goal is broadcast in the `planner.request` payload, logged, and returned wholesale by `get_plan/1`; what's true is that no module logic ever reads it for any purpose. The closure record should say "never populated *by the board*, never traversed" — Q-18 must not trade one overclaim for a smaller one.
+
+### C3 — WEAKENED (":ready is terminal" refuted; design internally inconsistent)
+
+The cancel handler's guard (plan_board.ex:289):
+
+```elixir
+plan when plan.state in [:complete, :cancelled] -> {:reply, {:error, ...}}
+```
+
+rejects only two states. Since `:complete` is unreachable, **every reachable non-cancelled state is cancellable — including `:ready` and `:failed`**. Therefore:
+
+- `:ready → :cancelled` is a real transition. "No transition leaves it" is false.
+- `:failed → :cancelled` is also legal; `:failed` isn't terminal either. Only `:cancelled` is truly terminal.
+- The design **contradicts itself**: §7's behaviour bar requires "cancel from `:pending`/`:planning`/`:ready` … still covered" — which presupposes the very transition §2 denies exists.
+
+Bonus finding the design missed: cleanup's deletable filter (`[:complete, :failed, :cancelled]`, :361) **excludes `:ready`** — finalized plans are never deleted, before or after the trim. §2's "terminal plans older than 24 h are deleted" is inaccurate. The trim itself stays safe (post-trim guard `[:cancelled]` is behaviour-equivalent since `:complete` is unreachable), but the closure record's state-graph description must be corrected.
+
+### C4 — WEAKENED (census integrity impeached)
+
+The operative claim — one lib/+config/ hit outside the module (supervisor.ex:46, confirmed by Exhibit 2's full text) — stands. But Exhibit 9 states: *"Zero hits for request_plan / submit_contribution / finalize_plan outside the module anywhere in lib/ or test/."* That is flatly incompatible with §2's and Q2's claim that 18 tests exercise "request/contribute/finalize/cancel/expiry." Either the tests don't call the client API (then what do they test?) or the census bullet is false. **At least one census statement is demonstrably wrong**, so "the consumer census is decisive" (§0) is overstated until the greps are re-published with correct exclusions and counts. Additionally: the topic grep is scoped to lib/ only (config/ not covered for topic strings); no stated grep covers the telemetry plane (`[:cybernetic, :capabilities, :planner]`) or the `:planner_event` broadcast wrapper atom; and application.ex:274 (boot claim) is not in the pack. None of these is likely to produce a *driver* — a telemetry consumer observes, it doesn't drive — but the design's confidence exceeds its demonstrated grep coverage.
+
+### C6 — WEAKENED (half censused, half attested only by the author)
+
+The PlanBoard-directed half ("no goal producer *for PlanBoard*") is covered by the `request_plan` grep. The SOP characterization is verified from Exhibit 8 (draft→promote, dry-run floor, approved-immutable, bounded runner vocabulary — a step shape demonstrably unlike PlanBoard's `%{id, action, system, inputs, outputs, dependencies, status}`). But "VSM S3/S5 flows formulate no goals" is a negative existential over S3/S5 code **that is not in the evidence pack**, and the one VSM exhibit provided truncates mid-sentence at the exact point where the S4→SOP reroute is described ("S4-originated SOPs now arrive only as"). I cannot check it; I mark it accordingly rather than accept it.
+
+### C7 — WEAKENED (unverifiable)
+
+`hermes/registry.ex` and `capabilities/registry.ex` are absent from the pack. The specific line numbers (:133, :136, :142), the existence of `invoke_tool/3`/`discover/1`/`match_semantic/2`, and the claim that `discover/1` is the capability index #64 assumed — none of it is checkable here. Nothing in the pack contradicts it; nothing confirms it. A v2 must attach the two files or grep excerpts.
+
+### C8 — WEAKENED (first half survives and is arguably forced; second half overstated)
+
+From the words on the page (Exhibit 4): the KILL's grammatical object is **IP-28**, glossed "planner intent." KILL/KEEP in this file's vocabulary are dispositions on *intents* (KEEP IP-30 = keep the retry intent; KILL IP-42 = the stub "does not survive"). One does not "KILL" a documentation overclaim — overclaims get corrected, not killed; the only thing the ruling *can* sensibly target is the four-part planner demand itself. And the prescribed disposition — "code stays under an honest name" — only makes sense if the *ambition* is dead while the artifact is retained. So: **the KILL reaches FR8.4-as-written's demand, not merely the 2025 module's overclaim.** The beads mirror (`[GH#64] … status closed`, Q2) faintly corroborates that the source demand is closed at the issue level too.
+
+But the tail of C8 — "Q-18 is unexecuted paperwork … not an open product question" — overstates. The ruling never mentions FR8.4, never mentions restatement, and the same file explicitly says *"Nothing is built or deleted on the strength of these rulings alone — each KILL cluster still needs its deletion branch authorized."* The restatement **text** (D2), the trim (D3), the placement (D4), and the future-planning note (D5) are all new decisions requiring Jay's sign-off — which is why the design itself routes them as decisions. The *product* question (build a planner?) is closed; the *closure* is not "mere paperwork" — it is an authorization-bearing act under the repo's own rules.
+
+### C9 — WEAKENED (the precedent in the pack points the other way)
+
+The design's own evidence refutes its prediction. The 2026-11-28 KILL ruling **already existed** when the 2026-11-29 re-matrix was written — and the re-matrix (Exhibit 7) scored FR8.4 as "**STILL — the one untouched diagonal defect**," explicitly re-asserting the original FR's demands ("No goal decomposition, capability lookup, or step execution was added"), and even under the **pre-rename** module name (`Planner.Collaboration`, `collaboration.ex`). The repo's audit practice demonstrably scores against the committed FR table, not the rulings log. Option A as specified by D4 amends everything *except* the document the audits actually read, and leaves no in-doc pointer to the restatement. The claim "future audits will stop scoring the tree against the abandoned requirement" is therefore a prediction **against the only available precedent**. The restated FR in the queue might be the missing piece — but the mechanism by which an auditor who opens `docs/AXIOMATIC-DESIGN-2026-11-26.md:101` gets redirected to it is not demonstrated, and under D4 it cannot be, because the doc is declared untouchable. See Q1 for why the "dated snapshot" defence is a loophole.
+
+### C15 — WEAKENED (the "only" clause is refuted by Exhibit 1 itself)
+
+Exhibit 1, line 4: *"Shared plan board using AMQP topic routing."* False — the module aliases and uses `Phoenix.PubSub` exclusively; there is no AMQP anywhere in the file (the beads mirror's "(AMQP Topics)" tag corroborates that this is stale origin-story text). And `finalize_plan`'s @doc — *"Finalize a plan and prepare for execution"* — overclaims an execution that never follows. These are overclaims **in the module's own docs, in the very file the honesty branch touches**, beyond the typespec. So "only the FR statement and the typespec overclaim" is false. The tests-are-honest half I cannot verify: the test file is not in the pack, and the census bullet claiming zero API-name hits in test/ directly impeaches the premise that the tests exercise the API at all. The design's substance (the tests don't overclaim) may well be true; the evidence to force it is absent.
+
+### Near-landing notes on SURVIVES claims
+
+- **C1**: verified against Exhibit 5 (the intent pass), not against ISSUE-CATALOG-62.md:1777-1829, which is cited but not in the pack. Part (4) is #65's deliverable per the issue's own numbering; "downstream executor" is the honest phrasing and the claim uses it.
+- **C5**: Exhibit 3 is moduledoc + client API only. `initiate/3` takes an opaque `context` map — a caller *could* smuggle plan steps into it — but with zero callers the question is moot. Note `finalize_plan` does publish `steps` on `planner.complete`; "nothing reads a finalized plan's steps" is true only because nothing subscribes.
+- **C10**: B differs from SOP in mechanism (goal-pattern selection vs stored procedures) — my strongest attack — but per-goal templates are still procedure authoring, and SOPs additionally *execute* through their runner vocabulary, so B is authoring-without-governance **and** without execution: worse than duplication, which only strengthens the design's rejection.
+- **C12**: "phase-sized" is an estimate over a queue not in the pack; not load-bearing. The reversal requirement correctly follows from C8's surviving first half — authorizing what was KILLed is a reversal regardless of whether it arrives dressed as a "new" queue item (D5).
+- **C13**: attack attempt — "code stays" was conditioned on "under an honest name," a condition since satisfied, so maybe deletion is now free? No: the ruling's disposition is retention, and E without a restatement leaves the FR overclaim fully scored — E is strictly *worse* than A unless wrapped in A anyway.
+- **C14**: I scanned the full source: plan-level `:executing` appears exactly once (typespec), plan-level `:complete` exactly three times (typespec, :289, :361) — the trim's enumeration is complete **for the two states**. Broadcast payloads (`%{plan_id, goal, context}`, `%{plan_id, contribution}`, `%{plan_id, steps}`, `%{plan_id, status: :cancelled, reason}`) and telemetry event names carry no trimmed atoms — the wire bar is satisfiable. Step-level `status: … :complete` survives by design (D3), correctly. Residual unverifiable: whether any of the 18 tests reference a trimmed plan state — file not in pack; the build bar's disclosure requirement covers it. But note the trim is *not* a complete honesty pass — see C15.
+
+---
+
+## 3. Direct Answers
+
+### Q1 — Scope of the KILL, and the committed-doc problem
+
+**Scope.** From the words on the page: the KILL's object is IP-28 = "planner intent." The intent pass (Exhibit 5) defines that intent as the four-part demand. A KILL is a disposition on an intent — Exhibit 4's own batch proves the vocabulary (KEEP IP-30 keeps an intent; KILL IP-44 kills a function that "does not survive"). Nobody needs a ruling to fix an overclaim; they need one to abandon an ambition. The ruling's other half — "code stays under an honest name" — is a *disposition of the artifact* conditional on the intent being dead. **Conclusion: the KILL is about FR8.4-as-written's demand, not merely the 2025 module's overclaim.** C8's first half stands. Its overreach is calling Q-18 "not an open product question": the restatement text, the trim, and their placement are open decisions the design itself routes to Jay.
+
+**The committed doc.** Yes — on the repo's own evidence, the false defect **stays scored in the committed record** under Option A as specified. The precedent is in the pack: the re-matrix of 2026-11-29, written *after* the ruling, still counted FR8.4 as the 1 STILL of 18, still scored against the original FR text, still under the pre-rename module name. The audits read the committed FR table; they do not read the rulings log for FR content. D4 amends the queue, the rulings log, and a moduledoc — everything **except** the document that functions as the FR register.
+
+**Is the "dated snapshot" defence sound?** No — it is a loophole, and a precise one: a dated-snapshot defence is legitimate only for documents that are actually functioning as snapshots. `AXIOMATIC-DESIGN-2026-11-26.md` is not; it is the **de facto live register**, as proven by two audits scoring live code against it (including the closing audit's "1 STILL of 18"). Calling it a snapshot launders a live register into a historical record precisely to avoid the one-line edit that would close the hole. The remedy preserves the snapshot concept intact: **a supersession pointer** — an addendum line beneath the FR table ("FR8.4 superseded [date] by ruling [ref]; restated text: …; original row retained as dated record") or a successor register doc that the audit protocol names as authoritative. History is not rewritten; the original row stands; the auditor opening line 101 is redirected in one line. D4 refuses even this, and on the pack's evidence that refusal defeats Option A's stated purpose.
+
+### Q2 — Counterexample hunt and census-method attack
+
+**The five hits, judged:**
+
+- **`.beads/issues.jsonl:16`** — a tracker mirror, status *closed*. Not a producer, consumer, contributor, or operator workflow. It mildly *supports* the design (source issue closed) and corroborates the AMQP-origin story behind the moduledoc's false line. No threat.
+- **`README.md:88`** — a directory-tree comment calling the capabilities dir "planner." Not a runtime anything. It is a stale-naming residue post-Q-11 — a cosmetic honesty item outside Option A's declared scope, not a census miss that matters.
+- **`archeology-results.json`** — a generated scan artifact referencing the pre-rename name and a path that no longer exists. Inert. No evidence any tooling consumes it for dispatch. No threat.
+- **`docs/AUDIT-2026-11-23.md`** — a
+
+## Q2 (continued)
+
+- **`docs/AUDIT-2026-11-23.md`** — a committed audit dossier. Not a producer, consumer, contributor, or operator workflow; no runtime existence. It predates the 2026-11-28 ruling, so as a *dated* record it is legitimate — but it matters as genre evidence for Q1/C9: the repo keeps producing committed audit dossiers that score code against the FR table. D4 leaves that production line untouched. No verdict change; corroborates C9's weakening.
+
+- **Tests as spec.** The orchestrator's confirmation (35 client-API calls in the test file) does two things. First, it **confirms** rather than merely suspects the census defect: Exhibit 9's "zero hits for request_plan / submit_contribution / finalize_plan … in test/" is now demonstrably false — C4 stays WEAKENED with the false statement proven, not inferred. Second, on the actual question: **no, the suite is not a consumer in any sense that matters.** Tests are a client of the API but not a driver of the function — they don't issue production goals, don't answer `planner.request`, don't execute steps. If anything, "tests are the only caller" *sharpens* the orphan-feature characterization. What the suite does matter for is the §7 behaviour bar: since the tests exercise cancel, and §7 requires "cancel from … :ready … still covered," the tests almost certainly encode the `:ready → :cancelled` transition — corroborating C3's refutation of ":ready is terminal" with the module's own spec-as-tests.
+
+- **Census-method attack.** Classes a lib/ grep can miss: (a) string-constructed module names (`"Elixir.Cybernetic.Capabilities." <> x`) — would evade a `PlanBoard` grep; no evidence any such construction pattern exists in the tree, but the pack doesn't rule it out. (b) Config-wired topic consumers — the topic grep was scoped to **lib/ only** (Exhibit 9's own wording); `config/` was never grepped for `planner.` strings. A config-declared subscription would contain the topic string, not the module name, and the pack does not exclude it. (c) MCP registration — an MCP surface calling `request_plan` must reference the module name; the whole-tree `PlanBoard` grep rules this out. (d) Telemetry observers — `[:cybernetic, :capabilities, :planner]` handlers need reference neither the module nor the topic strings; unruled-out, but an observer is not a driver, so immaterial to the design's argument. Net: the residual unproven surface is (a), (b), and (d); none is evidenced, none would be a producer/consumer of plans, and every demonstrated census error errs toward missing *non-runtime artifacts* (test file, spec doc), not runtime drivers. The runtime conclusion survives; the census's *reliability as executed* does not.
+
+- **NEW HIT — `specs/platform/plan.md` §4.2.2.** Judgment: **the demand's own source text.** The stub signatures match the shipped API exactly (`request_plan/3`, `submit_contribution/2`, `finalize_plan/1`) and the topic map matches the module's `@topics` map verbatim — this is the ancestor sketch the module was built from. Not a consumer, producer, or operator workflow; zero runtime existence. Two corrections and one consequence:
+  1. **Correct the orchestrator:** "planner.response is a topic the shipped module does not have" is imprecise. Exhibit 1's `@topics` declares `plan_response: "planner.response"` and the moduledoc lists it — the module *has* it declared and never emits on it or subscribes to it. It is the wire-level twin of the phantom `:executing` state: declared, dead. (Contributions arrive by direct `GenServer.call`, not via the response topic — so the moduledoc's "systems subscribe and contribute" story is itself an overclaim. This feeds C15.)
+  2. **Second false census statement:** the file has existed since the initial commit and contains "Planner.Collaboration" and "planner.request", so Exhibit 9's "case-insensitive 'planner' whole-tree hits are exactly the four items" is false at the census commit. Two of the census's published statements are now proven wrong. C4 remains WEAKENED, more firmly.
+  3. **Consequence for C8:** the spec strengthens the first half — the KILL's object (IP-28, "planner intent") is the ambition this 2025 spec embodies; killing the "intent" kills this demand, not a doc overclaim.
+
+  No verdict flips. The hits collectively reinforce the pattern: the repo's committed record is saturated with the original demand, and D4 amends none of it.
+
+## Q3 — Gates for a v2
+
+1. **Re-publish the census, reproducibly.** Corrected greps covering: test-file API-call counts (the 35 calls); a whole-tree case-insensitive "planner" grep that *accounts for* `specs/platform/plan.md` (replace "exactly four" with a verified closed list); topic-string grep extended to `config/` (and `rel/`/`priv/` if present); a `:planner` / telemetry-prefix grep for observers; and **attach `hermes/registry.ex` and `capabilities/registry.ex` excerpts** verifying `invoke_tool/3`, `discover/1`, `match_semantic/2` with line numbers (C7 is currently unverifiable).
+2. **Correct the state-graph record.** The closure must state: `:ready` is cancellable (guard at :289 rejects only `[:complete, :cancelled]`), `:failed` is cancellable, and `:ready` plans are **never deleted** (the :361 filter excludes `:ready`). Decide explicitly whether the retention gap is fixed in this branch (a behaviour change — disclose it) or left and recorded; it must not slip in under the wire bar.
+3. **Re-scope or explicitly bound the honesty trim.** The trim as designed fixes the typespec only; the module's docs carry at least three further overclaims: moduledoc line 4 ("AMQP topic routing" — it is Phoenix.PubSub), `finalize_plan`'s "prepare for execution," and the "systems subscribe and contribute" pub/sub story (contributions are direct calls; `planner.response` is declared-dead). Either extend D3 to these lines — same branch, zero wire impact — or record them as known residue. The closure record may not repeat C15's "only the FR and typespec."
+4. **Amend D4 — the load-bearing gate.** Add a supersession pointer to `docs/AXIOMATIC-DESIGN-2026-11-26.md`: one addendum line beneath the FR table (ruling ref + restated FR8.4 text, original row retained as dated record), or a designated successor register named authoritative by the audit protocol. Without this, C9 is unsupported by the pack's own precedent — the 2026-11-29 re-matrix scored FR8.4 STILL *after* the KILL — and Option A closes Q-18 on paper while the committed register keeps generating the false defect.
+5. **Test disclosure by name** for any test referencing a trimmed plan state; confirm the suite's `:ready`-cancel coverage remains (it is the spec for the transition §2 wrongly denied).
+6. **Records bar wording:** the closure must state that Q-18's resolution is *authorized* by Jay via D1–D5 (per the RULINGS file's own rule that nothing executes on rulings alone), not "unexecuted paperwork of an existing ruling" — C8's overreach must not be enshrined in the vault.
+7. **D2 text check against `merge_contributions`' actual mechanism:** the restated FR may say "no goal decomposition, no execution" (true) but must not claim the board never carries dependencies — contributor-supplied `dependencies`/`status` survive `Map.merge` (C2). One overclaim must not be traded for a smaller one.
+8. Optional cosmetic: README.md:88 "planner" comment — fix or record as known stale naming.
+
+## Bottom line
+
+**Option A stands — with gates.** Every attack that landed hit the design's *record-keeping*, not its core: no goal producer, no plan consumer, no executor, and a KILL ruling whose words reach FR8.4-as-written — all survive probing, and Options B–E are correctly rejected on surviving grounds. But as drafted, A is built on a partially false census (two proven false statements), an under-scoped honesty branch (the moduledoc overclaims the trim never touches), an internally inconsistent state graph, and — decisively — an effect claim (C9) refuted by the repo's own precedent: the only post-ruling audit kept scoring FR8.4 against the untouched committed register. Gate 4 is the one that decides it: add the supersession pointer to the committed FR register, or Option A reproduces the exact defect it exists to kill.
