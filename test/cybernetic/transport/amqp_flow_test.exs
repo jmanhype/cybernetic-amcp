@@ -33,9 +33,14 @@ defmodule Cybernetic.Transport.AMQPFlowTest do
 
     {:ok, chan} = AMQP.Channel.open(conn)
 
-    # Declare test exchange and queue
+    # Declare test exchange and queue. The queue must NOT be
+    # auto_delete: every test cancels its consumer at the end, and an
+    # auto-delete queue vanishes when its last consumer cancels —
+    # taking the queue out from under the next test's purge and the
+    # persistence test's passive declare (broker 404, which closes
+    # the channel and cascades). Cleanup is setup_all's on_exit job.
     :ok = AMQP.Exchange.declare(chan, @test_exchange, :topic, durable: false)
-    {:ok, _} = AMQP.Queue.declare(chan, @test_queue, durable: false, auto_delete: true)
+    {:ok, _} = AMQP.Queue.declare(chan, @test_queue, durable: false)
     :ok = AMQP.Queue.bind(chan, @test_queue, @test_exchange, routing_key: "#")
 
     on_exit(fn ->
@@ -46,6 +51,10 @@ defmodule Cybernetic.Transport.AMQPFlowTest do
         AMQP.Connection.close(conn)
       rescue
         _ -> :ok
+      catch
+        # AMQP calls on a dead channel exit, they do not raise;
+        # rescue alone let a teardown exit invalidate the module.
+        :exit, _ -> :ok
       end
     end)
 
