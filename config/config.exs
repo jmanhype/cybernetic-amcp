@@ -48,6 +48,13 @@ config :cybernetic, Cybernetic.PromEx,
   drop_metrics_groups: [],
   grafana: :disabled
 
+# Cluster topology (closing-slate ruling, line 13, 2026-12-02):
+# explicit Node.connect is the SUPPORTED topology. The Gossip
+# default below is retained for reference only and is NOT
+# supported: the Phase 5 WC proved libcluster Gossip does not
+# form a cluster on the reference VM (NO_PEER), while explicit
+# connect works (PHASE-5-DESIGN-WC-REVIEW.md, H4). Do not rely
+# on this block to form a cluster.
 config :libcluster,
   topologies: [
     cybernetic: [

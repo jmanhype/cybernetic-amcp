@@ -18,6 +18,16 @@ defmodule Cybernetic.Capabilities.Registry do
   covers the real tool catalog. The projection is one-way: records
   here never flow back into Hermes.
 
+  ## Known limitation (accepted — closing-slate ruling, line 10, 2026-12-02)
+
+  `match_semantic/2` performs an exhaustive cosine-similarity scan
+  over every registered capability record; it is not indexed. This
+  is an accepted, named limitation, not an oversight: Phase 4's D5
+  ruled pgvector the primary semantic index, and this in-memory
+  scan is a dev-scale path whose complexity class nothing in
+  production exercises. Recorded on the closing slate
+  (`CLOSING-SLATE.md`, line 10) and ruled by Jay 2026-12-02.
+
   ## Configuration
 
       config :cybernetic, Cybernetic.Capabilities.Registry,
