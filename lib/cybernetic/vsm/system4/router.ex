@@ -4,11 +4,36 @@ defmodule Cybernetic.VSM.System4.Router do
   and provider health. Implements fallback chains: every provider error is
   classified by `classify_error/1`, and errors in the fallback class advance
   the chain to the next provider instead of failing the request.
+
+  ## Per-leg deadline (Q-37)
+
+  Each leg's `analyze_episode` call runs as a task under
+  `Cybernetic.Core.Resilience.BreakerTaskSupervisor` (the Q-29 task
+  shape), wrapped by a per-leg deadline (`leg_deadline_ms` in config
+  under `:cybernetic, Cybernetic.VSM.System4.Router`; default
+  260,000 ms — see config/config.exs for the sizing arithmetic). The
+  deadline wraps the ENTIRE leg — every provider retry and every
+  sleep inside it, including uncapped `Retry-After` sleeps on the
+  legacy stack and the timeout-free ReqLLM pipeline legs — so every
+  leg on both stacks is bounded with no provider-module changes. On
+  expiry the task is terminated and the leg returns
+  `{:error, :attempt_timeout}`, which `classify_error/1` routes to
+  `:fallback`, so the chain still advances. Callers stay synchronous
+  and see the same return contract; they block for the now-bounded
+  chain duration (deadline × legs + inter-leg backoffs).
   """
 
   require Logger
   require OpenTelemetry.Tracer
+  alias Cybernetic.Core.Resilience.BreakerTaskSupervisor
   alias Cybernetic.VSM.System4.Episode
+
+  # Fallback matching the config/config.exs default (Q-37 design
+  # J3): 260 s covers the slowest bounded legit leg (Ollama, 252 s)
+  # and truncates nothing that succeeds today. Config is the source
+  # of truth; this exists so a missing key degrades to the
+  # documented default, never to an unbounded wait.
+  @default_leg_deadline_ms 260_000
 
   @telemetry_prefix [:cyb, :s4, :route]
 
@@ -208,6 +233,9 @@ defmodule Cybernetic.VSM.System4.Router do
   # Router-internal conversions and the legacy whitelist atoms.
   def classify_error(:rate_limited), do: :fallback
   def classify_error(:timeout), do: :fallback
+  # Q-37: a leg cut by the Router's own per-leg deadline is a
+  # provider-local failure — the next provider may well answer.
+  def classify_error(:attempt_timeout), do: :fallback
   def classify_error(:invalid_response), do: :fallback
   def classify_error(:circuit_open), do: :fallback
 
@@ -329,18 +357,18 @@ defmodule Cybernetic.VSM.System4.Router do
         episode_kind: episode.kind
       }
     } do
-      try do
-        provider_opts = get_provider_config(provider, opts)
-        # Pass the provider through opts so req_llm knows which to use
-        provider_opts = Keyword.put(provider_opts, :provider, provider)
-        result = module.analyze_episode(episode, provider_opts)
+      provider_opts = get_provider_config(provider, opts)
+      # Pass the provider through opts so req_llm knows which to use
+      provider_opts = Keyword.put(provider_opts, :provider, provider)
 
-        latency = System.monotonic_time(:millisecond) - start_time
-        emit_provider_telemetry(provider, provider_result_status(result), latency, result)
+      case run_leg_with_deadline(module, episode, provider_opts) do
+        {:returned, result} ->
+          latency = System.monotonic_time(:millisecond) - start_time
+          emit_provider_telemetry(provider, provider_result_status(result), latency, result)
 
-        result
-      rescue
-        exception ->
+          result
+
+        {:raised, exception} ->
           latency = System.monotonic_time(:millisecond) - start_time
           emit_provider_telemetry(provider, :error, latency, {:error, exception})
 
@@ -350,8 +378,72 @@ defmodule Cybernetic.VSM.System4.Router do
             %{status: status} when is_integer(status) and status >= 500 -> {:error, :server_error}
             _ -> {:error, :request_failed}
           end
+
+        {:exit, reason} ->
+          # Pre-deadline behaviour: a provider exit propagated to the
+          # caller. The task shape captures it; re-raising preserves
+          # the contract exactly.
+          exit(reason)
+
+        {:thrown, value} ->
+          throw(value)
       end
     end
+  end
+
+  # Q-37: run one leg as an async_nolink task under the existing
+  # BreakerTaskSupervisor (the Q-29 task shape) and wait for its
+  # normalized outcome, bounded by the per-leg deadline. On expiry
+  # the task is terminated and the leg returns
+  # `{:error, :attempt_timeout}` as a returned outcome. If the
+  # supervisor is not running (contexts that never started it), the
+  # leg runs inline through the same outcome normalization — the
+  # pre-Q-37 execution shape, with no deadline to enforce.
+  defp run_leg_with_deadline(module, episode, provider_opts) do
+    fun = fn -> module.analyze_episode(episode, provider_opts) end
+
+    if Process.whereis(BreakerTaskSupervisor) do
+      deadline_ms = leg_deadline_ms()
+      task = Task.Supervisor.async_nolink(BreakerTaskSupervisor, fn -> run_leg_attempt(fun) end)
+
+      receive do
+        {ref, outcome} when ref == task.ref ->
+          Process.demonitor(task.ref, [:flush])
+          outcome
+
+        {:DOWN, ref, :process, _pid, reason} when ref == task.ref ->
+          # The wrapper catches raises, exits, and throws, so a task
+          # that dies without reporting was killed externally.
+          {:exit, reason}
+      after
+        deadline_ms ->
+          Task.Supervisor.terminate_child(BreakerTaskSupervisor, task.pid)
+          Process.demonitor(task.ref, [:flush])
+          {:returned, {:error, :attempt_timeout}}
+      end
+    else
+      run_leg_attempt(fun)
+    end
+  end
+
+  # The leg wrapper (Q-29's run_attempt shape): runs the provider
+  # call and returns a normalized outcome term as the task result —
+  # returned value, raised exception, exit, or throw — so the caller
+  # applies exactly the conversions the synchronous code applied.
+  defp run_leg_attempt(fun) do
+    try do
+      {:returned, fun.()}
+    rescue
+      exception -> {:raised, exception}
+    catch
+      :exit, reason -> {:exit, reason}
+      :throw, value -> {:thrown, value}
+    end
+  end
+
+  defp leg_deadline_ms do
+    Application.get_env(:cybernetic, __MODULE__, [])
+    |> Keyword.get(:leg_deadline_ms, @default_leg_deadline_ms)
   end
 
   @doc """
