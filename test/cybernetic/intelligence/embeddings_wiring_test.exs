@@ -52,6 +52,13 @@ defmodule Cybernetic.Intelligence.EmbeddingsWiringTest do
       assert {:error, {:unknown_embedding_provider, _}} =
                Embeddings.embed("anything", provider: NotARealProvider)
     end
+
+    test "non-string input is an error tuple, not a raise (Q-35 totality)" do
+      assert {:error, :non_string_input} = Embeddings.embed(%{"text" => "hi"})
+      assert {:error, :non_string_input} = Embeddings.embed(["hi"])
+      assert {:error, :non_string_input} = Embeddings.embed(42)
+      assert {:error, :non_string_input} = Embeddings.embed(nil)
+    end
   end
 
   # Phase 4 §5.4 contract update: the HNSW hop this describe

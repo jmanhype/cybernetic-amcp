@@ -292,6 +292,17 @@ defmodule Cybernetic.Capabilities.Registry do
     {:reply, capabilities, state}
   end
 
+  # Q-35: a non-string query is not a discovery — reply the error the
+  # discover/2 spec already permits instead of letting the embed call
+  # (or the keyword fallback's String.downcase/1) raise inside this
+  # handler and kill the Registry. Stats and telemetry are untouched:
+  # the reply returns before both.
+  @impl true
+  def handle_call({:discover, query, _opts}, _from, state)
+      when not is_binary(query) do
+    {:reply, {:error, :non_string_input}, state}
+  end
+
   @impl true
   def handle_call({:discover, query, opts}, _from, state) do
     start_time = System.monotonic_time(:millisecond)

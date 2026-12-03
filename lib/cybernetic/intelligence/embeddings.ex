@@ -26,6 +26,9 @@ defmodule Cybernetic.Intelligence.Embeddings do
   embedding, because every downstream similarity score computed from it
   is meaningless while looking meaningful. Callers decide how to
   degrade (skip indexing, keyword fallback, empty result set).
+  Input errors return like provider errors: a non-binary input yields
+  `{:error, :non_string_input}`, and callers degrade exactly as they
+  do for a provider failure.
 
   ## Configuration
 
@@ -53,7 +56,7 @@ defmodule Cybernetic.Intelligence.Embeddings do
   errors are propagated unchanged — never replaced with a fabricated
   vector.
   """
-  @spec embed(String.t(), keyword()) :: {:ok, [float()]} | {:error, term()}
+  @spec embed(term(), keyword()) :: {:ok, [float()]} | {:error, term()}
   def embed(text, opts \\ []) when is_binary(text) do
     config = Application.get_env(:cybernetic, :embeddings, [])
     provider = Keyword.get(opts, :provider) || Keyword.get(config, :provider, :ollama)
@@ -71,6 +74,11 @@ defmodule Cybernetic.Intelligence.Embeddings do
         error
     end
   end
+
+  # Totality clause (Q-35): a non-binary input is an input error, not
+  # a crash — it returns exactly like a provider failure so every
+  # caller's {:error, _} degrade path engages.
+  def embed(_text, _opts), do: {:error, :non_string_input}
 
   @spec provider_module(provider()) ::
           {:ok, module()} | {:error, {:unknown_embedding_provider, term()}}
