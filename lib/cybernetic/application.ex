@@ -213,6 +213,11 @@ defmodule Cybernetic.Application do
                # was stated in the design and accepted with the
                # ruling. The on-demand start alternative is NOT
                # built.
+               # Q-46 (2026-12-03): the booted subtree is the
+               # embeds-3-4-5 reshape — each child VSM is a
+               # System 1 embedding its own 3 and 5 (no S1/S2
+               # replica; embedded 4 absent, spec-unmet,
+               # recorded in Recursive.Supervisor's ledger).
                {Cybernetic.VSM.Recursive.Supervisor, []},
                # Central Aggregator (must be before S4 Bridge)
                {Cybernetic.Core.Aggregator.CentralAggregator, []},
