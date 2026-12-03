@@ -1734,7 +1734,7 @@
 <h3 id="grafana-dashboards">Grafana Dashboards<a class="headerlink" href="#grafana-dashboards" title="Permanent link">&para;</a></h3>
 <ol>
 <li>Navigate to http://localhost:3000</li>
-<li>Login with admin/changeme (change in production!)</li>
+<li>Login as user <code>admin</code> with the password supplied via the <code>GRAFANA_PASSWORD</code> environment variable at first Grafana start (compose maps it to <code>GF_SECURITY_ADMIN_PASSWORD</code>); no default password is shipped or documented. Grafana applies the env admin password only when its database is first initialised - changing <code>GRAFANA_PASSWORD</code> afterwards does not reset an existing admin password (use <code>grafana-cli admin reset-admin-password</code> or reset the Grafana volume)</li>
 <li>Import dashboards from <code>docker/grafana/dashboards/</code></li>
 </ol>
 <h3 id="metrics-endpoints">Metrics Endpoints<a class="headerlink" href="#metrics-endpoints" title="Permanent link">&para;</a></h3>

@@ -1262,7 +1262,7 @@
 <li><strong>Version</strong>: 11.2.0</li>
 <li><strong>Status</strong>: RUNNING (healthy)</li>
 <li><strong>Port</strong>: 3000</li>
-<li><strong>Access</strong>: http://localhost:3000 (admin/changeme)</li>
+<li><strong>Access</strong>: http://localhost:3000 (user <code>admin</code>, password supplied via the <code>GRAFANA_PASSWORD</code> environment variable at first Grafana start; no default password is shipped or documented)</li>
 <li><strong>Screenshot</strong>: Captured dashboard interface</li>
 </ul>
 <h3 id="6-prometheus-metrics">6. Prometheus Metrics ✅<a class="headerlink" href="#6-prometheus-metrics" title="Permanent link">&para;</a></h3>
@@ -1362,7 +1362,7 @@
 <h2 id="access-points">🚀 Access Points<a class="headerlink" href="#access-points" title="Permanent link">&para;</a></h2>
 <ul>
 <li><strong>RabbitMQ Management</strong>: http://localhost:15672 (guest/guest)</li>
-<li><strong>Grafana Dashboards</strong>: http://localhost:3000 (admin/changeme)</li>
+<li><strong>Grafana Dashboards</strong>: http://localhost:3000 (user <code>admin</code>, password = $GRAFANA_PASSWORD env value supplied at first Grafana start; no default password is shipped)</li>
 <li><strong>Prometheus Metrics</strong>: http://localhost:9090</li>
 <li><strong>Ollama API</strong>: http://localhost:11434</li>
 <li><strong>Jaeger UI</strong>: http://localhost:16686</li>

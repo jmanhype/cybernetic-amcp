@@ -40,7 +40,7 @@ The Cybernetic VSM Framework production deployment pipeline has been **FULLY DEP
 - **Version**: 11.2.0
 - **Status**: RUNNING (healthy)
 - **Port**: 3000
-- **Access**: http://localhost:3000 (admin/changeme)
+- **Access**: http://localhost:3000 (user `admin`, password supplied via the `GRAFANA_PASSWORD` environment variable at first Grafana start; no default password is shipped or documented)
 - **Screenshot**: Captured dashboard interface
 
 ### 6. Prometheus Metrics ✅
@@ -143,7 +143,7 @@ make down         # Stop services
 
 ## 🚀 Access Points
 - **RabbitMQ Management**: http://localhost:15672 (guest/guest)
-- **Grafana Dashboards**: http://localhost:3000 (admin/changeme)
+- **Grafana Dashboards**: http://localhost:3000 (user `admin`, password = $GRAFANA_PASSWORD env value supplied at first Grafana start; no default password is shipped)
 - **Prometheus Metrics**: http://localhost:9090
 - **Ollama API**: http://localhost:11434
 - **Jaeger UI**: http://localhost:16686

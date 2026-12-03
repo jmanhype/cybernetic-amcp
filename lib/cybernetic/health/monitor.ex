@@ -313,14 +313,52 @@ defmodule Cybernetic.Health.Monitor do
   # caught. The password branch is tried whenever the no-password
   # attempt does not produce a PONG (against a requirepass server the
   # no-password PING is answered NOAUTH, which is exactly when the
-  # password attempt is the honest next step).
+  # password attempt is the honest next step). Q-40: the password
+  # branch uses only the configured Redis credential - parsed from
+  # REDIS_URL when set, else the REDIS_PASSWORD env var - and is
+  # skipped entirely when neither is configured (no-password attempt
+  # only). No credential literal is shipped in this module.
   defp check_redis do
-    if redis_ping([]) or redis_ping(password: "changeme") do
+    if redis_ping([]) or redis_ping_with_configured_password() do
       :healthy
     else
       :unhealthy
     end
   end
+
+  defp redis_ping_with_configured_password do
+    case configured_redis_password() do
+      nil -> false
+      password -> redis_ping(password: password)
+    end
+  end
+
+  defp configured_redis_password do
+    case System.get_env("REDIS_URL") do
+      url when is_binary(url) and url != "" ->
+        case URI.parse(url) do
+          %URI{userinfo: userinfo} when is_binary(userinfo) ->
+            userinfo
+            |> String.split(":")
+            |> List.last()
+            |> URI.decode()
+            |> nonempty_or_nil()
+
+          _ ->
+            redis_password_env()
+        end
+
+      _ ->
+        redis_password_env()
+    end
+  end
+
+  defp redis_password_env do
+    System.get_env("REDIS_PASSWORD") |> nonempty_or_nil()
+  end
+
+  defp nonempty_or_nil(""), do: nil
+  defp nonempty_or_nil(value), do: value
 
   defp redis_ping(opts) do
     case Redix.start_link(Keyword.merge([host: "localhost", port: 6379], opts)) do
