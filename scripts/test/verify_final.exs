@@ -13,11 +13,22 @@ defmodule FinalVerification do
     {"Jaeger UI", "http://localhost:16686/api/services", []},
     {"Prometheus", "http://localhost:9090/api/v1/targets", []},
     {"Grafana", "http://localhost:3000/api/health", 
-     [{"Authorization", "Basic " <> Base.encode64("admin:changeme")}]},
+     [{"Authorization", "Basic " <> Base.encode64("admin:" <> (System.get_env("GRAFANA_PASSWORD") || ""))}]},
     {"Ollama", "http://localhost:11434/api/tags", []}
   ]
   
+  defp required_env!(name) do
+    case System.get_env(name) do
+      value when is_binary(value) and value != "" ->
+        value
+
+      _ ->
+        raise "set #{name} in the environment before running this verification script"
+    end
+  end
+
   def run do
+    required_env!("GRAFANA_PASSWORD")
     IO.puts("\n🚀 FINAL SYSTEM VERIFICATION - 100% OPERATIONAL CHECK\n")
     IO.puts(String.duplicate("=", 70))
     
@@ -111,7 +122,7 @@ defmodule FinalVerification do
     end
     
     # Grafana dashboards
-    auth = Base.encode64("admin:changeme")
+    auth = Base.encode64("admin:" <> required_env!("GRAFANA_PASSWORD"))
     case HTTPoison.get("http://localhost:3000/api/datasources", [{"Authorization", "Basic #{auth}"}]) do
       {:ok, %{status_code: 200, body: body}} ->
         datasources = Jason.decode!(body)
@@ -171,7 +182,7 @@ defmodule FinalVerification do
     IO.puts("   • RabbitMQ: http://localhost:15672 (user cybernetic, password from RABBITMQ_PASSWORD)")
     IO.puts("   • Jaeger: http://localhost:16686")
     IO.puts("   • Prometheus: http://localhost:9090")
-    IO.puts("   • Grafana: http://localhost:3000 (admin/changeme)")
+    IO.puts("   • Grafana: http://localhost:3000 (admin, password = $GRAFANA_PASSWORD)")
     
     if ok_count == length(results) do
       IO.puts("\n🎉 ALL SERVICES ARE 100% OPERATIONAL! 🎉")

@@ -12,6 +12,7 @@ Process.sleep(2000)
 
 defmodule IntegrationVerifier do
   def run do
+    required_env!("REDIS_PASSWORD")
     IO.puts("\n📋 Testing Complete VSM Message Flow...")
     
     # 1. Test RabbitMQ VSM hierarchy
@@ -103,11 +104,21 @@ defmodule IntegrationVerifier do
     end
   end
   
+  defp required_env!(name) do
+    case System.get_env(name) do
+      value when is_binary(value) and value != "" ->
+        value
+
+      _ ->
+        raise "set #{name} in the environment before running this verification script"
+    end
+  end
+
   defp test_redis_state do
     IO.puts("\n2️⃣ Testing Redis State Persistence...")
     try do
       # Try with password first, then without
-      {:ok, redis} = case Redix.start_link(host: "localhost", port: 6379, password: "changeme") do
+      {:ok, redis} = case Redix.start_link(host: "localhost", port: 6379, password: required_env!("REDIS_PASSWORD")) do
         {:ok, conn} -> {:ok, conn}
         {:error, _} -> 
           # Try without password

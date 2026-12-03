@@ -16,6 +16,7 @@ defmodule FullSystemVerification do
   @rocket "🚀"
   
   def run do
+    Enum.each(["POSTGRES_PASSWORD", "REDIS_PASSWORD", "GRAFANA_PASSWORD"], &required_env!/1)
     IO.puts("\n#{@rocket} COMPREHENSIVE SYSTEM VERIFICATION - 100% OPERATIONAL CHECK\n")
     IO.puts("=" <> String.duplicate("=", 70))
     
@@ -91,6 +92,16 @@ defmodule FullSystemVerification do
     end
   end
   
+  defp required_env!(name) do
+    case System.get_env(name) do
+      value when is_binary(value) and value != "" ->
+        value
+
+      _ ->
+        raise "set #{name} in the environment before running this verification script"
+    end
+  end
+
   defp verify_postgres do
     IO.puts("\n🗄️  PostgreSQL (Database)")
     IO.puts("   Checking connection and tables...")
@@ -98,7 +109,7 @@ defmodule FullSystemVerification do
     config = [
       hostname: "localhost",
       username: "cybernetic",
-      password: "changeme",
+      password: required_env!("POSTGRES_PASSWORD"),
       database: "cybernetic",
       port: 5432
     ]
@@ -130,7 +141,7 @@ defmodule FullSystemVerification do
     IO.puts("\n⚡ Redis (Cache & Rate Limiting)")
     IO.puts("   Checking connection and operations...")
     
-    case Redix.start_link("redis://:changeme@localhost:6379") do
+    case Redix.start_link("redis://:#{required_env!("REDIS_PASSWORD")}@localhost:6379") do
       {:ok, conn} ->
         IO.puts("   #{@green} Connection: SUCCESSFUL")
         
@@ -219,7 +230,7 @@ defmodule FullSystemVerification do
     IO.puts("\n📈 Grafana (Dashboards)")
     IO.puts("   Checking API and datasources...")
     
-    auth = Base.encode64("admin:changeme")
+    auth = Base.encode64("admin:" <> required_env!("GRAFANA_PASSWORD"))
     
     case HTTPoison.get("http://localhost:3000/api/health", 
                        [{"Authorization", "Basic #{auth}"}]) do

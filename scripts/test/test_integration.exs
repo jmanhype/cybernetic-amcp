@@ -12,6 +12,10 @@ Application.ensure_all_started(:httpoison)
 Application.ensure_all_started(:cybernetic)
 Process.sleep(2000)
 
+redis_password =
+  System.get_env("REDIS_PASSWORD") ||
+    raise "set REDIS_PASSWORD in the environment before running this integration test"
+
 IO.puts("\n1️⃣ Testing RabbitMQ Integration:")
 try do
   # Connect to RabbitMQ
@@ -42,7 +46,7 @@ end
 IO.puts("\n2️⃣ Testing Redis Integration:")
 try do
   # Connect to Redis
-  {:ok, redis} = Redix.start_link(host: "localhost", port: 6379, password: "changeme")
+  {:ok, redis} = Redix.start_link(host: "localhost", port: 6379, password: redis_password)
   
   # Set a value
   {:ok, _} = Redix.command(redis, ["SET", "cybernetic:test", "VSM Framework"])

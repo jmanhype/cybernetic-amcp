@@ -12,6 +12,7 @@ Process.sleep(2000)
 
 defmodule DeploymentVerifier do
   def run do
+    required_env!("REDIS_PASSWORD")
     rabbit_ok = test_rabbitmq()
     redis_ok = test_redis()
     prometheus_ok = test_prometheus()
@@ -82,10 +83,20 @@ defmodule DeploymentVerifier do
     end
   end
   
+  defp required_env!(name) do
+    case System.get_env(name) do
+      value when is_binary(value) and value != "" ->
+        value
+
+      _ ->
+        raise "set #{name} in the environment before running this verification script"
+    end
+  end
+
   defp test_redis do
     IO.puts("\n2️⃣ Testing Redis...")
     try do
-      {:ok, redis} = Redix.start_link(host: "localhost", port: 6379, password: "changeme")
+      {:ok, redis} = Redix.start_link(host: "localhost", port: 6379, password: required_env!("REDIS_PASSWORD"))
       
       # Test SET/GET
       key = "deployment:test:#{System.unique_integer()}"
