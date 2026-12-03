@@ -167,4 +167,93 @@ defmodule Cybernetic.VSM.System4.MemoryTest do
       assert length(episode.messages) < 10
     end
   end
+
+  describe "Q-35 non-string payload guards" do
+    import ExUnit.CaptureLog
+
+    test "store/4 rejects map, list, and integer content; Memory and prior entries survive",
+         %{memory: pid} do
+      Memory.store("ep-q35-good", :user, "a perfectly good string", %{})
+      {:ok, [_]} = Memory.get_context("ep-q35-good")
+      entries_before = Memory.stats().total_entries
+
+      for payload <- [%{"text" => "hi"}, ["hi"], 42] do
+        assert {:error, :non_string_content} = Memory.store("ep-q35", :user, payload, %{})
+        assert Process.whereis(Memory) == pid
+      end
+
+      # Nothing rejected was stored, and the good entry is untouched.
+      assert Memory.stats().total_entries == entries_before
+      assert {:ok, [episode]} = Memory.get_context("ep-q35-good")
+      assert [%{content: "a perfectly good string"}] = episode.messages
+      assert {:ok, []} = Memory.get_context("ep-q35")
+
+      # A string store after the rejections still succeeds.
+      assert :ok = Memory.store("ep-q35", :user, "now a string", %{})
+      assert Memory.stats().total_entries == entries_before + 1
+    end
+
+    test "store/4 rejects non-map metadata; the content rejection wins when both are wrong",
+         %{memory: pid} do
+      entries_before = Memory.stats().total_entries
+
+      assert {:error, :non_map_metadata} = Memory.store("ep-q35", :user, "fine", [:not, :a, :map])
+      assert {:error, :non_string_content} = Memory.store("ep-q35", :user, %{}, [:not, :a, :map])
+
+      assert Process.whereis(Memory) == pid
+      assert Memory.stats().total_entries == entries_before
+      assert {:ok, []} = Memory.get_context("ep-q35")
+    end
+
+    test "rejections log episode_id, role, and shape class", %{memory: _pid} do
+      log =
+        capture_log(fn ->
+          assert {:error, :non_string_content} =
+                   Memory.store("ep-q35-log", :user, %{"text" => "hi"}, %{})
+
+          assert {:error, :non_map_metadata} =
+                   Memory.store("ep-q35-log", :assistant, "fine", [:not, :a, :map])
+        end)
+
+      assert log =~ ~s(episode_id="ep-q35-log")
+      assert log =~ "role=:user"
+      assert log =~ "role=:assistant"
+      assert log =~ "shape_class=map"
+      assert log =~ "shape_class=list"
+      assert log =~ "reason=non_string_content"
+      assert log =~ "reason=non_map_metadata"
+    end
+
+    test "a raw {:store, ...} cast with non-binary content stores nothing (server invariant)",
+         %{memory: pid} do
+      entries_before = Memory.stats().total_entries
+
+      log =
+        capture_log(fn ->
+          GenServer.cast(Memory, {:store, "ep-raw", :user, %{"text" => "hi"}, %{}})
+          GenServer.cast(Memory, {:store, "ep-raw", :user, "fine", [:not, :a, :map]})
+          # A call after the casts flushes them through the mailbox.
+          _ = Memory.stats()
+        end)
+
+      assert Process.whereis(Memory) == pid
+      assert Memory.stats().total_entries == entries_before
+      assert {:ok, []} = Memory.get_context("ep-raw")
+
+      assert :ets.tab2list(:s4_memory)
+             |> Enum.filter(fn {{episode_id, _ts}, _entry} -> episode_id == "ep-raw" end) ==
+               []
+
+      assert log =~ ~s(episode_id="ep-raw")
+      assert log =~ "shape_class=map"
+      assert log =~ "shape_class=list"
+    end
+
+    test "search/2 with a non-string query returns an error; Memory and caller survive",
+         %{memory: pid} do
+      assert {:error, :non_string_input} = Memory.search(%{})
+      assert {:error, :non_string_input} = Memory.search(["query"])
+      assert Process.whereis(Memory) == pid
+    end
+  end
 end

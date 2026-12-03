@@ -59,9 +59,24 @@ defmodule Cybernetic.VSM.System4.Memory do
 
   @doc """
   Store an episode interaction in memory.
+
+  `content` must be a string and `metadata` a map. Any other shape is
+  rejected at this seam — nothing is cast, a warning is logged, and an
+  error tuple is returned (`{:error, :non_string_content}` or
+  `{:error, :non_map_metadata}`) — because a non-string payload would
+  otherwise crash the Memory server inside `handle_cast` (Q-35).
   """
-  def store(episode_id, role, content, metadata \\ %{}) do
+  def store(episode_id, role, content, metadata \\ %{})
+
+  def store(episode_id, role, content, metadata)
+      when is_binary(content) and is_map(metadata) do
     GenServer.cast(__MODULE__, {:store, episode_id, role, content, metadata})
+  end
+
+  def store(episode_id, role, content, metadata) do
+    {rejected, reason} = store_rejection(content, metadata)
+    log_store_rejection(episode_id, role, rejected, reason)
+    {:error, reason}
   end
 
   @doc """
@@ -122,6 +137,18 @@ defmodule Cybernetic.VSM.System4.Memory do
 
     Logger.info("S4 Memory service initialized")
     {:ok, state}
+  end
+
+  # Server-side invariant (Q-35, D3 strong form): no non-binary content
+  # and no non-map metadata is stored, by any sender of the {:store, ...}
+  # cast — not only by callers of store/4. A rejected cast is dropped
+  # with the same warning the store/4 seam logs; state is untouched.
+  @impl GenServer
+  def handle_cast({:store, episode_id, role, content, metadata}, state)
+      when not is_binary(content) or not is_map(metadata) do
+    {rejected, reason} = store_rejection(content, metadata)
+    log_store_rejection(episode_id, role, rejected, reason)
+    {:noreply, state}
   end
 
   @impl GenServer
@@ -338,6 +365,35 @@ defmodule Cybernetic.VSM.System4.Memory do
       }
     end)
   end
+
+  # Q-35 rejection plumbing, shared by the store/4 seam and the
+  # handle_cast guard so both sites reject identically. The content
+  # rejection wins when both shapes are wrong.
+  defp store_rejection(content, _metadata) when not is_binary(content) do
+    {content, :non_string_content}
+  end
+
+  defp store_rejection(_content, metadata) when not is_map(metadata) do
+    {metadata, :non_map_metadata}
+  end
+
+  # One log format at every rejection site (RP2): a rejected store is
+  # attributable to an episode from the log alone, and the rejected
+  # term is named by shape class (RP3), never inspected into the log.
+  defp log_store_rejection(episode_id, role, rejected, reason) do
+    Logger.warning(
+      "S4 Memory rejected store: episode_id=#{inspect(episode_id)} role=#{inspect(role)} " <>
+        "shape_class=#{shape_class(rejected)} reason=#{reason}"
+    )
+  end
+
+  defp shape_class(term) when is_map(term), do: :map
+  defp shape_class(term) when is_list(term), do: :list
+  defp shape_class(term) when is_integer(term), do: :integer
+  defp shape_class(term) when is_float(term), do: :float
+  defp shape_class(term) when is_atom(term), do: :atom
+  defp shape_class(term) when is_tuple(term), do: :tuple
+  defp shape_class(_term), do: :other
 
   # Entries carry the embedding computed at store time. When the
   # provider is unavailable the entry is stored with embedding: nil
