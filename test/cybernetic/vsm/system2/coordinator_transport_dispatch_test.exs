@@ -149,7 +149,19 @@ defmodule Cybernetic.VSM.System2.CoordinatorTransportDispatchTest do
 
     assert_receive {:system4_message, _s4}, 2_000
 
-    [reserve_span] = wait_for_spans("s2.reserve_slot", 1)
+    # Select THIS test's span by its own topic attribute. Spans are
+    # exported by the async batch processor, so a previous test's
+    # reserve_slot span can land in the collector after this test's
+    # setup clear; a first-match on the span name alone would take
+    # that foreign span (Q-45 order-dependence).
+    own_span? = fn s ->
+      s
+      |> span(:attributes)
+      |> attrs_map()
+      |> Map.get("coordinator.topic") == "lane_q34_span"
+    end
+
+    [reserve_span] = wait_for_spans("s2.reserve_slot", 1, own_span?)
     attrs = attrs_map(span(reserve_span, :attributes))
     assert Map.get(attrs, "coordinator.topic") == "lane_q34_span"
     assert "slot_reserved" in collect_strings(span(reserve_span, :events))
@@ -532,8 +544,15 @@ defmodule Cybernetic.VSM.System2.CoordinatorTransportDispatchTest do
     :ok
   end
 
-  defp wait_for_spans(name, count, attempts \\ 40) do
-    spans = Enum.filter(SpanCollector.spans(), fn s -> span(s, :name) == name end)
+  defp wait_for_spans(name, count, filter \\ fn _span -> true end) do
+    do_wait_for_spans(name, count, filter, 40)
+  end
+
+  defp do_wait_for_spans(name, count, filter, attempts) do
+    spans =
+      SpanCollector.spans()
+      |> Enum.filter(fn s -> span(s, :name) == name end)
+      |> Enum.filter(filter)
 
     cond do
       length(spans) >= count ->
@@ -544,7 +563,7 @@ defmodule Cybernetic.VSM.System2.CoordinatorTransportDispatchTest do
 
       true ->
         Process.sleep(50)
-        wait_for_spans(name, count, attempts - 1)
+        do_wait_for_spans(name, count, filter, attempts - 1)
     end
   end
 
