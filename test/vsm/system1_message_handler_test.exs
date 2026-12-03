@@ -2,16 +2,17 @@ defmodule Cybernetic.VSM.System1.MessageHandlerTest do
   @moduledoc """
   Unit tests for System1 MessageHandler.
 
-  Note: These tests require the full VSM infrastructure (AMQP publisher) to be running,
-  so they are tagged as :integration and excluded from minimal test mode.
+  Most tests run in minimal test mode. The operation-message test requires
+  the full VSM supervision tree (the S1 Operational supervisor), so it
+  carries the `:requires_vsm_supervisor` gate consumed in
+  `test/test_helper.exs`; it runs under `config/integration.exs` or via
+  `mix test --include requires_vsm_supervisor` with the full tree booted.
   """
   use ExUnit.Case, async: true
   alias Cybernetic.VSM.System1.MessageHandler
 
-  # Tag as integration since it depends on AMQP Publisher
-  @moduletag :integration
-
   describe "handle_message/3" do
+    @tag :requires_vsm_supervisor
     test "handles operation messages" do
       payload = %{
         type: "vsm.s1.operation",
