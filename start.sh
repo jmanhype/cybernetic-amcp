@@ -1,10 +1,14 @@
 #!/bin/bash
 export RABBITMQ_PASSWORD="${RABBITMQ_PASSWORD:?Set RABBITMQ_PASSWORD to your local RabbitMQ password}"
 export AMQP_URL="${AMQP_URL:-amqp://cybernetic:${RABBITMQ_PASSWORD}@localhost:5672}"
-export DATABASE_URL="postgres://cybernetic:changeme@localhost:5432/cybernetic"
-export POSTGRES_PASSWORD="changeme"
-export REDIS_URL="redis://default:changeme@localhost:6379"
-export REDIS_PASSWORD="changeme"
+export POSTGRES_PASSWORD="${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}"
+export REDIS_PASSWORD="${REDIS_PASSWORD:?REDIS_PASSWORD must be set}"
+export DATABASE_URL="postgres://cybernetic:${POSTGRES_PASSWORD}@localhost:5432/cybernetic"
+export REDIS_URL="redis://default:${REDIS_PASSWORD}@localhost:6379"
+# NOTE: Postgres applies POSTGRES_PASSWORD only when its data volume is
+# first initialised. Changing it later will not match an existing local
+# volume until the volume is reset or the password is altered in the
+# running database (ALTER USER) - a mismatch there is not a regression.
 export ANTHROPIC_API_KEY="placeholder"
 export OPENAI_API_KEY="placeholder"
 export TOGETHER_API_KEY="placeholder"
