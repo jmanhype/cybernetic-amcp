@@ -1,10 +1,16 @@
 defmodule Cybernetic.Edge.Gateway.SSESupervisor do
   @moduledoc """
-  Supervisor for SSE (Server-Sent Events) related processes.
+  ETS-owning supervisor for SSE (Server-Sent Events) connection
+  tracking.
 
-  Manages:
-  - Connection tracking ETS table ownership
-  - Future: Connection manager GenServer, metrics collector
+  By design, this supervisor supervises zero child processes. Its
+  sole purpose is to own the `:sse_connections` ETS table so the
+  table persists across controller processes (controllers come and
+  go; the table's owner must not). This shape is accepted as the
+  design, not a stub: closing-slate ruling, line 21 (Jay,
+  2026-12-02). The commented-out ConnectionTracker child spec in
+  `init/1` is a placeholder for a possible future child, not a
+  current child.
 
   ## Usage
 
