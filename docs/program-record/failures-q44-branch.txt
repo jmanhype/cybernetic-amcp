@@ -1,0 +1,9 @@
+# Q-44 branch failures - fix/q44-coordination-targets (tip c7344af, off f31241b)
+# Full suite on the branch tree (off-mount copy, tree-identical): 1492 tests, 2 failures, 27 excluded.
+# Attributable to the canonical baseline (failures-baseline-0.txt): ZERO names.
+# The 2 failures are documented baseline-0 flake families, controlled as noted:
+# - VSMPathTest 'AMQP connection failure triggers reconnection' - no-broker environment name;
+#   pristine control: the identical name fails 1/6 in isolation with the pristine f31241b handler.
+# - RecursiveVSMTest bar (b) - timing family; isolation re-run on the branch tree: 4/4 pass.
+test Error Handling AMQP connection failure triggers reconnection (Cybernetic.Integration.VSMPathTest)
+test bar (b): the governor terminates an over-quota child on consecutive violations; the sibling is untouched (Cybernetic.VSM.Recursive.RecursiveVSMTest)

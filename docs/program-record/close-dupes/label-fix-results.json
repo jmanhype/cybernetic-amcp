@@ -1,0 +1,111 @@
+{
+  "fixes": [
+    [
+      5,
+      [
+        "audit: partial"
+      ],
+      "audit: stub"
+    ],
+    [
+      6,
+      [
+        "audit: partial"
+      ],
+      "audit: not-assessed"
+    ],
+    [
+      10,
+      [
+        "audit: no-evidence"
+      ],
+      "audit: not-assessed"
+    ],
+    [
+      11,
+      [
+        "audit: stub"
+      ],
+      "audit: no-evidence"
+    ],
+    [
+      12,
+      [
+        "audit: partial"
+      ],
+      "audit: no-evidence"
+    ],
+    [
+      14,
+      [
+        "audit: stub"
+      ],
+      "audit: partial"
+    ],
+    [
+      16,
+      [
+        "audit: partial"
+      ],
+      "audit: not-assessed"
+    ],
+    [
+      17,
+      [
+        "audit: stub"
+      ],
+      "audit: no-evidence"
+    ],
+    [
+      21,
+      [
+        "audit: no-evidence"
+      ],
+      "audit: not-assessed"
+    ],
+    [
+      22,
+      [
+        "audit: no-evidence"
+      ],
+      "audit: not-assessed"
+    ],
+    [
+      23,
+      [
+        "audit: no-evidence"
+      ],
+      "audit: not-assessed"
+    ],
+    [
+      24,
+      [
+        "audit: partial"
+      ],
+      "audit: not-assessed"
+    ],
+    [
+      78,
+      [
+        "audit: partial"
+      ],
+      "audit: not-verified"
+    ],
+    [
+      79,
+      [
+        "audit: partial"
+      ],
+      "audit: built"
+    ]
+  ],
+  "distribution": {
+    "audit: built": 1,
+    "audit: not-verified": 1,
+    "audit: partial": 24,
+    "audit: not-assessed": 7,
+    "audit: stub": 3,
+    "audit: no-evidence": 3
+  },
+  "mismatches": []
+}

@@ -1,0 +1,78 @@
+**The defect diagnosis survives. Option A, as specified, does not.** Its expansion cannot call the proposed private helper from caller modules, and the unchanged gate has no shown `require` that would let it invoke the new macro.
+
+### 1. Census correction and failure mechanism
+
+| Claim | Verdict | Reason |
+|---|---|---|
+| The fn form spans the work. | **SURVIVES** | `fun.()` is lexically inside `Tracer.with_span`, as is result tagging. The shown code supports a real span scope around normal execution; it does not independently prove SDK export or exception semantics. |
+| The fn form handles results correctly. | **WEAKENED** | The three normal return classifications are explicit, but `{:reply, :ok, state}` becomes `"unknown"`, and `{:error, reason}` only sets attributes—it does not set error status. A raised exception bypasses all wrapper result tagging; exception recording and cleanup depend on the SDK implementation, which is not supplied. |
+| The do-block evaluates before the wrapper starts its span. | **SURVIVES** | A plain function receives the evaluated keyword argument. Neither `Keyword.get/2` nor `fn -> block end` can recover the computation after it ran. |
+| `Keyword.get/2` might rescue the do-block. | **REFUTED** | It retrieves the computed value. Worse, a body returning `nil` takes the fallback and changes the wrapper’s return value to `:ok`, tagging it `"unknown"`. |
+| Every do-block call emits a hollow span. | **REFUTED** | A body that raises, throws, or exits before argument evaluation completes never enters the wrapper, so the wrapper creates no span. Even normal completion does not guarantee emission: sampling and exporter configuration still apply. |
+| “~zero duration counterfeit span” is exact. | **WEAKENED** | “Span around the already-computed return value” is exact. Its duration includes wrapper and tagging work, and scheduling can inflate it; “counterfeit” is rhetoric, not a duration guarantee. |
+| Events and attributes are lost. | **WEAKENED** | They miss the intended wrapper span. Under an ambient span, they can contaminate that span instead of disappearing; nested spans can likewise acquire the ambient parent. The document acknowledges ambient context, then overstates the table entries as “all lost.” |
+| Historical production emitted these hollow spans. | **WEAKENED** | The code explains what would happen on normally returning, recorded calls. No production observations establish that these paths ran, were sampled, or exported. D6 presents an inference as an observed fact. |
+
+### 2. Call-site census
+
+| Claim | Verdict | Reason |
+|---|---|---|
+| Exactly seven wrapper sites exist in `lib/`. | **WEAKENED** | The supplied excerpts establish two broken sites and one fn site. The remaining inventory is asserted, without search output or the other bodies; captures, imported calls, and dynamic invocation are not addressed. |
+| The two shown do-block sites are broken. | **SURVIVES** | Both perform telemetry operations during argument evaluation, before the intended span exists. Their business logic still executes, but its tracing scope is wrong. |
+| All five fn sites are proven by unchanged seam tests. | **REFUTED** | The described tests establish named spans along particular exercised paths. Two consumer implementations reuse `amqp.consume` and `vsm.dispatch`; matching those names cannot establish that both implementations executed. |
+| There are eight direct SDK sites. | **REFUTED** | The document’s own enumeration gives nine if `sop_shim.ex` contributes one: Router 2, providers 3, PolicyIntelligence 3, SOP shim 1. If SOP shim contributes none, it should not appear as a site. |
+| Exactly five integration tests and nine test call sites exist. | **WEAKENED** | Those files are not supplied. The document provides an inventory, not independently inspectable evidence for completeness. |
+
+### 3. Option A: macro conversion
+
+| Claim | Verdict | Reason |
+|---|---|---|
+| Expansion can forward to a renamed **private** `do_with_span/3`. | **REFUTED** | Expanded code executes in the caller module. A remote call to `OTEL.do_with_span/3` cannot invoke a private function; an unqualified call cannot reach OTEL’s private implementation either. The design needs an exported runtime helper or an expansion containing the implementation. |
+| One macro name can support fn and do forms. | **SURVIVES** | Macro clauses can distinguish a literal keyword block from other AST and forward fn expressions to runtime code. That requires actual clause definitions; runtime `is_function` guards cannot simply be transplanted onto unevaluated AST arguments. |
+| Default arguments convert mechanically. | **WEAKENED** | Defaults generate lower-arity macros, but `with_span "probe" do ... end` supplies its keyword block as argument two. Under the proposed default head, that occupies `attributes`, leaving `fun_or_opts` as `[]`; explicit two-argument dispatch is required. The new test plan itself uses this form. |
+| Result tagging survives **exactly**. | **REFUTED** | Correctly executing a nil-returning do-block would return `nil`, whereas the current clause returns `:ok`. Exceptions also move from outside the wrapper to inside its scope; the design must distinguish intentional repairs from compatibility guarantees. |
+| Hygiene is the only easy part. | **WEAKENED** | Ordinary quoted variables can be hygienic, but no expansion is shown to audit evaluation count, caller-variable access, `binding()`, or caller metadata. An added anonymous function introduces a lexical boundary that can change variable binding behavior relative to the existing eager block. |
+| Require-line changes are sufficient everywhere. | **REFUTED** | They suffice for ordinary remote macro invocations where the requirement is lexically available. They do not preserve remote function captures, `apply/3`, or callers expecting an exported runtime function; pipes need compilation checks against the actual generated arities. |
+| Nested calls are inherently problematic. | **WEAKENED** | Ordinary nested calls within the scope of a module-level `require` are fine. Calls emitted by other macros need separate auditing because expansion order and caller requirements matter. |
+| “Zero call-site rewrites” accurately prices A. | **REFUTED** | At best, it means zero changes to existing invocation syntax. The design already requires caller-file edits, and supplied test-helper code needs macro availability too; the one-file claim and the later header-touch allowance contradict each other. |
+| Compile cost and stacktraces are settled. | **WEAKENED** | Requiring OTEL introduces compile-time dependencies, and inlining the implementation would duplicate expansion across callers. Helper visibility, closure frames, quote location metadata, and resulting stacktraces remain unspecified. |
+| A is the only option that prevents silent future misuse. | **REFUTED** | B rejects do-form calls after their arguments evaluate, although that is an unattractive late failure. A is a plausible way to support both syntaxes, but exclusivity does not establish correctness or justify this implementation. |
+
+### 4. Self-lifting gate
+
+| Claim | Verdict | Reason |
+|---|---|---|
+| The probe measures the wrapper. | **SURVIVES** | It calls the wrapper and evaluates a current-context predicate inside the supplied block. It is a useful narrow reproduction of the eager-evaluation bug when the task has no ambient context. |
+| A fresh task guarantees no inherited tracing context. | **WEAKENED** | A fresh process removes its own stale process dictionary, but tracing integrations can propagate task context. The supplied code does not establish the absence of such instrumentation. |
+| Non-`undefined` proves the intended span exists. | **REFUTED** | The predicate checks neither span identity nor recording status, name, parenting, export, or restoration. Any ambient context can satisfy it, and a context can exist without a recorded/exported span. |
+| Macro conversion lifts the gate with zero helper edits. | **REFUTED** | The shown helper invokes the module remotely without a shown `require`. Macro conversion removes the runtime function; without a requirement in scope, this call cannot expand and can fail as an undefined function instead of returning the probe boolean. |
+| Leaving the gate is a regression tripwire. | **REFUTED** | Its failure path excludes the tests. Unless CI separately fails when that exclusion occurs, regression disables evidence instead of failing the build. |
+| Five green gated tests prove the production fix. | **WEAKENED** | They can support behavior on exercised paths, but their assertions are not supplied. Cross-process Coordinator parenting, exporter behavior, and production configuration require separate evidence. |
+
+### 5. Collector proofs and mutation bar
+
+| Claim | Verdict | Reason |
+|---|---|---|
+| Captured SDK records are meaningful evidence. | **SURVIVES** | Checking events, attributes, IDs, and parent IDs on real records is substantially stronger than asserting that a wrapper was called. It proves the exercised behavior under the installed test pipeline. |
+| Captured records prove production pipeline correctness. | **REFUTED** | The harness replaces exporter configuration and restarts OTEL. It does not validate production batch processing, sampling, OTLP export, or collector ingestion. |
+| The proposed site tests prove parenting. | **WEAKENED** | The listed site-specific tests primarily assert events and attributes. Calling Coordinator through GenServer also crosses a process boundary; lexical span nesting at the caller does not establish propagation into the server. |
+| “Non-trivial duration” is a useful acceptance assertion. | **REFUTED** | No threshold is defined, and fast correct work can be brief while a hollow span can be delayed by scheduling. Events and span identity are stronger evidence of execution inside the scope. |
+| Restart-and-restore can be reused verbatim. | **WEAKENED** | Exporter and application changes are global state. The design needs serialization, reliable cleanup, and deterministic collection/flush handling before this harness can coexist safely with other tests. |
+| Reverting the macro proves the tests measure the wrapper. | **WEAKENED** | Only if tests compile and fail on the intended event/context assertions. A revert can instead fail because of macro imports, helper removal, or compilation; that establishes API incompatibility, not behavioral sensitivity. |
+| Fixing the wrapper is sufficient for the claimed scope. | **WEAKENED** | It fixes lexical span scope for these bodies. It does not establish process-boundary propagation, production export, or the broader SDK setup claims, none of which can be verified from the supplied wrapper alone. |
+
+### GATES before build approval
+
+1. **Provide the actual macro expansion design:** exported helper or inlined implementation, clause ordering, lower-arity behavior, and defaults.
+2. **Compile representative callers:** aliased and fully qualified calls, nested calls, pipes, literal and variable fn arguments, test-helper invocation, and any captures/dynamic calls found by census.
+3. **Resolve the unchanged-helper contradiction.** Show a valid `require` already in scope or explicitly amend the zero-edit constraint.
+4. **State the compatibility contract:** nil and false returns, tuple classifications, evaluation exactly once, caller bindings, exceptions, throws, exits, and stacktrace locations.
+5. **Produce a reproducible census:** distinguish source locations from duplicate span names; correct the direct-SDK count and demonstrate execution of each production wrapper site.
+6. **Assert exact context behavior:** expected span identity inside work, parent IDs, restoration after normal and exceptional exits, and no event leakage into an ambient parent.
+7. **Test actual process boundaries:** especially Coordinator calls; do not infer GenServer context propagation from lexical nesting.
+8. **Make CI fail on the broken wrapper.** A probe that silently excludes the relevant suite is not an acceptance tripwire.
+9. **Make the collector harness deterministic and serialized.** Replace duration thresholds with assertions tied to execution scope.
+10. **Require semantic mutation failures:** baseline/reverted code must compile, execute the new tests, and fail their intended assertions.
+11. **Bound production claims:** either validate the configured production pipeline separately or explicitly restrict proof to SDK records under test configuration.
+
+**Overall verdict on Option A: REJECT AS SPECIFIED; the macro approach remains viable after the private-helper, arity, caller-compilation, and fail-open gate defects are resolved.**

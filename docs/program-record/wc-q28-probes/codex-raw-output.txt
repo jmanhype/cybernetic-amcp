@@ -1,0 +1,211 @@
+**Build approval should be withheld.** The core defect is real: the Router abandons its chain on returned transport errors. But the design overclaims its census, does not establish the ReqLLM error path, understates the latency increase, and misses a concrete failure in its proposed tuple fallback path: the existing warning interpolates `reason` as a string.
+
+“UNSETTLED” below means the supplied excerpts cannot establish the claim. The probes identified are required evidence, not commands I have run.
+
+## 1. Census claims
+
+| Claim | Verdict | Counter-evidence or limit |
+|---|---|---|
+| The whitelist excludes returned transport tuples. | **SURVIVES** | `{:network_error, reason}` is not any of the four atoms. It reaches the permanent-error branch. |
+| Every returned provider error bypasses fallback. | **WEAKENED** | The narrower demonstrated claim is that the listed tuple/string/exhaustion shapes bypass it. Providers returning any whitelisted atom would fall back. The excerpts are insufficient for an exhaustive producer claim. |
+| `:circuit_open` has no producer anywhere in `lib/`. | **UNSETTLED** | The full Router contains only the guard occurrence; the rest of `lib/` is absent. Search both `circuit_open` and dynamically constructed breaker/error values. A literal grep establishes literal occurrences, not every possible runtime producer. |
+| No provider returns `:rate_limited` or `:timeout`. | **UNSETTLED** | The supplied Anthropic request code supports this for that function. OpenAI/Together excerpts are incomplete, and Invoke explicitly constructs tagged errors containing these atoms. Distinguish bare return reasons from nested tags. |
+| Ollama’s `:invalid_response` belongs in this route’s provenance table. | **REFUTED as reachable provenance** | The design itself locates it in `health_check`. Router calls `analyze_episode`, with no health-check invocation shown. A module-wide producer is not a producer on the routed call graph. |
+| The Router has no breaker. | **SURVIVES locally; WEAKENED transitively** | The complete Router contains no breaker call or failure memory. Establishing that nothing invoked beneath it uses a breaker requires the complete provider/pipeline call graph. |
+| The configured breaker threshold and timeout are unused on this path. | **UNSETTLED** | Runtime config and all downstream readers are absent. Search both config keys and their access paths. |
+| Exactly three Router callers exist in `lib/`. | **UNSETTLED** | None of the three caller implementations is supplied. Search qualified calls, aliases, imports, captures such as `&Router.route/2`, and dynamic dispatch. |
+| `Service.analyze_episode/1` has zero callers in `lib/`. | **UNSETTLED** | The excerpts cannot establish a negative repository census. Search aliases, captures, wrapper APIs and dynamic dispatch, not just the fully qualified spelling. |
+| Legacy is the shipped default. | **UNSETTLED** | The cited runtime configuration is not included. The Router itself defaults to legacy whenever the stack setting is not `:req_llm_pipeline`. |
+| Anthropic is first for every kind. | **WEAKENED** | True for listed base chains. False as a universal routing statement: unknown kinds use `default_chain`, local preference prepends Ollama, and overrides replace the chain. |
+
+The basic Router defect **SURVIVES** without any repository-wide census: the supplied Anthropic request code can return a transport tuple, and the complete Router rejects it as permanent.
+
+## 2. Error-shape classification
+
+The table mixes three different things: errors reachable from analysis, errors found somewhere in a provider module, and Router-generated errors. That weakens its claim to be an executable classification specification.
+
+| Shape | Verdict on shape/source | Verdict on fallback policy |
+|---|---|---|
+| `{:network_error, reason}` | **SURVIVES.** Explicit in Anthropic and listed in all four legacy providers. | **WEAKENED.** Usually a sensible fallback candidate; “provider-local by definition” is false. DNS, proxy, TLS trust and network failures can affect every provider. |
+| `:max_retries_exceeded` | **SURVIVES** for Anthropic; siblings are partly evidenced. | **SURVIVES provisionally.** Fallback is reasonable, but this atom destroys whether exhaustion came from 429, 5xx or timeout. The classifier cannot recover that distinction. |
+| `{:http_error, status, body}` | **SURVIVES**, but “the 4xx family” is **REFUTED** as an exhaustive description. | Anthropic’s catch-all accepts every status other than 200, 429 and ≥500: that includes other 2xx and 3xx responses if delivered to this function. Policy must cover them explicitly. |
+| `{:json_decode_error, reason}` | **SURVIVES** for the shown request code. | **WEAKENED.** Another provider may succeed, but corruption or interception can be shared. It also may follow a completed, billable generation. |
+| `{:unexpected_response_format, response}` | **SURVIVES** as a provider-module shape. Analysis reachability is **UNSETTLED** from the excerpt. | **WEAKENED.** Reasonable availability policy, not proof of provider-local failure or zero duplicate work. |
+| `:missing_api_key` | **SURVIVES** as an Anthropic-module shape; exact analysis reachability is **UNSETTLED**. | **SURVIVES provisionally.** Per-provider configuration supports fallback, subject to authorized destinations. |
+| `:server_unavailable` | **SURVIVES.** Ollama’s request helper has an explicit refused-connection arm. | **SURVIVES provisionally.** |
+| `:server_error` | **SURVIVES**, with a qualification. | **WEAKENED.** The rescue tests an exception’s `status` field, not its provenance. It also lacks an integer guard: Elixir term ordering means `status >= 500` is broader than numeric HTTP 5xx. |
+| `:request_failed` | **SURVIVES.** Router erases all other rescued exception identities. | **WEAKENED.** It can mean invalid input, configuration failure, provider parsing failure, instrumentation failure or a programming defect. One policy cannot distinguish these. |
+| ReqLLM nested tagged errors | **UNSETTLED**, and the supplied pipeline contradicts the stated derivation unless another wrapper exists. | Classification cannot be approved before the actual boundary term is demonstrated. |
+| ReqLLM direct string errors | **SURVIVES** for `http_request`. Reachability from `analyze_episode` is **UNSETTLED**. | **WEAKENED.** Strings collapse auth, malformed request, server and transport failures. The design supplies no coherent policy for them. |
+
+### The ReqLLM derivation has a missing link
+
+Invoke’s `normalize_error/1` returns **three-element tuples**:
+
+```elixir
+{:error, :rate_limited, detail}
+```
+
+The supplied `Pipeline.run/1` accepts a **two-element** error tuple:
+
+```elixir
+{:error, err}
+```
+
+Those patterns do not match. If `step.run/1` returns the normalized triple directly, the pipeline raises `CaseClauseError`; Router then returns `{:error, :request_failed}`.
+
+The claimed nesting requires an unseen wrapper such as:
+
+```elixir
+{:error, normalize_error(error)}
+```
+
+inside Invoke’s `run/1`.
+
+**Verdict: WEAKENED / UNSETTLED.** Supply Invoke’s complete `run/1`, the pipeline’s final return handling, and ReqLLMProvider’s `analyze_episode/2`. A literal classifier test using an invented nested term does not settle this.
+
+The normalization table also misses distinctions:
+
+- Only status **401**, not 403, becomes `:authentication_error`.
+- Only status **400**, not 422, becomes `:invalid_request`.
+- Only literal `{:error, :timeout}` becomes the timeout tag.
+- Other forms go to `:unknown_error`, whose detail may still contain useful status or transport information.
+
+Consequently, **D5’s “classify by inner tag” can implement D2 and D3 inconsistently across stacks.**
+
+### Shapes omitted from the census
+
+Visible omissions include:
+
+- **Raw JSON encoding errors.** Anthropic’s `with Jason.encode(payload)` propagates `{:error, reason}` unchanged. That is distinct from response JSON decoding.
+- **`:embeddings_not_supported` and `:no_models_available`.** These occur in the supplied module excerpts. They probably belong outside analysis, but the census must establish reachability rather than silently exclude them.
+- **Pipeline `{:halt, result}` outputs and errors from other steps.** The pipeline explicitly supports short-circuiting, including guardrail failures. No step census is supplied.
+- **Null provider errors and behavior.** Its implementation is entirely absent.
+- **Unexpected budget returns and limiter exits.** Router handles only `:ok` and `{:error, :rate_limited}` at the limiter boundary. Other returns raise and are rescued into allow; exits are not rescued.
+- **Unexpected provider return arities, throws and exits.** The Router case accepts only two-element success/error tuples. `rescue` does not catch throws or exits.
+
+## 3. Blast radius
+
+**Latency — REFUTED in its quantified form.** Backoff is not “1–3 s across a chain.” With jitter, successive sleeps are approximately:
+
+- 1–1.5 seconds;
+- 2–3 seconds;
+- 4–6 seconds;
+- 8–12 seconds.
+
+A four-provider exhaustion sleeps after **every** failure, including the last, totaling approximately **15–22.5 seconds**, before provider latency. Success on the fourth provider still incurs approximately 7–10.5 seconds.
+
+“Fast transport failures return in well under a second” is also unsupported as a class claim. A closed local port is fast; DNS, TLS, connection establishment and resets need not be.
+
+**The stall exposure is pre-existing — WEAKENED.** The first-leg stall predates the change. Executing additional slow legs is a new latency amplification caused by this change. “No timeout work” does not remove that consequence.
+
+**Cost — REFUTED as a guarantee.** A transport error does not prove the provider did no work. A request can be accepted and processed before the response connection fails. An undecodable or malformed successful response may also follow billable work. Fallback can duplicate generation and charges.
+
+**Pure analysis / no side effects — REFUTED literally; UNSETTLED operationally.** Network calls are effects. The useful narrower claim would be “no application mutations or externally executed tools before returning.” The complete analysis implementations, pipeline steps and Null provider are missing, so that claim remains unproved.
+
+**Downstream emissions happen once — UNSETTLED.** Caller bodies are absent. Even if each caller emits once, that does not establish absence of provider-side tools, cache writes, accounting or other effects.
+
+**Exhaustion shape is preserved — SURVIVES narrowly.** Reaching the empty-chain clause still returns `{:error, :all_providers_failed}`. But newly classified failures that currently return detailed reasons will now return the generic exhaustion atom when every leg fails. That is an observable change and loss of caller-visible diagnostics.
+
+### A concrete failure the design missed
+
+The existing fallback branch contains:
+
+```elixir
+Logger.warning("S4 Router: Provider #{provider} failed: #{reason}, trying next")
+```
+
+Tuples do not implement `String.Chars`. Enabling fallback for `{:network_error, :econnrefused}` without changing this line raises `Protocol.UndefinedError` **before sleeping, telemetry or recursion**.
+
+**Verdict: REFUTED** for any implementation that merely replaces the guard and “keeps today’s fallback branch.” Use `inspect(reason)` or structured logging, and prove tuple reasons traverse the branch.
+
+## 4. Option A and its alternatives
+
+**Option A — WEAKENED, not inherently wrong.** A pure decision function at the Router seam is a reasonable small repair. The proposed table is not yet a reliable input contract, however, and default-permanent recreates the defect whenever a provider evolves.
+
+The strongest objection is architectural: the Router must interpret raw HTTP errors, normalized tags, nested errors, opaque strings and erased exceptions. That is already evidence of a missing shared error contract.
+
+**Option B’s “fatal flaw” — REFUTED as a general rejection.** Normalization need not destroy diagnostics. A structured reason can preserve both semantics and source detail:
+
+```elixir
+{:error, %{class: :transport, reason: original_reason}}
+```
+
+Reducing every error to a whitelist atom would indeed destroy information. That is one poor normalization design, not a necessary property of normalization. B costs more scope, but offers a credible long-term contract.
+
+**Option C — stronger than presented.** Explicitly configured fallback chains support an availability-first interpretation. Default fallback avoids silently abandoning the chain whenever an unfamiliar provider error appears. Its disadvantages are real—latency, budget and possible policy violations—but A also has costs: dropped analyses and avoidable outages. The document prices only one side of that tradeoff.
+
+The claim that C eventually returns “the same error” is **REFUTED**: exhaustion returns `:all_providers_failed`.
+
+**Option D — rejection as a prerequisite SURVIVES.** A breaker does not repair the decision guard and introduces lifecycle concerns. Its strongest case is operational: after fallback is enabled, a persistently dead first provider is repeatedly exercised on every request. Failure memory may materially reduce that cost. Keep it separate, but do not claim the live path’s resilience is adequately bounded without it or deadlines.
+
+**Maintained table realism — WEAKENED.** A table of literal unit fixtures can rot exactly like the current whitelist. It needs tests tied to actual provider/pipeline boundary outputs and explicit visibility for unclassified reasons.
+
+## 5. D1–D8
+
+| Decision | Verdict |
+|---|---|
+| **D1: explicit fail-closed classifier** | **WEAKENED.** Defensible only with a complete reachable-error census, observable unknowns and an ownership/update mechanism. “Visible and fixable” is unsupported by the current telemetry. |
+| **D2: auth falls back** | **WEAKENED.** Provider-specific keys support it. But 403 does not uniquely mean a dead key; it may represent access or policy restrictions. Establish authorized fallback destinations and preserve 401/403 distinctions. |
+| **D3: malformed does not fall back** | **WEAKENED.** HTTP 400/422 identifies a provider’s judgment of its generated request, not necessarily an invalid episode. This default can preserve avoidable outages. Separate local episode validation from provider-specific rejection. |
+| **D4: raised 5xx falls back** | **SURVIVES in intent.** Tighten the rescue predicate to actual numeric statuses and acknowledge that the original exception is already lost at the fallback seam. |
+| **D5: classify by inner tag** | **WEAKENED substantially.** The nested shape is unproved; 403/422/transport details may be hidden under `:unknown_error`; direct strings remain unspecified. Calling double-wrapping “cosmetic” is unjustified if it changes matching behavior. |
+| **D6: code rather than config** | **SURVIVES provisionally.** A tested code policy is reasonable. It does not repair the missing shared return contract. |
+| **D7: queue stall exposure** | **SURVIVES as follow-up; WEAKENED as mitigation.** Filing an item does not bound the latency amplification introduced here. Build approval needs an explicit acceptance of that exposure. |
+| **D8: retain backoff** | **WEAKENED.** Scope separation is reasonable, but the design has mispriced the retained behavior and omitted the pointless terminal sleep. Approval must use actual numbers. |
+
+## 6. Reproduction and test bars
+
+**Closed-port reproduction — SURVIVES as a narrow integration test.** Properly isolated, it can prove one real Anthropic transport reason reaches Router and falls through to another provider.
+
+It does **not** prove:
+
+- DNS, TLS, timeout, reset-after-processing or HTTP policy;
+- any other provider’s analysis path;
+- the ReqLLM pipeline’s actual error nesting;
+- bounded latency, non-billing or absence of duplicate effects;
+- correctness of the entire classification table.
+
+Additional prerequisites are missing:
+
+- Force legacy mode: ReqLLM mode maps even `:null` to `ReqLLMProvider`.
+- Ensure the API key and budget permit reaching the HTTP call.
+- Use a controlled refused endpoint; “closed port” selection can race.
+- Restore app/proxy environment and isolate tests that mutate global state.
+- Supply Null’s implementation and confirm its success behavior.
+
+**Classifier literal tests — WEAKENED.** They can certify the table against itself while every real provider emits something else.
+
+**“Remaining chain unattempted” — WEAKENED.** An error response carries no attempts count. Null not being the final result does not prove it was never invoked. Use an invocation counter or observable test provider.
+
+**Telemetry bars — WEAKENED.** The supplied Router already reports every normally returned provider error as `status: :success`, because it unconditionally calls:
+
+```elixir
+emit_provider_telemetry(provider, :success, latency, result)
+```
+
+Route telemetry also always receives the initial `attempts = 0`; recursive attempt counts never reach it. The claim that existing telemetry accurately exposes the changed behavior is overstated.
+
+**Unedited regression tests, suite-name accounting and file restrictions — SURVIVE as hygiene, WEAKENED as proof.** They do not establish semantic correctness. A Router-only diff can still crash, misclassify the entire opt-in stack or amplify request duration substantially.
+
+## Gates before v2 build approval
+
+1. **Prove reachable boundary outputs.** Provide complete `analyze_episode` call paths for every provider, Null and every pipeline step, separating analysis errors from unrelated APIs.
+2. **Resolve ReqLLM empirically.** Show actual Router-visible reasons for representative Invoke failures, guardrail halts and direct-bypass failures.
+3. **Complete the policy table.** Cover encoding errors, unknown tags, opaque strings, non-4xx HTTP statuses, 403/422 normalization gaps and unexpected shapes.
+4. **Make tuple fallback executable.** Fix string interpolation and test original tuple reasons through logging, telemetry and recursion.
+5. **Price actual latency.** Include jitter, terminal sleeps, provider retry delays and sequential slow legs; obtain explicit acceptance of the added exposure.
+6. **Replace zero-cost/zero-effect guarantees.** Document ambiguous completion and billing, and establish whether analysis can execute tools or mutate application state.
+7. **Settle auth and request policy.** Distinguish episode invalidity, provider payload rejection and authorization restrictions; specify permitted fallback destinations.
+8. **Add boundary-driven tests.** Test actual provider outputs against classification, not only invented literals; count invocations and verify early termination.
+9. **Make unknowns and attempts observable.** Address or explicitly constrain reliance on the currently misleading success-status and zero-attempt telemetry.
+10. **Supply census evidence.** Record the searches and call-graph probes supporting global producer/caller negatives.
+11. **State the error-contract change honestly.** Preserve exhaustion’s atom if required, while acknowledging that newly exhausted chains replace formerly detailed caller errors.
+
+## What the census missed entirely
+
+The tuple interpolation crash; raw request-encoding errors; pipeline guardrail/short-circuit semantics; Null behavior; non-4xx HTTP catch-all outputs; limiter exits and fail-open rescue behavior; uncaught throws/exits; unexpected provider return shapes; misleading success telemetry; permanently zero route-attempt telemetry; terminal backoff sleep; and ambiguous remote completion after transport failure.
+
+## Single strongest objection
+
+The design treats its classification table as established fact when its most heterogeneous path—the ReqLLM pipeline—has not even been shown to produce the terms being classified. The supplied code admits a materially different outcome: an unmatched three-element error raises and is flattened to `:request_failed`. Literal classifier tests would happily validate the proposed table while production continues abandoning the chain. Until v2 proves the actual Router-visible outputs across the complete reachable call graph, Option A is a policy implementation built against an unverified interface.

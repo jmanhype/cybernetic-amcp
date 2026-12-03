@@ -1,0 +1,431 @@
+Compiling 3 files (.ex)
+    warning: default values for the optional arguments in handle_coordinate/3 are never used
+    │
+ 99 │   defp handle_coordinate(payload, meta, opts \\ []) do
+    │        ~
+    │
+    └─ lib/cybernetic/vsm/system2/message_handler.ex:99:8: Cybernetic.VSM.System2.MessageHandler (module)
+
+     warning: default values for the optional arguments in coordinate_operation/3 are never used
+     │
+ 240 │   defp coordinate_operation(payload, _meta, opts \\ []) do
+     │        ~
+     │
+     └─ lib/cybernetic/vsm/system2/message_handler.ex:240:8: Cybernetic.VSM.System2.MessageHandler (module)
+
+    warning: def embed/2 has multiple clauses and also declares default values. In such cases, the default values should be defined in a header. Instead of:
+
+        def foo(:first_clause, b \\ :default) do ... end
+        def foo(:second_clause, b) do ... end
+
+    one should write:
+
+        def foo(a, b \\ :default)
+        def foo(:first_clause, b) do ... end
+        def foo(:second_clause, b) do ... end
+
+    │
+ 81 │   def embed(_text, _opts), do: {:error, :non_string_input}
+    │       ~
+    │
+    └─ lib/cybernetic/intelligence/embeddings.ex:81:7
+
+     warning: function format_chat_response/1 is unused
+     │
+ 173 │   defp format_chat_response(result), do: format_generate_response(result)
+     │        ~
+     │
+     └─ lib/cybernetic/vsm/system4/providers/req_llm_provider.ex:173:8: Cybernetic.VSM.System4.Providers.ReqLLMProvider (module)
+
+     warning: function format_analyze_response/1 is unused
+     │
+ 161 │   defp format_analyze_response(result), do: format_generate_response(result)
+     │        ~
+     │
+     └─ lib/cybernetic/vsm/system4/providers/req_llm_provider.ex:161:8: Cybernetic.VSM.System4.Providers.ReqLLMProvider (module)
+
+    warning: got "@impl true" for function chat/2 but no behaviour specifies such callback. The known callbacks are:
+
+      * Cybernetic.VSM.System4.LLMProvider.analyze_episode/2 (function)
+      * Cybernetic.VSM.System4.LLMProvider.capabilities/0 (function)
+      * Cybernetic.VSM.System4.LLMProvider.embed/2 (function)
+      * Cybernetic.VSM.System4.LLMProvider.generate/2 (function)
+      * Cybernetic.VSM.System4.LLMProvider.health_check/0 (function)
+
+    │
+ 91 │   def chat(messages, opts \\ []) do
+    │   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    │
+    └─ lib/cybernetic/vsm/system4/providers/req_llm_provider.ex:91: Cybernetic.VSM.System4.Providers.ReqLLMProvider (module)
+
+    warning: nil.load/2 is undefined (module nil is not available or is yet to be defined)
+    │
+ 43 │       impl -> impl.load(bytes, Keyword.merge(@default_limits, opts))
+    │                    ~
+    │
+    └─ lib/cybernetic/edge/wasm/validator.ex:43:20: Cybernetic.Edge.WASM.Validator.load/2
+
+    warning: nil.validate/3 is undefined (module nil is not available or is yet to be defined)
+    │
+ 58 │         res = impl.validate(instance, message, Keyword.merge(@default_limits, opts))
+    │                    ~
+    │
+    └─ lib/cybernetic/edge/wasm/validator.ex:58:20: Cybernetic.Edge.WASM.Validator.validate/3
+
+     warning: the following clause will never match:
+
+         {:error, reason}
+
+     because it attempts to match on the result of:
+
+         Cybernetic.VSM.System5.SOPShim.from_s4(episode, res)
+
+     which has type:
+
+         dynamic({:ok, term()})
+
+     typing violation found at:
+     │
+ 131 │         {:error, reason} ->
+     │         ~~~~~~~~~~~~~~~~~~~
+     │
+     └─ lib/cybernetic/vsm/system4/llm_bridge.ex:131: Cybernetic.VSM.System4.LLMBridge.notify_sop_engine/2
+
+     warning: function simulate_vsm_fluctuation/0 is unused
+     │
+ 497 │   defp simulate_vsm_fluctuation do
+     │        ~
+     │
+     └─ lib/cybernetic/edge/gateway/home_live.ex:497:8: Cybernetic.Edge.Gateway.HomeLive (module)
+
+     warning: function log_class/1 is unused
+     │
+ 502 │   defp log_class(line) do
+     │        ~
+     │
+     └─ lib/cybernetic/edge/gateway/home_live.ex:502:8: Cybernetic.Edge.Gateway.HomeLive (module)
+
+     warning: function initial_vsm_states/0 is unused
+     │
+ 487 │   defp initial_vsm_states do
+     │        ~
+     │
+     └─ lib/cybernetic/edge/gateway/home_live.ex:487:8: Cybernetic.Edge.Gateway.HomeLive (module)
+
+     warning: variable "default" is unused (if the variable is not meant to be used, prefix it with an underscore)
+     │
+ 514 │   defp resolve_value(value, default) when is_binary(value) and value != "", do: value
+     │                             ~~~~~~~
+     │
+     └─ lib/cybernetic/vsm/system4/providers/openai.ex:514:29: Cybernetic.VSM.System4.Providers.OpenAI.resolve_value/2
+
+     warning: default values for the optional arguments in fetch_all_pages/3 are never used
+     │
+ 262 │   defp fetch_all_pages(state, post_type, extra_params \\ []) do
+     │        ~
+     │
+     └─ lib/cybernetic/content/connectors/wordpress.ex:262:8: Cybernetic.Content.Connectors.WordPress (module)
+
+     warning: the following clause will never match:
+
+         {:ok, policies}
+
+     because it attempts to match on the result of:
+
+         list_policies()
+
+     which has type:
+
+         dynamic({:error, :not_available})
+
+     typing violation found at:
+     │
+ 156 │       {:ok, policies} when is_list(policies) and policies != [] ->
+     │       ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+     │
+     └─ lib/cybernetic/workers/telegram_dispatcher.ex:156: Cybernetic.Workers.TelegramDispatcher.execute_command/2
+
+     warning: the following clause will never match:
+
+         {:ok, []}
+
+     because it attempts to match on the result of:
+
+         list_policies()
+
+     which has type:
+
+         dynamic({:error, :not_available})
+
+     typing violation found at:
+     │
+ 165 │       {:ok, []} ->
+     │       ~~~~~~~~~~~~
+     │
+     └─ lib/cybernetic/workers/telegram_dispatcher.ex:165: Cybernetic.Workers.TelegramDispatcher.execute_command/2
+
+     warning: clauses with the same name and arity (number of arguments) should be grouped together, "def handle_info/2" was previously defined (lib/cybernetic/intelligence/crdt/belief_set.ex:469)
+     │
+ 535 │   def handle_info({:belief_delta, %{node_id: from_node}, _audience}, state)
+     │       ~
+     │
+     └─ lib/cybernetic/intelligence/crdt/belief_set.ex:535:7
+
+     warning: clauses with the same name and arity (number of arguments) should be grouped together, "def handle_call/3" was previously defined (lib/cybernetic/vsm/system2/coordinator.ex:57)
+     │
+ 163 │   def handle_call({:reserve_slot, topic}, _from, state) do
+     │       ~
+     │
+     └─ lib/cybernetic/vsm/system2/coordinator.ex:163:7
+
+     warning: variable "meta" is unused (if the variable is not meant to be used, prefix it with an underscore)
+     │
+ 123 │           [{^sop_id, cur, meta}] ->
+     │                           ~
+     │
+     └─ lib/cybernetic/vsm/system5/sop_engine.ex:123:27: Cybernetic.VSM.System5.SOPEngine.handle_call/3
+
+     warning: clauses with the same name and arity (number of arguments) should be grouped together, "defp perform_operation/3" was previously defined (lib/cybernetic/mcp/tools/database_tool.ex:144)
+     │
+ 240 │   defp perform_operation("analyze", params, _context) do
+     │        ~
+     │
+     └─ lib/cybernetic/mcp/tools/database_tool.ex:240:8
+
+     warning: function format_query_error/1 is unused
+     │
+ 581 │   defp format_query_error(%Postgrex.Error{postgres: %{code: _code, message: _msg}}) do
+     │        ~
+     │
+     └─ lib/cybernetic/mcp/tools/database_tool.ex:581:8: Cybernetic.MCP.Tools.DatabaseTool (module)
+
+    warning: module attribute @read_only_enforced was set but never used
+    │
+ 21 │   @read_only_enforced Application.compile_env(:cybernetic, :database_tool)[:read_only_enforced] !=
+    │   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    │
+    └─ lib/cybernetic/mcp/tools/database_tool.ex:21: Cybernetic.MCP.Tools.DatabaseTool (module)
+
+Generated cybernetic app
+You have configured application :req_anthropic in your configuration file,
+but the application is not available.
+
+This usually means one of:
+
+  1. You have not added the application as a dependency in a mix.exs file.
+
+  2. You are configuring an application that does not really exist.
+
+Please ensure :req_anthropic exists or remove the configuration.
+
+12:00:10.542 [notice]     :alarm_handler: {:set, {:system_memory_high_watermark, []}}
+12:00:11.234 [debug] JidoKeys.Server loaded 58 configuration variables
+12:00:12.003 [debug] Provider registry initialized with 47 providers (6 with modules, 41 metadata-only)
+12:00:12.537 [info] Loading 121 CA(s) from :otp store
+12:00:12.542 [info] Starting in minimal test mode - only essential services
+12:00:12.631 [info] JWKSCache started with 300000ms TTL
+12:00:12.631 [info] LockoutStore started, owning :auth_lockouts
+12:00:13.299 [info] AuthManager started with JWT auth and RBAC
+12:00:13.301 [info] S3 RateLimiter initialized with budgets: [:api_gateway, :mcp_tools, :s4_llm, :s5_policy]
+test gate: :skip_if_no_api_keys excluded — no ANTHROPIC_API_KEY, OPENAI_API_KEY or TOGETHER_API_KEY is set in the environment
+test gate: :requires_vsm_supervisor excluded — Cybernetic.VSM.Supervisor is not running (minimal test mode; the full tree boots under config/integration.exs)
+test gate: :amqp_required excluded — RabbitMQ not available at localhost:5672
+12:00:13.402 [info] Registered 6 builtin MCP tools
+12:00:13.402 [info] MCP Registry ready with builtin tools
+test gate: :requires_non_wildcard_dns excluded — definitely-not-a-real-domain-12345.invalid resolves in this environment (wildcard DNS); the unresolvable-host SSRF tests require a resolver that returns NXDOMAIN/empty for nonexistent names
+Running ExUnit with seed: 538833, max_cases: 8
+Excluding tags: [:requires_non_wildcard_dns, :amqp_required, :requires_vsm_supervisor, :skip_if_no_api_keys]
+
+12:00:13.845 [debug] System2 received coordination: %{"action" => "coordinate", "target_systems" => ["s3"]}
+12:00:13.846 [info] System2: Coordination with action=coordinate
+
+
+  1) test Q-44 target spelling matrix coordination op delivers to the targets named by target_systems (string key) (Cybernetic.VSM.System2.MessageHandlerCoordinationTest)
+     test/cybernetic/vsm/system2/message_handler_coordination_test.exs:201
+     Assertion failed, no matching message after 1000ms
+     The process mailbox is empty.
+     code: assert_receive {:system3_message, %{"coordinator" => "system2"}}
+     stacktrace:
+       test/cybernetic/vsm/system2/message_handler_coordination_test.exs:205: (test)
+
+12:00:14.854 [debug] System2 received coordinate: %{:systems => ["s3"], "coordination_id" => "q44_p6", "target_systems" => ["s1"], "type" => "vsm.s2.coordinate"}
+12:00:14.854 [info] System2: Coordinating systems - %{:systems => ["s3"], "coordination_id" => "q44_p6", "target_systems" => ["s1"], "type" => "vsm.s2.coordinate"}
+12:00:14.866 [debug] System2: Coordination complete - q44_p6 (coordinated)
+12:00:14.876 [debug] InMemory transport: s4.intelligence -> %{"analysis_request" => "pattern_detection", "coordination_data" => %{"coordination_id" => "q44_p6", "priority" => "normal", "resources_allocated" => ["s1"], "resources_denied" => [], "status" => "coordinated", "timestamp" => ~U[2026-12-03 12:00:14.861647Z]}, "coordination_id" => "q44_p6", "operation" => "intelligence", "source_system" => "s2", "timestamp" => ~U[2026-12-03 12:00:14.867138Z], "type" => "vsm.s4.intelligence"}
+12:00:14.876 [debug] System2: Forwarded intelligence to S4
+12:00:14.877 [debug] InMemory transport: s1.coordination -> %{:systems => ["s3"], "coordination_id" => "q44_p6", "coordinator" => "system2", "target_systems" => ["s1"], "type" => "vsm.s2.coordinate"}
+.12:00:15.079 [debug] System2 received coordinate: %{"coordination_id" => "coord_input_1", "target_systems" => ["lane_alpha", "lane_beta"], "type" => "vsm.s2.coordinate"}
+12:00:15.080 [info] System2: Coordinating systems - %{"coordination_id" => "coord_input_1", "target_systems" => ["lane_alpha", "lane_beta"], "type" => "vsm.s2.coordinate"}
+12:00:15.082 [debug] System2: Coordination complete - coord_input_1 (coordinated)
+12:00:15.082 [debug] InMemory transport: s4.intelligence -> %{"analysis_request" => "pattern_detection", "coordination_data" => %{"coordination_id" => "coord_input_1", "priority" => "normal", "resources_allocated" => ["lane_alpha", "lane_beta"], "resources_denied" => [], "status" => "coordinated", "timestamp" => ~U[2026-12-03 12:00:15.082023Z]}, "coordination_id" => "coord_input_1", "operation" => "intelligence", "source_system" => "s2", "timestamp" => ~U[2026-12-03 12:00:15.082692Z], "type" => "vsm.s4.intelligence"}
+12:00:15.083 [debug] System2: Forwarded intelligence to S4
+12:00:15.083 [debug] InMemory transport: lane_alpha.coordination -> %{"coordination_id" => "coord_input_1", "coordinator" => "system2", "target_systems" => ["lane_alpha", "lane_beta"], "type" => "vsm.s2.coordinate"}
+12:00:15.084 [warning] InMemory transport: Unknown routing key lane_alpha.coordination
+12:00:15.084 [debug] InMemory transport: lane_beta.coordination -> %{"coordination_id" => "coord_input_1", "coordinator" => "system2", "target_systems" => ["lane_alpha", "lane_beta"], "type" => "vsm.s2.coordinate"}
+12:00:15.084 [warning] InMemory transport: Unknown routing key lane_beta.coordination
+.12:00:15.085 [debug] System2 received coordinate: %{"target_systems" => ["lane_delta"], "type" => "vsm.s2.coordinate"}
+12:00:15.085 [info] System2: Coordinating systems - %{"target_systems" => ["lane_delta"], "type" => "vsm.s2.coordinate"}
+12:00:15.086 [debug] System2: Coordination complete - coord_1796299215086_10 (coordinated)
+12:00:15.086 [debug] InMemory transport: s4.intelligence -> %{"analysis_request" => "pattern_detection", "coordination_data" => %{"coordination_id" => "coord_1796299215086_10", "priority" => "normal", "resources_allocated" => ["lane_delta"], "resources_denied" => [], "status" => "coordinated", "timestamp" => ~U[2026-12-03 12:00:15.086299Z]}, "coordination_id" => "coord_1796299215086_10", "operation" => "intelligence", "source_system" => "s2", "timestamp" => ~U[2026-12-03 12:00:15.086535Z], "type" => "vsm.s4.intelligence"}
+12:00:15.086 [debug] System2: Forwarded intelligence to S4
+12:00:15.087 [debug] InMemory transport: lane_delta.coordination -> %{"coordinator" => "system2", "target_systems" => ["lane_delta"], "type" => "vsm.s2.coordinate"}
+12:00:15.087 [warning] InMemory transport: Unknown routing key lane_delta.coordination
+12:00:15.087 [debug] System2 received coordinate: %{"target_systems" => ["lane_delta"], "type" => "vsm.s2.coordinate"}
+12:00:15.087 [info] System2: Coordinating systems - %{"target_systems" => ["lane_delta"], "type" => "vsm.s2.coordinate"}
+12:00:15.088 [debug] System2: Coordination complete - coord_1796299215087_780 (backpressure)
+12:00:15.088 [debug] InMemory transport: s4.intelligence -> %{"analysis_request" => "pattern_detection", "coordination_data" => %{"coordination_id" => "coord_1796299215087_780", "priority" => "normal", "resources_allocated" => [], "resources_denied" => ["lane_delta"], "status" => "backpressure", "timestamp" => ~U[2026-12-03 12:00:15.088024Z]}, "coordination_id" => "coord_1796299215087_780", "operation" => "intelligence", "source_system" => "s2", "timestamp" => ~U[2026-12-03 12:00:15.088208Z], "type" => "vsm.s4.intelligence"}
+.12:00:15.088 [debug] System2: Forwarded intelligence to S4
+12:00:15.089 [debug] InMemory transport: lane_delta.coordination -> %{"coordinator" => "system2", "target_systems" => ["lane_delta"], "type" => "vsm.s2.coordinate"}
+12:00:15.089 [warning] InMemory transport: Unknown routing key lane_delta.coordination
+12:00:15.089 [debug] System2 received coordinate: %{"target_systems" => ["lane_zeta"], "type" => "vsm.s2.coordinate"}
+12:00:15.090 [info] System2: Coordinating systems - %{"target_systems" => ["lane_zeta"], "type" => "vsm.s2.coordinate"}
+12:00:15.090 [debug] System2: Coordination complete - coord_1796299215090_976 (coordinator_unavailable)
+12:00:15.090 [debug] InMemory transport: s4.intelligence -> %{"analysis_request" => "pattern_detection", "coordination_data" => %{"coordination_id" => "coord_1796299215090_976", "priority" => "normal", "resources_allocated" => [], "resources_denied" => ["lane_zeta"], "status" => "coordinator_unavailable", "timestamp" => ~U[2026-12-03 12:00:15.090308Z]}, "coordination_id" => "coord_1796299215090_976", "operation" => "intelligence", "source_system" => "s2", "timestamp" => ~U[2026-12-03 12:00:15.090510Z], "type" => "vsm.s4.intelligence"}
+12:00:15.090 [debug] System2: Forwarded intelligence to S4
+12:00:15.091 [debug] InMemory transport: lane_zeta.coordination -> %{"coordinator" => "system2", "target_systems" => ["lane_zeta"], "type" => "vsm.s2.coordinate"}
+12:00:15.091 [warning] InMemory transport: Unknown routing key lane_zeta.coordination
+.12:00:15.091 [debug] System2 received coordinate: %{"coordination_id" => "coord_cycle_1", "target_systems" => ["lane_epsilon"], "type" => "vsm.s2.coordinate"}
+12:00:15.092 [info] System2: Coordinating systems - %{"coordination_id" => "coord_cycle_1", "target_systems" => ["lane_epsilon"], "type" => "vsm.s2.coordinate"}
+12:00:15.092 [debug] System2: Coordination complete - coord_cycle_1 (coordinated)
+12:00:15.092 [debug] InMemory transport: s4.intelligence -> %{"analysis_request" => "pattern_detection", "coordination_data" => %{"coordination_id" => "coord_cycle_1", "priority" => "normal", "resources_allocated" => ["lane_epsilon"], "resources_denied" => [], "status" => "coordinated", "timestamp" => ~U[2026-12-03 12:00:15.092606Z]}, "coordination_id" => "coord_cycle_1", "operation" => "intelligence", "source_system" => "s2", "timestamp" => ~U[2026-12-03 12:00:15.092869Z], "type" => "vsm.s4.intelligence"}
+12:00:15.093 [debug] System2: Forwarded intelligence to S4
+.12:00:15.095 [debug] InMemory transport: lane_epsilon.coordination -> %{"coordination_id" => "coord_cycle_1", "coordinator" => "system2", "target_systems" => ["lane_epsilon"], "type" => "vsm.s2.coordinate"}
+12:00:15.095 [warning] InMemory transport: Unknown routing key lane_epsilon.coordination
+12:00:15.096 [debug] System2 received coordination_complete: %{"coordination_id" => "coord_cycle_1", "resources_allocated" => ["lane_epsilon"], "type" => "vsm.s2.coordination_complete"}
+12:00:15.096 [info] System2: Coordination complete - %{"coordination_id" => "coord_cycle_1", "resources_allocated" => ["lane_epsilon"], "type" => "vsm.s2.coordination_complete"}
+12:00:15.096 [debug] InMemory transport: s4.intelligence -> %{"analysis_request" => "pattern_detection", "coordination_data" => %{"coordination_id" => "coord_cycle_1", "resources_allocated" => ["lane_epsilon"], "type" => "vsm.s2.coordination_complete"}, "coordination_id" => "coord_cycle_1", "operation" => "intelligence", "source_system" => "s2", "timestamp" => ~U[2026-12-03 12:00:15.096713Z], "type" => "vsm.s4.intelligence"}
+12:00:15.099 [debug] System2: Forwarded intelligence to S4
+12:00:15.100 [debug] System2 received coordinate: %{"target_systems" => ["lane_epsilon"], "type" => "vsm.s2.coordinate"}
+12:00:15.100 [info] System2: Coordinating systems - %{"target_systems" => ["lane_epsilon"], "type" => "vsm.s2.coordinate"}
+12:00:15.101 [debug] System2: Coordination complete - coord_1796299215100_155 (coordinated)
+12:00:15.101 [debug] InMemory transport: s4.intelligence -> %{"analysis_request" => "pattern_detection", "coordination_data" => %{"coordination_id" => "coord_1796299215100_155", "priority" => "normal", "resources_allocated" => ["lane_epsilon"], "resources_denied" => [], "status" => "coordinated", "timestamp" => ~U[2026-12-03 12:00:15.101171Z]}, "coordination_id" => "coord_1796299215100_155", "operation" => "intelligence", "source_system" => "s2", "timestamp" => ~U[2026-12-03 12:00:15.101540Z], "type" => "vsm.s4.intelligence"}
+12:00:15.102 [debug] System2: Forwarded intelligence to S4
+12:00:15.102 [debug] InMemory transport: lane_epsilon.coordination -> %{"coordinator" => "system2", "target_systems" => ["lane_epsilon"], "type" => "vsm.s2.coordinate"}
+12:00:15.102 [warning] InMemory transport: Unknown routing key lane_epsilon.coordination
+12:00:15.102 [debug] System2 received coordination: %{"action" => "coordinate", "systems" => ["s3"]}
+12:00:15.103 [info] System2: Coordination with action=coordinate
+12:00:16.104 [debug] System2 received coordinate: %{"coordination_id" => "q44_single", "systems" => "s3", "type" => "vsm.s2.coordinate"}
+
+
+12:00:16.104 [info] System2: Coordinating systems - %{"coordination_id" => "q44_single", "systems" => "s3", "type" => "vsm.s2.coordinate"}
+  2) test Q-44 target spelling matrix coordination op delivers to the targets named by systems (string key) (Cybernetic.VSM.System2.MessageHandlerCoordinationTest)
+     test/cybernetic/vsm/system2/message_handler_coordination_test.exs:201
+     Assertion failed, no matching message after 1000ms
+     The process mailbox is empty.
+     code: assert_receive {:system3_message, %{"coordinator" => "system2"}}
+     stacktrace:
+       test/cybernetic/vsm/system2/message_handler_coordination_test.exs:205: (test)
+
+12:00:16.105 [debug] System2: Coordination complete - q44_single (coordinated)
+12:00:16.105 [debug] InMemory transport: s4.intelligence -> %{"analysis_request" => "pattern_detection", "coordination_data" => %{"coordination_id" => "q44_single", "priority" => "normal", "resources_allocated" => ["s3"], "resources_denied" => [], "status" => "coordinated", "timestamp" => ~U[2026-12-03 12:00:16.105338Z]}, "coordination_id" => "q44_single", "operation" => "intelligence", "source_system" => "s2", "timestamp" => ~U[2026-12-03 12:00:16.105482Z], "type" => "vsm.s4.intelligence"}
+12:00:16.105 [debug] System2: Forwarded intelligence to S4
+12:00:17.107 [debug] System2 received coordination: %{:systems => ["s3"], "action" => "coordinate"}
+
+
+12:00:17.107 [info] System2: Coordination with action=coordinate
+  3) test Q-44 target spelling matrix a single (non-list) target value is wrapped and delivered (Cybernetic.VSM.System2.MessageHandlerCoordinationTest)
+     test/cybernetic/vsm/system2/message_handler_coordination_test.exs:234
+     Assertion failed, no matching message after 1000ms
+     The process mailbox is empty.
+     code: assert_receive {:system3_message, %{"coordinator" => "system2"}}
+     stacktrace:
+       test/cybernetic/vsm/system2/message_handler_coordination_test.exs:245: (test)
+
+12:00:17.108 [debug] InMemory transport: s3.coordination -> %{:systems => ["s3"], "action" => "coordinate", "coordinator" => "system2"}
+.12:00:17.108 [debug] System2 received coordinate: %{:target_systems => ["s3"], "coordination_id" => "q44_coord", "type" => "vsm.s2.coordinate"}
+12:00:17.108 [info] System2: Coordinating systems - %{:target_systems => ["s3"], "coordination_id" => "q44_coord", "type" => "vsm.s2.coordinate"}
+12:00:17.109 [debug] System2: Coordination complete - q44_coord (coordinated)
+12:00:17.109 [debug] InMemory transport: s4.intelligence -> %{"analysis_request" => "pattern_detection", "coordination_data" => %{"coordination_id" => "q44_coord", "priority" => "normal", "resources_allocated" => ["s3"], "resources_denied" => [], "status" => "coordinated", "timestamp" => ~U[2026-12-03 12:00:17.109264Z]}, "coordination_id" => "q44_coord", "operation" => "intelligence", "source_system" => "s2", "timestamp" => ~U[2026-12-03 12:00:17.109429Z], "type" => "vsm.s4.intelligence"}
+12:00:17.109 [debug] System2: Forwarded intelligence to S4
+
+
+12:00:18.111 [debug] System2 received coordination: %{:target_systems => ["s3"], "action" => "coordinate"}
+  4) test Q-44 target spelling matrix coordinate op delivers to the targets named by target_systems (atom key) (Cybernetic.VSM.System2.MessageHandlerCoordinationTest)
+     test/cybernetic/vsm/system2/message_handler_coordination_test.exs:185
+     Assertion failed, no matching message after 1000ms
+     The process mailbox is empty.
+     code: assert_receive {:system3_message, %{"coordinator" => "system2"}}
+     stacktrace:
+       test/cybernetic/vsm/system2/message_handler_coordination_test.exs:198: (test)
+
+12:00:18.112 [info] System2: Coordination with action=coordinate
+12:00:19.113 [debug] System2 received coordinate: %{"target_systems" => ["lane_gamma"], "type" => "vsm.s2.coordinate"}
+
+
+12:00:19.113 [info] System2: Coordinating systems - %{"target_systems" => ["lane_gamma"], "type" => "vsm.s2.coordinate"}
+  5) test Q-44 target spelling matrix coordination op delivers to the targets named by target_systems (atom key) (Cybernetic.VSM.System2.MessageHandlerCoordinationTest)
+     test/cybernetic/vsm/system2/message_handler_coordination_test.exs:201
+     Assertion failed, no matching message after 1000ms
+     The process mailbox is empty.
+     code: assert_receive {:system3_message, %{"coordinator" => "system2"}}
+     stacktrace:
+       test/cybernetic/vsm/system2/message_handler_coordination_test.exs:205: (test)
+
+12:00:19.114 [debug] System2: Coordination complete - coord_1796299219114_835 (coordinated)
+12:00:19.114 [debug] InMemory transport: s4.intelligence -> %{"analysis_request" => "pattern_detection", "coordination_data" => %{"coordination_id" => "coord_1796299219114_835", "priority" => "normal", "resources_allocated" => ["lane_gamma"], "resources_denied" => [], "status" => "coordinated", "timestamp" => ~U[2026-12-03 12:00:19.114329Z]}, "coordination_id" => "coord_1796299219114_835", "operation" => "intelligence", "source_system" => "s2", "timestamp" => ~U[2026-12-03 12:00:19.114664Z], "type" => "vsm.s4.intelligence"}
+12:00:19.115 [debug] System2: Forwarded intelligence to S4
+.12:00:19.115 [debug] InMemory transport: lane_gamma.coordination -> %{"coordinator" => "system2", "target_systems" => ["lane_gamma"], "type" => "vsm.s2.coordinate"}
+12:00:19.115 [warning] InMemory transport: Unknown routing key lane_gamma.coordination
+12:00:19.115 [debug] System2 received coordinate: %{"coordination_id" => "q44_coord", "systems" => ["s3"], "type" => "vsm.s2.coordinate"}
+12:00:19.115 [info] System2: Coordinating systems - %{"coordination_id" => "q44_coord", "systems" => ["s3"], "type" => "vsm.s2.coordinate"}
+12:00:19.116 [debug] System2: Coordination complete - q44_coord (coordinated)
+12:00:19.116 [debug] InMemory transport: s4.intelligence -> %{"analysis_request" => "pattern_detection", "coordination_data" => %{"coordination_id" => "q44_coord", "priority" => "normal", "resources_allocated" => ["s3"], "resources_denied" => [], "status" => "coordinated", "timestamp" => ~U[2026-12-03 12:00:19.116230Z]}, "coordination_id" => "q44_coord", "operation" => "intelligence", "source_system" => "s2", "timestamp" => ~U[2026-12-03 12:00:19.116354Z], "type" => "vsm.s4.intelligence"}
+12:00:19.116 [debug] System2: Forwarded intelligence to S4
+
+
+  6) test Q-44 target spelling matrix coordinate op delivers to the targets named by systems (string key) (Cybernetic.VSM.System2.MessageHandlerCoordinationTest)
+     test/cybernetic/vsm/system2/message_handler_coordination_test.exs:185
+     Assertion failed, no matching message after 1000ms
+     The process mailbox is empty.
+     code: assert_receive {:system3_message, %{"coordinator" => "system2"}}
+     stacktrace:
+       test/cybernetic/vsm/system2/message_handler_coordination_test.exs:198: (test)
+
+12:00:20.117 [debug] System2 received coordination: %{:systems => ["s3"], "action" => "coordinate", "target_systems" => ["s1"]}
+12:00:20.118 [info] System2: Coordination with action=coordinate
+12:00:20.118 [debug] InMemory transport: s3.coordination -> %{:systems => ["s3"], "action" => "coordinate", "coordinator" => "system2", "target_systems" => ["s1"]}
+12:00:21.119 [debug] System2 received coordinate: %{"coordination_id" => "q44_coord", "target_systems" => ["s3"], "type" => "vsm.s2.coordinate"}
+12:00:21.119 [info] System2: Coordinating systems - %{"coordination_id" => "q44_coord", "target_systems" => ["s3"], "type" => "vsm.s2.coordinate"}
+12:00:21.120 [debug] System2: Coordination complete - q44_coord (coordinated)
+12:00:21.120 [debug] InMemory transport: s4.intelligence -> %{"analysis_request" => "pattern_detection", "coordination_data" => %{"coordination_id" => "q44_coord", "priority" => "normal", "resources_allocated" => ["s3"], "resources_denied" => [], "status" => "coordinated", "timestamp" => ~U[2026-12-03 12:00:21.120274Z]}, "coordination_id" => "q44_coord", "operation" => "intelligence", "source_system" => "s2", "timestamp" => ~U[2026-12-03 12:00:21.120427Z], "type" => "vsm.s4.intelligence"}
+
+
+12:00:21.120 [debug] System2: Forwarded intelligence to S4
+  7) test Q-44 target spelling matrix mixed spellings: coordination op fans out to the lanes' set (P6) (Cybernetic.VSM.System2.MessageHandlerCoordinationTest)
+     test/cybernetic/vsm/system2/message_handler_coordination_test.exs:226
+     Assertion failed, no matching message after 1000ms
+     Showing 1 of 1 message in the mailbox
+     code: assert_receive {:system1_message, %{"coordinator" => "system2"}}
+     mailbox:
+       pattern: {:system1_message, %{"coordinator" => "system2"}}
+       value:   {:system3_message,
+                 %{
+                   :systems => ["s3"],
+                   "action" => "coordinate",
+                   "coordinator" => "system2",
+                   "target_systems" => ["s1"]
+                 }}
+     stacktrace:
+       test/cybernetic/vsm/system2/message_handler_coordination_test.exs:230: (test)
+
+12:00:21.120 [debug] InMemory transport: s3.coordination -> %{"coordination_id" => "q44_coord", "coordinator" => "system2", "target_systems" => ["s3"], "type" => "vsm.s2.coordinate"}
+.12:00:21.122 [debug] System2 received coordinate: %{:systems => ["s3"], "coordination_id" => "q44_coord", "type" => "vsm.s2.coordinate"}
+12:00:21.122 [info] System2: Coordinating systems - %{:systems => ["s3"], "coordination_id" => "q44_coord", "type" => "vsm.s2.coordinate"}
+12:00:21.122 [debug] System2: Coordination complete - q44_coord (coordinated)
+12:00:21.123 [debug] InMemory transport: s4.intelligence -> %{"analysis_request" => "pattern_detection", "coordination_data" => %{"coordination_id" => "q44_coord", "priority" => "normal", "resources_allocated" => ["s3"], "resources_denied" => [], "status" => "coordinated", "timestamp" => ~U[2026-12-03 12:00:21.122925Z]}, "coordination_id" => "q44_coord", "operation" => "intelligence", "source_system" => "s2", "timestamp" => ~U[2026-12-03 12:00:21.123061Z], "type" => "vsm.s4.intelligence"}
+12:00:21.123 [debug] System2: Forwarded intelligence to S4
+
+
+  8) test Q-44 target spelling matrix coordinate op delivers to the targets named by systems (atom key) (Cybernetic.VSM.System2.MessageHandlerCoordinationTest)
+     test/cybernetic/vsm/system2/message_handler_coordination_test.exs:185
+     Assertion failed, no matching message after 1000ms
+     The process mailbox is empty.
+     code: assert_receive {:system3_message, %{"coordinator" => "system2"}}
+     stacktrace:
+       test/cybernetic/vsm/system2/message_handler_coordination_test.exs:198: (test)
+
+
+Finished in 8.4 seconds (0.00s async, 8.4s sync)
+16 tests, 8 failures
+[os_mon] memory supervisor port (memsup): Erlang has closed
+[os_mon] cpu supervisor port (cpu_sup): Erlang has closed

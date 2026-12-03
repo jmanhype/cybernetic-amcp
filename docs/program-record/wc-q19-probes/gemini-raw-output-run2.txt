@@ -1,0 +1,85 @@
+created:       2026-12-02T13:44:53Z
+id:            v1_Chd4Q0FRYS1iNkU5N1RrUElQcFpYbjJRcxIXeENBUWEtYjZFOTdUa1BJUHBaWG4yUXM
+model:         gemini-3-flash-preview
+service_tier:  standard
+status:        completed
+steps:
+  - signature:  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
+    type:       thought
+
+  - content:
+      - text:  # REFUTATION BRIEF — Q-19 Design (cybernetic-amcp)
+
+The design is **CRITICALLY FLAWED**. While it correctly identifies the nature of Items A and B, its claim to completeness (C9) and the adequacy of its build bars (C10) are decisively refuted by the discovery of high-severity phantom references in the same codebase. The design functions as a selective cleanup rather than the systemic census it claims to be.
+
+---
+
+## Verdicts on Claims
+
+### C1. Item A vs. Item B Classification — SURVIVES
+**Reason:** The distinction is technically sound within the Elixir/Erlang VM context. Item A is a runtime atom-to-pid lookup (`whereis`) which fails gracefully to `nil`. Item B is a defined, compiled function that exists in the beam files but lacks an entry-point caller. They represent different architectural failures (missing implementation vs. missing integration).
+
+### C2. StatusManager never existed — SURVIVES
+**Reason:** Supported by **E6**. Git history (`git log -S`) confirms the reference was "born dead" in the initial commit (`698d43d`) and never received a corresponding `defmodule`.
+
+### C3. Item A is LIVE and FAIL-SAFE — SURVIVES
+**Reason:** Supported by **E1** and **E2**. The code snippet in **E1** shows a total guard on the `nil` result of `Process.whereis`. **E2** confirms that status updates are reachable via the VSM AMQP consumer and traffic generators, meaning this logic executes in production without crashing, as verified by debug logs in **E2**.
+
+### C4. Nothing downstream consumes S1 status broadcasts — SURVIVES
+**Reason:** Supported by **E3**. A tree-wide grep for the specific message tuple `:status_update` yields no consumers. The logic is a "dead-end" broadcast.
+
+### C5. A2/A3 are unjustified — SURVIVES
+**Reason:** Supported by **E7**. Telemetry already covers the VSM S1 status path. Inventing a new supervised aggregator (A3) to satisfy a legacy phantom reference without a requirement is unjustified engineering overhead.
+
+### C6. Item B has zero production callers — SURVIVES
+**Reason:** Supported by **E4**. Grep evidence confirms `Handler.process/1` is only referenced in its own definition and its test suite.
+
+### C7. Item B is an orphan by deliberate deletion — SURVIVES
+**Reason:** Supported by **E5**. The deletion of `Cybernetic.Core.Transport.AMQP.Consumer` in `a3fee05` removed the only production caller. The replacement consumer intentionally diverged to a different dispatch pattern.
+
+### C8. Item B: B1 is "honest retention" — WEAKENED
+**Reason:** While mirroring the HNSW pattern provides a project precedent, calling it "not just keeping dead code" is a semantic deflection. If a surface has no production callers and is only kept for "potential future use," it is by definition dead code. Labelling it doesn't change its utility, though it satisfies the project's documentation standards.
+
+### C9. Sweep found everything of this class — REFUTED
+**Reason:** Contradicted by **E8** and **E9**. The design claims `StatusManager` is the "only undefined-module reference" in the S1/MCP areas and that other unmatched names are false positives. This is false. **E8** identifies `Cybernetic.Telemetry.PromEx` (a fatal, unguarded phantom) and **E9** identifies `Cybernetic.VSM.System5.PolicyEngine` (a guarded phantom). The "sweep" was either incompetent or narrow.
+
+### C10. Build bars are adequate — REFUTED
+**Reason:** The proposed bars are dangerously narrow. A `grep` bar for "StatusManager" (C10) does nothing to prevent or detect the high-severity crash risk identified in **C11** (`PromEx`). The claim that "no xref/compile bar exists" is a failure of imagination; a simple test-suite helper can attempt to load all referenced modules and fail the build if any are missing.
+
+### C11. `Cybernetic.Telemetry.PromEx` is a live defect — SURVIVES
+**Reason:** Supported by **E8**. Unlike Item A, this reference in `router.ex` is **unguarded**. The design's failure to catch a reference that will cause a runtime crash on the metrics dashboard renders the Q-19 census a failure.
+
+### C12. `Cybernetic.VSM.System5.PolicyEngine` is Item A's class — SURVIVES
+**Reason:** Supported by **E9**. This is a functional duplicate of the Item A failure mode (guarded probe of a non-existent module) in the VSM area. Its omission from the design proves the "sweep" in §3 was incomplete.
+
+---
+
+## GATES for v2 (Build Approval Conditions)
+
+1.  **Correct the Scope:** The design must be expanded to include Item C (`PromEx`) and Item D (`PolicyEngine`).
+2.  **Fix Fatalities:** The `Cybernetic.Telemetry.PromEx` reference in `router.ex` must be corrected to point to the real module `Cybernetic.PromEx`. V2 must verify if `Cybernetic.PromEx` actually satisfies the `metrics:` contract (E8).
+3.  **Unified Disposition for Guarded Phantoms:** Items A (`StatusManager`) and D (`PolicyEngine`) must be deleted (A1/D1). They are dead-leg probes that offer no architectural value.
+4.  **Automated Validation:** V2 must include a script or a `test/support` helper that iterates through all `Cybernetic.*` atoms extracted from the beam files and asserts `Code.ensure_loaded?/1` is true. Grep-based bars are rejected as insufficient.
+5.  **Audit the "False Positives":** V2 must provide the list of the "29 unmatched" names from the sweep and explicitly justify why `PromEx` and `PolicyEngine` were not on that list during the v1 analysis.
+
+---
+
+## Unsupported Assertions
+
+1.  **Completeness:** The design asserts `StatusManager` is the "only" undefined-module reference in the S1 area. **Evidence E9** proves this is false (PolicyEngine).
+2.  **Adequacy of Grep Bar:** The design asserts a grep bar is the "honest substitute" for an xref bar. This is incorrect; Elixir provides `xref` and `Code` modules specifically to detect these issues programmatically.
+3.  **Class Dismissal:** The design asserts the unmatched names in the sweep are "almost all false positives." **Evidence E8** proves at least one is a high-severity production defect.
+        type:  text
+    type:     model_output
+updated:       2026-12-02T13:44:53Z
+usage:
+  initial_input_tokens:      6050
+  input_tokens_by_modality:
+    - modality:  text
+      tokens:    6050
+  total_cached_tokens:       0
+  total_input_tokens:        6050
+  total_output_tokens:       1488
+  total_thought_tokens:      1469
+  total_tokens:              9007
+  total_tool_use_tokens:     0

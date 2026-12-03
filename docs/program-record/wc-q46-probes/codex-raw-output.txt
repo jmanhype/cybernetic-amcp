@@ -1,0 +1,96 @@
+**The spine is refuted as a claim of implementing the adopted spec.** The design identifies real replica-shaped code and removes some misleading labels, but it does not establish child-owned authority, an intelligence function, or policy enforcement over work. Its strongest proposed change is a redistribution of state and calls inside an otherwise parent-directed, currently undriven substrate.
+
+File-line references below use the line numbers supplied in the brief. Where the brief reports a repository-wide search or execution result without providing its output, the verdict is **UNVERIFIABLE-FROM-BRIEF** as well as SURVIVES, WEAKENED, or REFUTED.
+
+**C1 — File size and module count: SURVIVES.** The supplied full `supervisor.ex` contains eight modules in the described order. The 755-line count is supported by the supplied line references, though the excerpt itself has no numbered lines.
+
+**C2 — Supervisor anatomy and zero production callers: WEAKENED.** Registry, DynamicSupervisor, ETS tables and public APIs are present (`supervisor.ex:69–92`, `:114–238`). **UNVERIFIABLE-FROM-BRIEF:** the claimed repository-wide absence of callers requires the actual search results and coverage of dynamic invocation, generated code and external consumers; the boot reference alone does not prove it (`application.ex:216`).
+
+**C3 — ChildVSM and namespace: SURVIVES.** The child is `:one_for_all`, its dynamic child specification is temporary, and the namespace is passed into four minis that only store it (`supervisor.ex:317`, `:354–396`, `:621–755`). The claim that there is no AMQP call *in this file* is supported by the full excerpt.
+
+**C4 — Governor measurement and termination: WEAKENED.** It samples on the stated schedule, follows supervisor-typed descendants and calls the parent API on the fourth consecutive violation (`supervisor.ex:419`, `:436–436`, `:465–517`, `:536–569`). Its walker **double-counts every nested supervisor**: each appears in `direct` and again as the root of its recursive traversal, so “sums the subtree” is not an accurate memory total; it also misses processes outside that supervision topology.
+
+**C5 — MiniS1 worker bound: SURVIVES.** `Task.Supervisor` is configured with `max_children: max_workers`, sourced from `quotas.workers` (`supervisor.ex:365–369`, `:574–598`). This establishes the configured platform bound, not that admission through MiniS2 controls task creation.
+
+**C6 — MiniS2 admission seam: SURVIVES.** `_work` is discarded and the GenServer counts accepted calls in a one-second window, refusing excess calls (`supervisor.ex:610–662`). Direct use of `:task_sup` bypasses the seam, as the existing test demonstrates (`recursive_vsm_test.exs:103–145`).
+
+**C7 — MiniS3 shell: SURVIVES.** Its only callback shown initializes a namespace; it supplies no control behavior (`supervisor.ex:664–675`).
+
+**C8 — MiniS4 shell: SURVIVES.** Its implementation is the same state-holder shape, and its moduledoc explicitly disclaims intelligence (`supervisor.ex:677–697`).
+
+**C9 — MiniS5 read and residue: WEAKENED.** It stores `parent_policies` without reading it and fetches active version then artifact (`supervisor.ex:732–755`). Calling this “fail-closed” is only defensible as a *read error*: it returns an artifact, not an evaluated deny decision, and no excerpt shows a downstream consumer enforcing the error.
+
+**C10 — No production callers and no production behavior to migrate: WEAKENED.** **UNVERIFIABLE-FROM-BRIEF:** the supplied excerpts do not contain the claimed whole-tree grep output or establish runtime and external usage. Even an exact-source grep would not exclude dynamic calls or external clients; the public API and booted process are observable behavior (`supervisor.ex:86–114`, `application.ex:216`).
+
+**C11 — Audit, telemetry and logs: WEAKENED.** The two governor audit calls and three supervisor telemetry emissions are visible (`supervisor.ex:129–160`, `:192`, `:477–505`). **UNVERIFIABLE-FROM-BRIEF:** absence of all telemetry consumers requires the omitted repository search and runtime attachment evidence; logs are not proven to be the only lifecycle record outside this file.
+
+**C12 — Governor path and authority: WEAKENED.** Limits originate in spawn/scale and the governor calls `kill_child/1`; a clean sample resets the count (`supervisor.ex:177–192`, `:465–517`, `:312–325`). The purported constitutional bounds are incomplete: validation checks only two upper bounds and child count, does not validate rate or positive types, is race-prone around concurrent spawns, and also rejects scaling at ten children (`supervisor.ex:284–300`).
+
+**C13 — MiniS5 present-tense read: WEAKENED.** The two ETS reads and error mappings are visible (`supervisor.ex:741–755`; `pipeline.ex:140` and `:300` excerpts). They are not atomic: promotion between the active-version read and artifact read can return the formerly active version, so “present-tense” is not a linearizable guarantee.
+
+**C14 — Supervision, cleanup and depth: WEAKENED.** Temporary child specs, registry naming and the absence of a child spawn API are visible (`supervisor.ex:82–92`, `:301–317`, `:328–398`). The governor’s call can be interrupted when its own tree is terminated before `kill_child/1` reaches ETS deletion, so the claim that governor kills clean their rows is not established (`supervisor.ex:152–168`, `:499–505`); arbitrary crashes also leave stale rows.
+
+**C15 — Existing bars pin their stated claims: WEAKENED.** The tests exercise the stated examples (`recursive_vsm_test.exs:85–211`), but four audit entries do not prove *consecutive* violations, a nonnegative float does not prove accurate memory accounting, and reading artifact versions does not prove policy enforcement. The test does not assert the termination reason or cleanup after governor termination.
+
+**C16 — Census corrections: SURVIVES.** The empty S3, discarded work, unused `parent` and `parent_policies` fields, and unused in-file `check_quota/3` are visible (`supervisor.ex:312`, `:525`, `:621`, `:664–675`, `:741–755`). **UNVERIFIABLE-FROM-BRIEF:** “nothing calls” the quota API across the repository still needs the omitted search evidence.
+
+**D1 — Child S3: WEAKENED.** Moving measurement and admission into one process is a coherent structural consolidation, but a renamed governor enforcing parent-granted values does not establish a change of allegiance (`supervisor.ex:436–462`, `:465–517`). The proposed S3 has no specified independent authority over limits or work, and its inherited measurement is inaccurate.
+
+**D2 — Child-owned envelope: REFUTED.** The parent grants and proposes all values, retains ceilings and override, and the design specifies no right or criteria for S5 to reject an amendment; storing a parent-controlled value in another process does not transfer authority (`supervisor.ex:177–192`, `:284–300`; design §4 D2). Dynamic worker-limit changes also lack a mechanism: the existing `Task.Supervisor` receives `max_children` at startup (`supervisor.ex:586–595`).
+
+**D3 — Self-termination and override: REFUTED.** A child S3 synchronously stopping its own supervising ChildVSM can deadlock: the supervisor shuts down its children and waits for the S3 that is blocked waiting for the supervisor to stop; the design specifies no safe asynchronous protocol, completion witness or directory cleanup (`supervisor.ex:152–168`, `:396`, `:499–505`). Gate recovery after a clean sample is unspecified, direct task starts bypass the gate, the termination audit precedes actual death, and an undefined “for cause” parent override can reproduce routine parental termination.
+
+**D4 — Embedded S4: REFUTED.** Periodically recording internal resource statistics is measurement and reporting; the design expressly excludes prediction, learning and external scanning and supplies no required decision consumer (design §4 D4; `supervisor.ex:438–448`, `:630–655`). Audit reads are available, but `entries_between/2` proves neither a child-specific intelligence loop nor that anybody uses a digest (`audit/log.ex:112`).
+
+**D5 — Two-layer policy: REFUTED.** The existing API accepts only a policy ID and returns an artifact; neither an action schema nor interpretation of an artifact as permit/deny is specified (`supervisor.ex:732–755`; `pipeline.ex:140`, `:300`). A proposed envelope refusal has no demonstrated connection to actual task execution, and purpose bindings and amendment authority have no semantics.
+
+**D6 — Dissolve MiniS1: WEAKENED.** Removing a wrapper while retaining the task supervisor correctly eliminates the extra named S1 (`supervisor.ex:574–598`). Reading a worker bound “from the envelope” at startup does not explain how an adopted amendment changes the already-running supervisor’s `max_children`, especially when active tasks exceed a reduced limit.
+
+**D7 — Reclassify MiniS2: REFUTED.** The existing seam discards work and task starts bypass it (`supervisor.ex:621–624`; `recursive_vsm_test.exs:112–120`). Moving that counter into S3 creates an admission-call limiter, not a valve governing operational work; refusing calls can coexist with unlimited bypass up to the independent worker bound.
+
+**D8 — Supervision and directory: REFUTED.** Keeping `:one_for_all` does not establish that the organs operate together; an S3 failure may restart the group, and the stated lifecycle behavior needs an explicit restart and shutdown design (`supervisor.ex:317`, `:396`). Treating stale directory rows as an unrelated wart is untenable when D3 introduces self-stop that bypasses the only existing deletion path (`supervisor.ex:152–168`).
+
+**D9 — API: WEAKENED.** Reusing signatures is possible, but the meaning of `:policies`, action evaluation, amendment rejection, unavailable children and metrics compatibility is unspecified (`supervisor.ex:104–114`, `:177–238`). Renaming a returned field is itself an API break; **UNVERIFIABLE-FROM-BRIEF** whether any external caller relies on it.
+
+**D10 — Parent contract: WEAKENED.** Removing parent quota ETS and routine parent kills could reduce coupling, but the parent still controls grants, amendments, policy promotion and override; “decentralization made concrete” requires enforceable child discretion, not storage relocation (`supervisor.ex:69–70`, `:177–192`; design §4 D10). Audit writes are asynchronous and can silently have no running recipient, so reporting is not proven durable (`audit/log.ex:100–104`).
+
+**D11 — Test bars: REFUTED.** The proposed bars leave bypasses and authority semantics untested, and B′ offers an unsound negative-call proof as written; details follow (`supervisor.ex:152–168`, `:621–624`).
+
+**D12 — One-build migration: WEAKENED.** One branch is a workflow choice, not evidence that the unresolved policy, OTP lifecycle and enforcement protocols fit one coherent change. Staging can be done behind an explicitly incomplete interface; avoiding an intermediate *claim* of compliance does not require an atomic implementation.
+
+**D13 — Cross-family review: SURVIVES.** Independent adversarial review is appropriate for the exposed authority and supervision changes. **UNVERIFIABLE-FROM-BRIEF** the history and effects of previous reviews require their records; they do not establish this design’s correctness.
+
+**A′ — Shape: WEAKENED.** Exact registered roles can be tested, but role names prove neither embedded behavior nor absence of equivalent replica machinery under other names (`supervisor.ex:82–92`, `:328–398`). Parent-override cleanup does not test self-termination cleanup.
+
+**B′ — Self-governance: REFUTED.** Absence of an override audit record does not prove `kill_child/1` was not invoked: the implementation could omit or lose the record, and the existing audit API is asynchronous (`audit/log.ex:100–104`; `supervisor.ex:152–168`). A “test-held trap” is undefined; use a reliable call trace or injected instrumented boundary covering the relevant processes, plus a positive control, and independently monitor actual child death, cleanup, ordered consecutive samples, gate closure and reopening. Even then, direct task creation can bypass the gate.
+
+**C′ — Metrics and admission: WEAKENED.** The examples are executable, but a counter can pass while no work is governed; the existing test starts tasks directly (`recursive_vsm_test.exs:112–120`, `:147–171`). Provenance needs controlled inputs and independently checked values, including nested-supervisor accounting and window expiration.
+
+**D′ — Policy: REFUTED.** The bar presupposes an action, artifact decision semantics, policy binding and amendment protocol that the design does not define (`supervisor.ex:732–755`). A test-only evaluator could pass while task creation ignores the verdict; test actual enforcement, parent denial, missing artifacts, rejected amendments and ceiling violations.
+
+**E′ — Digest: REFUTED.** “Match … at the same moment” is not decidable without a shared snapshot or controlled clock: samples, windows and occupancy can change between reads (`supervisor.ex:438–448`, `:630–655`). A fabricated or replayed digest can pass a single idle example; specify sampling boundaries, independent controlled changes and a real consumer or label the feature telemetry.
+
+**F — Ledger: WEAKENED.** Source searches can verify the specified names are absent, but renamed shells and misleading behavior pass; `cpu_share` can be implemented under another name, and untested claims can still appear in prose (`supervisor.ex:16–41`, `:664–755`). A grep is a useful guard, not proof of the ledger’s semantic truth.
+
+**G — Boot: WEAKENED.** A booted-tree exercise is feasible, but “BOOT_OK soak” has no duration, load, failure criteria or recovery conditions, and “self-govern cycle” does not define the required observed outcomes (`application.ex:209–216`). It can pass without testing bypass, audit delivery, stale rows or restart behavior.
+
+**PRICE — REFUTED.** The stated 350–500 changed lines in one library file is an unsupported estimate for an undefined policy evaluator, amendment protocol, safe shutdown and cleanup, dynamic worker limits, digest snapshots and the expanded tests. The estimate also calls governor measurement “mostly carried” despite the double count (`supervisor.ex:536–569`); **UNVERIFIABLE-FROM-BRIEF** is any precise replacement estimate until those contracts and affected integrations are specified.
+
+**FIDELITY — REFUTED.** The design removes MiniS1 and MiniS2 labels but retains their machinery, rebrands the governor as S3, calls a metrics digest S4, and gives S5 parent-issued state without specified independent policy authority or enforcement over work (`supervisor.ex:574–662`, `:732–755`; design §4 D1–D7). The design itself admits the decisive gaps: no work routing, no outcome flow, no forecast consumer, no environment scanning, and no depth-2 recursion (design §§4 D4, 8); describing those as an implemented embedded 3/4/5 and “fully recursive” decentralization exceeds the evidence.
+
+**Gates for v2**
+
+1. Define what authority the child can exercise independently: grant acceptance, amendment refusal, local policy changes, parent ceilings and override causes, with observable conflict outcomes.
+2. Specify action and policy schemas, artifact decision semantics, missing-policy behavior and the exact execution boundary that enforces both policy layers.
+3. Either route actual work through a non-bypassable admission boundary or explicitly scope the valve as an unconnected counter and withdraw operational-control claims.
+4. Specify an OTP-safe self-stop protocol, completion evidence, gate reopening, concurrent override behavior and directory cleanup for every death path; test each.
+5. Correct subtree accounting and define its coverage, sampling semantics and limits before claiming measured memory enforcement.
+6. Define worker-limit amendments for a running `Task.Supervisor`, including reductions below current occupancy and failure or rollback behavior.
+7. Give S4 a concrete intelligence output and required consumer, or mark intelligence absent and state that the adopted spec remains unmet.
+8. Replace audit-absence inference with instrumented call observation and positive controls; specify deterministic snapshots, timing, boot-soak criteria and negative-path tests.
+9. Provide the actual caller-search and compatibility evidence, including dynamic and external surfaces, and distinguish source absence from production non-use.
+10. Reprice the build after these contracts are concrete; identify any additional files and integrations required.
+
+**Overall verdict: the design’s spine does not survive as a spec-fidelity claim.** Its census exposes useful defects, and consolidating control machinery remains a viable starting point, but v2 must establish authority and executable behavior before calling the result decentralized embedded 3/4/5.
+
+The strongest next addition is a compact authority-and-enforcement matrix for v2: for every grant, amendment, admission, policy decision and termination, name the decision-maker, the actor that can refuse, the boundary that enforces it, and the test that proves it.

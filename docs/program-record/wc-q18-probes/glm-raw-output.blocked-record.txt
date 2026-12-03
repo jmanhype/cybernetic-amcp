@@ -1,0 +1,14 @@
+NO API CALL WAS MADE — NO REVIEWER OUTPUT EXISTS.
+
+Seat: Z.ai GLM via https://api.z.ai/api/coding/paas/v4/
+Attempted: 2026-12-02 (WC pass for Q18-DESIGN.md, Jay's 2026-12-02 ruling)
+
+Blocker: the credential the task names, ~/.zai_api_key, does not exist in
+this environment (checked /home/hatch/.zai_api_key and /root/.zai_api_key;
+HOME=/home/hatch). The only other on-disk z.ai credential store, Craft
+Anything's fallback key store (~/.config/craft-anything/ai-keys.toml),
+holds an empty value for zai (\"\"). No models-list call was attempted
+without a key.
+
+Per the task's standing instruction, no other model family was substituted.
+The GLM seat remains unrun; re-dispatch when ~/.zai_api_key is restored.

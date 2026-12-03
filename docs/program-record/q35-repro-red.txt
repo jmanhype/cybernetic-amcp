@@ -1,0 +1,261 @@
+     warning: function format_chat_response/1 is unused
+     │
+ 173 │   defp format_chat_response(result), do: format_generate_response(result)
+     │        ~
+     │
+     └─ lib/cybernetic/vsm/system4/providers/req_llm_provider.ex:173:8: Cybernetic.VSM.System4.Providers.ReqLLMProvider (module)
+
+     warning: function format_analyze_response/1 is unused
+     │
+ 161 │   defp format_analyze_response(result), do: format_generate_response(result)
+     │        ~
+     │
+     └─ lib/cybernetic/vsm/system4/providers/req_llm_provider.ex:161:8: Cybernetic.VSM.System4.Providers.ReqLLMProvider (module)
+
+    warning: got "@impl true" for function chat/2 but no behaviour specifies such callback. The known callbacks are:
+
+      * Cybernetic.VSM.System4.LLMProvider.analyze_episode/2 (function)
+      * Cybernetic.VSM.System4.LLMProvider.capabilities/0 (function)
+      * Cybernetic.VSM.System4.LLMProvider.embed/2 (function)
+      * Cybernetic.VSM.System4.LLMProvider.generate/2 (function)
+      * Cybernetic.VSM.System4.LLMProvider.health_check/0 (function)
+
+    │
+ 91 │   def chat(messages, opts \\ []) do
+    │   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    │
+    └─ lib/cybernetic/vsm/system4/providers/req_llm_provider.ex:91: Cybernetic.VSM.System4.Providers.ReqLLMProvider (module)
+
+    warning: nil.load/2 is undefined (module nil is not available or is yet to be defined)
+    │
+ 43 │       impl -> impl.load(bytes, Keyword.merge(@default_limits, opts))
+    │                    ~
+    │
+    └─ lib/cybernetic/edge/wasm/validator.ex:43:20: Cybernetic.Edge.WASM.Validator.load/2
+
+    warning: nil.validate/3 is undefined (module nil is not available or is yet to be defined)
+    │
+ 58 │         res = impl.validate(instance, message, Keyword.merge(@default_limits, opts))
+    │                    ~
+    │
+    └─ lib/cybernetic/edge/wasm/validator.ex:58:20: Cybernetic.Edge.WASM.Validator.validate/3
+
+     warning: the following clause will never match:
+
+         {:error, reason}
+
+     because it attempts to match on the result of:
+
+         Cybernetic.VSM.System5.SOPShim.from_s4(episode, res)
+
+     which has type:
+
+         dynamic({:ok, term()})
+
+     typing violation found at:
+     │
+ 131 │         {:error, reason} ->
+     │         ~~~~~~~~~~~~~~~~~~~
+     │
+     └─ lib/cybernetic/vsm/system4/llm_bridge.ex:131: Cybernetic.VSM.System4.LLMBridge.notify_sop_engine/2
+
+     warning: function simulate_vsm_fluctuation/0 is unused
+     │
+ 497 │   defp simulate_vsm_fluctuation do
+     │        ~
+     │
+     └─ lib/cybernetic/edge/gateway/home_live.ex:497:8: Cybernetic.Edge.Gateway.HomeLive (module)
+
+     warning: function log_class/1 is unused
+     │
+ 502 │   defp log_class(line) do
+     │        ~
+     │
+     └─ lib/cybernetic/edge/gateway/home_live.ex:502:8: Cybernetic.Edge.Gateway.HomeLive (module)
+
+     warning: function initial_vsm_states/0 is unused
+     │
+ 487 │   defp initial_vsm_states do
+     │        ~
+     │
+     └─ lib/cybernetic/edge/gateway/home_live.ex:487:8: Cybernetic.Edge.Gateway.HomeLive (module)
+
+     warning: variable "default" is unused (if the variable is not meant to be used, prefix it with an underscore)
+     │
+ 514 │   defp resolve_value(value, default) when is_binary(value) and value != "", do: value
+     │                             ~~~~~~~
+     │
+     └─ lib/cybernetic/vsm/system4/providers/openai.ex:514:29: Cybernetic.VSM.System4.Providers.OpenAI.resolve_value/2
+
+     warning: default values for the optional arguments in fetch_all_pages/3 are never used
+     │
+ 262 │   defp fetch_all_pages(state, post_type, extra_params \\ []) do
+     │        ~
+     │
+     └─ lib/cybernetic/content/connectors/wordpress.ex:262:8: Cybernetic.Content.Connectors.WordPress (module)
+
+     warning: the following clause will never match:
+
+         {:ok, policies}
+
+     because it attempts to match on the result of:
+
+         list_policies()
+
+     which has type:
+
+         dynamic({:error, :not_available})
+
+     typing violation found at:
+     │
+ 156 │       {:ok, policies} when is_list(policies) and policies != [] ->
+     │       ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+     │
+     └─ lib/cybernetic/workers/telegram_dispatcher.ex:156: Cybernetic.Workers.TelegramDispatcher.execute_command/2
+
+     warning: the following clause will never match:
+
+         {:ok, []}
+
+     because it attempts to match on the result of:
+
+         list_policies()
+
+     which has type:
+
+         dynamic({:error, :not_available})
+
+     typing violation found at:
+     │
+ 165 │       {:ok, []} ->
+     │       ~~~~~~~~~~~~
+     │
+     └─ lib/cybernetic/workers/telegram_dispatcher.ex:165: Cybernetic.Workers.TelegramDispatcher.execute_command/2
+
+     warning: clauses with the same name and arity (number of arguments) should be grouped together, "def handle_info/2" was previously defined (lib/cybernetic/intelligence/crdt/belief_set.ex:469)
+     │
+ 535 │   def handle_info({:belief_delta, %{node_id: from_node}, _audience}, state)
+     │       ~
+     │
+     └─ lib/cybernetic/intelligence/crdt/belief_set.ex:535:7
+
+     warning: clauses with the same name and arity (number of arguments) should be grouped together, "def handle_call/3" was previously defined (lib/cybernetic/vsm/system2/coordinator.ex:57)
+     │
+ 120 │   def handle_call({:reserve_slot, topic}, _from, state) do
+     │       ~
+     │
+     └─ lib/cybernetic/vsm/system2/coordinator.ex:120:7
+
+     warning: variable "meta" is unused (if the variable is not meant to be used, prefix it with an underscore)
+     │
+ 123 │           [{^sop_id, cur, meta}] ->
+     │                           ~
+     │
+     └─ lib/cybernetic/vsm/system5/sop_engine.ex:123:27: Cybernetic.VSM.System5.SOPEngine.handle_call/3
+
+     warning: clauses with the same name and arity (number of arguments) should be grouped together, "defp perform_operation/3" was previously defined (lib/cybernetic/mcp/tools/database_tool.ex:144)
+     │
+ 240 │   defp perform_operation("analyze", params, _context) do
+     │        ~
+     │
+     └─ lib/cybernetic/mcp/tools/database_tool.ex:240:8
+
+     warning: function format_query_error/1 is unused
+     │
+ 581 │   defp format_query_error(%Postgrex.Error{postgres: %{code: _code, message: _msg}}) do
+     │        ~
+     │
+     └─ lib/cybernetic/mcp/tools/database_tool.ex:581:8: Cybernetic.MCP.Tools.DatabaseTool (module)
+
+    warning: module attribute @read_only_enforced was set but never used
+    │
+ 21 │   @read_only_enforced Application.compile_env(:cybernetic, :database_tool)[:read_only_enforced] !=
+    │   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    │
+    └─ lib/cybernetic/mcp/tools/database_tool.ex:21: Cybernetic.MCP.Tools.DatabaseTool (module)
+
+You have configured application :req_anthropic in your configuration file,
+but the application is not available.
+
+This usually means one of:
+
+  1. You have not added the application as a dependency in a mix.exs file.
+
+  2. You are configuring an application that does not really exist.
+
+Please ensure :req_anthropic exists or remove the configuration.
+
+=== RED 1: Memory.store with map content ===
+
+04:39:27.266 [info] S4 Memory service initialized
+memory pid before: #PID<0.222.0>
+good entry before crash: [%{messages: [%{timestamp: 1796272767271, role: :user, content: "a perfectly good string"}], episode_id: "ep-good"}]
+
+04:39:27.582 [error] GenServer Cybernetic.VSM.System4.Memory terminating
+** (FunctionClauseError) no function clause matching in Cybernetic.Intelligence.Embeddings.embed/2
+    (cybernetic 0.1.0) lib/cybernetic/intelligence/embeddings.ex:57: Cybernetic.Intelligence.Embeddings.embed(%{"text" => "hi"}, [])
+    (cybernetic 0.1.0) lib/cybernetic/vsm/system4/memory.ex:346: Cybernetic.VSM.System4.Memory.entry_embedding/1
+    (cybernetic 0.1.0) lib/cybernetic/vsm/system4/memory.ex:139: Cybernetic.VSM.System4.Memory.handle_cast/2
+    (stdlib 6.2.2) gen_server.erl:2371: :gen_server.try_handle_cast/3
+    (stdlib 6.2.2) gen_server.erl:2433: :gen_server.handle_msg/6
+    (stdlib 6.2.2) proc_lib.erl:329: :proc_lib.init_p_do_apply/3
+Last message: {:"$gen_cast", {:store, "ep-red", :user, %{"text" => "hi"}, %{}}}
+State: %Cybernetic.VSM.System4.Memory{table: :s4_memory, contexts: %{"ep-good" => [%{timestamp: 1796272767271, tokens: 5, metadata: %{}, role: :user, content: "a perfectly good string", embedding: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ...], episode_id: "ep-good"}]}, embeddings_cache: %{}, stats: %{total_entries: 1, total_tokens: 5, cache_hits: 1, cache_misses: 0}}
+memory pid after map store: nil
+memory pid changed or dead: true
+good entry after crash: :no_memory_process
+=== RED 2: Memory.search with map query ===
+memory pid before search: #PID<0.223.0>
+
+04:39:28.182 [info] S4 Memory service initialized
+
+04:39:28.183 [error] GenServer Cybernetic.VSM.System4.Memory terminating
+** (FunctionClauseError) no function clause matching in Cybernetic.Intelligence.Embeddings.embed/2
+    (cybernetic 0.1.0) lib/cybernetic/intelligence/embeddings.ex:57: Cybernetic.Intelligence.Embeddings.embed(%{}, [])
+    (cybernetic 0.1.0) lib/cybernetic/vsm/system4/memory.ex:194: Cybernetic.VSM.System4.Memory.handle_call/3
+    (stdlib 6.2.2) gen_server.erl:2381: :gen_server.try_handle_call/4
+    (stdlib 6.2.2) gen_server.erl:2410: :gen_server.handle_msg/6
+    (stdlib 6.2.2) proc_lib.erl:329: :proc_lib.init_p_do_apply/3
+Last message (from #PID<0.102.0>): {:search, %{}, []}
+State: %Cybernetic.VSM.System4.Memory{table: :s4_memory, contexts: %{}, embeddings_cache: %{}, stats: %{total_entries: 0, total_tokens: 0, cache_hits: 0, cache_misses: 0}}
+Client #PID<0.102.0> is alive
+
+    (stdlib 6.2.2) gen.erl:260: :gen.do_call/4
+    (elixir 1.18.4) lib/gen_server.ex:1125: GenServer.call/3
+    repro_red.exs:43: (file)
+    (elixir 1.18.4) src/elixir_compiler.erl:77: :elixir_compiler.dispatch/4
+    (elixir 1.18.4) src/elixir_compiler.erl:52: :elixir_compiler.compile/4
+    (elixir 1.18.4) src/elixir_compiler.erl:39: :elixir_compiler.maybe_fast_compile/2
+    (elixir 1.18.4) src/elixir_lexical.erl:13: :elixir_lexical.run/3
+    (elixir 1.18.4) src/elixir_compiler.erl:17: :elixir_compiler.quoted/3
+search result: {:caller_exit, {{:function_clause, [{Cybernetic.Intelligence.Embeddings, :embed, [%{}, []], [file: ~c"lib/cybernetic/intelligence/embeddings.ex", line: 57]}, {Cybernetic.VSM.System4.Memory, :handle_call, 3, [file: ~c"lib/cybernetic/vsm/system4/memory.ex", line: 194]}, {:gen_server, :try_handle_call,
+memory pid after search: nil
+memory died from search: true
+=== RED 3: Registry.discover with map query ===
+
+04:39:28.586 [info] Capability Registry starting
+registry pid before: #PID<0.224.0>
+discover result: {:caller_exit, {{:function_clause, [{Cybernetic.Intelligence.Embeddings, :embed, [%{}, []], [file: ~c"lib/cybernetic/intelligence/embeddings.ex", line: 57]}, {Cybernetic.Capabilities.Registry, :handle_call, 3, [file: ~c"lib/cybernetic/capabilities/registry.ex", line: 293]}, {:gen_server, :try_handle
+
+04:39:28.595 [error] GenServer Cybernetic.Capabilities.Registry terminating
+** (FunctionClauseError) no function clause matching in Cybernetic.Intelligence.Embeddings.embed/2
+    (cybernetic 0.1.0) lib/cybernetic/intelligence/embeddings.ex:57: Cybernetic.Intelligence.Embeddings.embed(%{}, [])
+    (cybernetic 0.1.0) lib/cybernetic/capabilities/registry.ex:293: Cybernetic.Capabilities.Registry.handle_call/3
+    (stdlib 6.2.2) gen_server.erl:2381: :gen_server.try_handle_call/4
+    (stdlib 6.2.2) gen_server.erl:2410: :gen_server.handle_msg/6
+    (stdlib 6.2.2) proc_lib.erl:329: :proc_lib.init_p_do_apply/3
+Last message (from #PID<0.102.0>): {:discover, %{}, []}
+State: %{stats: %{matches: 0, started_at: ~U[2026-12-03 04:39:28.590177Z], discoveries: 0, registrations: 0}, capabilities: %{}, name_index: %{}, match_threshold: 0.8, max_results: 10, embedding_model: "text-embedding-3-small"}
+Client #PID<0.102.0> is alive
+
+    (stdlib 6.2.2) gen.erl:260: :gen.do_call/4
+    (elixir 1.18.4) lib/gen_server.ex:1125: GenServer.call/3
+    repro_red.exs:62: (file)
+    (elixir 1.18.4) src/elixir_compiler.erl:77: :elixir_compiler.dispatch/4
+    (elixir 1.18.4) src/elixir_compiler.erl:52: :elixir_compiler.compile/4
+    (elixir 1.18.4) src/elixir_compiler.erl:39: :elixir_compiler.maybe_fast_compile/2
+    (elixir 1.18.4) src/elixir_lexical.erl:13: :elixir_lexical.run/3
+    (elixir 1.18.4) src/elixir_compiler.erl:17: :elixir_compiler.quoted/3
+registry pid after discover: nil
+registry died from discover: true
+=== REPRO DONE ===

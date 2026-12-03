@@ -1,0 +1,200 @@
+{
+  "applied": [
+    {
+      "issue": 2,
+      "label": "audit: partial",
+      "verified": true
+    },
+    {
+      "issue": 3,
+      "label": "audit: partial",
+      "verified": true
+    },
+    {
+      "issue": 4,
+      "label": "audit: partial",
+      "verified": true
+    },
+    {
+      "issue": 5,
+      "label": "audit: partial",
+      "verified": true
+    },
+    {
+      "issue": 6,
+      "label": "audit: partial",
+      "verified": true
+    },
+    {
+      "issue": 7,
+      "label": "audit: partial",
+      "verified": true
+    },
+    {
+      "issue": 8,
+      "label": "audit: partial",
+      "verified": true
+    },
+    {
+      "issue": 9,
+      "label": "audit: partial",
+      "verified": true
+    },
+    {
+      "issue": 10,
+      "label": "audit: no-evidence",
+      "verified": true
+    },
+    {
+      "issue": 11,
+      "label": "audit: stub",
+      "verified": true
+    },
+    {
+      "issue": 12,
+      "label": "audit: partial",
+      "verified": true
+    },
+    {
+      "issue": 13,
+      "label": "audit: partial",
+      "verified": true
+    },
+    {
+      "issue": 14,
+      "label": "audit: stub",
+      "verified": true
+    },
+    {
+      "issue": 15,
+      "label": "audit: partial",
+      "verified": true
+    },
+    {
+      "issue": 16,
+      "label": "audit: partial",
+      "verified": true
+    },
+    {
+      "issue": 17,
+      "label": "audit: stub",
+      "verified": true
+    },
+    {
+      "issue": 18,
+      "label": "audit: stub",
+      "verified": true
+    },
+    {
+      "issue": 19,
+      "label": "audit: partial",
+      "verified": true
+    },
+    {
+      "issue": 20,
+      "label": "audit: stub",
+      "verified": true
+    },
+    {
+      "issue": 21,
+      "label": "audit: no-evidence",
+      "verified": true
+    },
+    {
+      "issue": 22,
+      "label": "audit: no-evidence",
+      "verified": true
+    },
+    {
+      "issue": 23,
+      "label": "audit: no-evidence",
+      "verified": true
+    },
+    {
+      "issue": 24,
+      "label": "audit: partial",
+      "verified": true
+    },
+    {
+      "issue": 63,
+      "label": "audit: partial",
+      "verified": true
+    },
+    {
+      "issue": 64,
+      "label": "audit: partial",
+      "verified": true
+    },
+    {
+      "issue": 65,
+      "label": "audit: partial",
+      "verified": true
+    },
+    {
+      "issue": 66,
+      "label": "audit: partial",
+      "verified": true
+    },
+    {
+      "issue": 67,
+      "label": "audit: partial",
+      "verified": true
+    },
+    {
+      "issue": 68,
+      "label": "audit: partial",
+      "verified": true
+    },
+    {
+      "issue": 69,
+      "label": "audit: not-assessed",
+      "verified": true
+    },
+    {
+      "issue": 70,
+      "label": "audit: partial",
+      "verified": true
+    },
+    {
+      "issue": 71,
+      "label": "audit: not-assessed",
+      "verified": true
+    },
+    {
+      "issue": 72,
+      "label": "audit: partial",
+      "verified": true
+    },
+    {
+      "issue": 73,
+      "label": "audit: partial",
+      "verified": true
+    },
+    {
+      "issue": 74,
+      "label": "audit: not-assessed",
+      "verified": true
+    },
+    {
+      "issue": 76,
+      "label": "audit: partial",
+      "verified": true
+    },
+    {
+      "issue": 77,
+      "label": "audit: not-assessed",
+      "verified": true
+    },
+    {
+      "issue": 78,
+      "label": "audit: partial",
+      "verified": true
+    },
+    {
+      "issue": 79,
+      "label": "audit: partial",
+      "verified": true
+    }
+  ],
+  "failed": []
+}
