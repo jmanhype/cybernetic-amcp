@@ -3,6 +3,7 @@ defmodule Cybernetic.Content.SyncLedgerTest do
   Phase 4 branch 1 bars (c), (d), (e): the SyncLedger (§3.1, D1, G9).
   """
   use ExUnit.Case, async: false
+  @moduletag :db_required
 
   alias Cybernetic.Content.SyncLedger
   alias Cybernetic.Repo

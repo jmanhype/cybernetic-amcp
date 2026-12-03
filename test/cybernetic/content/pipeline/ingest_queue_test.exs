@@ -77,6 +77,7 @@ defmodule Cybernetic.Content.Pipeline.IngestQueueTest do
              )
   end
 
+  @tag :db_required
   test "get_job for an unknown id is :not_found", %{server: server} do
     assert {:error, :not_found} = Ingest.get_job(server, "424242424")
   end

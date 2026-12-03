@@ -17,6 +17,7 @@ defmodule Cybernetic.Content.Pipeline.IngestObanTest do
   exists). Bar (f) is a grep bar, verified outside ExUnit.
   """
   use ExUnit.Case, async: false
+  @moduletag :db_required
 
   alias Cybernetic.Content.Pipeline.Ingest
   alias Cybernetic.Content.SemanticContainer

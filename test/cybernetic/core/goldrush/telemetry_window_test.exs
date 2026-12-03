@@ -54,16 +54,26 @@ defmodule Cybernetic.Core.Goldrush.TelemetryWindowTest do
   # instance an earlier suite left running), so window and signal
   # counters start empty and the counts below are deterministic.
   defp fresh(module) do
+    # The whereis -> stop sequence races a supervisor restarting
+    # the same name (on the PR #87 runner the app's own instance
+    # died between the two calls and GenServer.stop exited with
+    # "no process"). Tolerate the exit, and take an
+    # already-started replacement if one appeared meanwhile.
     case Process.whereis(module) do
-      nil ->
-        {:ok, pid} = module.start_link([])
-        pid
-
-      existing ->
-        GenServer.stop(existing)
-        {:ok, pid} = module.start_link([])
-        pid
+      nil -> :ok
+      existing -> stop_if_alive(existing)
     end
+
+    case module.start_link([]) do
+      {:ok, pid} -> pid
+      {:error, {:already_started, pid}} -> pid
+    end
+  end
+
+  defp stop_if_alive(pid) do
+    GenServer.stop(pid)
+  catch
+    :exit, _ -> :ok
   end
 
   defp emit(name, count) do

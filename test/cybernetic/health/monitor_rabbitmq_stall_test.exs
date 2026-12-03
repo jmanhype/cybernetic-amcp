@@ -56,6 +56,7 @@ defmodule Cybernetic.Health.MonitorRabbitmqStallTest do
   below is its regression form.
   """
   use ExUnit.Case, async: false
+  @moduletag :requires_free_amqp_port
 
   alias Cybernetic.Health.{Monitor, SilentBroker}
 

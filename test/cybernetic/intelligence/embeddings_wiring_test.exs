@@ -66,6 +66,7 @@ defmodule Cybernetic.Intelligence.EmbeddingsWiringTest do
   # no-store error is :repo_unavailable. Recorded as a branch-4
   # deviation in the commit receipts.
   describe "SemanticContainer + pgvector store" do
+    @tag :db_required
     test "stored containers are searchable through pgvector" do
       :ok = Ecto.Adapters.SQL.Sandbox.checkout(Cybernetic.Repo)
       Ecto.Adapters.SQL.Sandbox.mode(Cybernetic.Repo, {:shared, self()})

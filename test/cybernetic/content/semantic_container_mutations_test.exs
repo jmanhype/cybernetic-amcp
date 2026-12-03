@@ -39,6 +39,7 @@ defmodule Cybernetic.Content.SemanticContainerMutationsTest do
     pid2
   end
 
+  @tag :db_required
   test "bar (b): mutations survive a server restart (Repo up, row present)", %{
     tenant: tenant,
     server: name,
@@ -63,6 +64,7 @@ defmodule Cybernetic.Content.SemanticContainerMutationsTest do
     assert found.policy == "policy:gold"
   end
 
+  @tag :db_required
   test "bar (c): a mutation never re-derives indexed_at / embedding_model / status", %{
     tenant: tenant,
     server: name
@@ -87,6 +89,7 @@ defmodule Cybernetic.Content.SemanticContainerMutationsTest do
     assert after_row.policy == "policy:p"
   end
 
+  @tag :db_required
   test "bar (d): a forced Repo failure replies {:error, ...} and ETS keeps the old value", %{
     tenant: tenant,
     server: name
@@ -120,6 +123,7 @@ defmodule Cybernetic.Content.SemanticContainerMutationsTest do
     assert found.metadata["stable"] == "yes"
   end
 
+  @tag :db_required
   test "first persist of a degraded-created container is the full-row write", %{
     tenant: tenant,
     server: name

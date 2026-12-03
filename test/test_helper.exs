@@ -142,6 +142,123 @@ exclude =
       exclude
   end
 
+# Migrated database. Suites that read and write real Repo tables
+# carry :db_required; the probe opens a throwaway Postgrex
+# connection on the Repo's own config and checks that the schema
+# the suites depend on is actually there. A reachable server is
+# not enough: CI provisions a bare Postgres with no migrations
+# run, and every one of these suites failed there with
+# 42P01 (undefined_table) in the first full-suite CI run
+# (PR #87). When the schema is migrated the gate lifts and the
+# suites run.
+db_config = Application.get_env(:cybernetic, Cybernetic.Repo, [])
+
+# Postgrex does not parse a :url opt itself (Ecto does that for
+# the Repo), so the probe resolves the Repo config to discrete
+# connection options either way it is configured.
+db_opts =
+  case Keyword.get(db_config, :url) do
+    url when is_binary(url) ->
+      uri = URI.parse(url)
+
+      {username, password} =
+        case String.split(uri.userinfo || "", ":", parts: 2) do
+          [u, pw] -> {u, pw}
+          [u] -> {u, nil}
+          _ -> {nil, nil}
+        end
+
+      [
+        hostname: uri.host,
+        port: uri.port || 5432,
+        database: String.trim_leading(uri.path || "", "/"),
+        username: username,
+        password: password
+      ]
+      |> Enum.reject(fn {_k, v} -> v in [nil, ""] end)
+
+    _no_url ->
+      Keyword.take(db_config, [:hostname, :port, :database, :username, :password])
+  end
+
+db_schema_present? =
+  try do
+    {:ok, conn} = Postgrex.start_link(db_opts)
+
+    {:ok, %{rows: [[present]]}} =
+      Postgrex.query(
+        conn,
+        "SELECT count(*) FROM information_schema.tables " <>
+          "WHERE table_schema = 'public' AND table_name = ANY($1)",
+        [["semantic_containers", "sync_states", "oban_jobs", "belief_snapshots"]]
+      )
+
+    GenServer.stop(conn)
+    present == 4
+  rescue
+    _ -> false
+  catch
+    :exit, _ -> false
+  end
+
+exclude =
+  if db_schema_present? do
+    exclude
+  else
+    IO.puts(
+      "test gate: :db_required excluded \u2014 no migrated database on the " <>
+        "Repo config (semantic_containers, sync_states, oban_jobs and " <>
+        "belief_snapshots must all exist); run the migrations to enable " <>
+        "the database suites"
+    )
+
+    [:db_required | exclude]
+  end
+
+# Exclusive well-known ports. Two health suites fake their service
+# by binding the real port themselves: the Redis check suite binds
+# 6379 (FakeRedis) and the RabbitMQ stall suite binds 5672
+# (SilentBroker), and both also assert the :unhealthy shape of
+# "nothing listening there". Their premise is an otherwise-empty
+# port. Where a real service already owns the port (the GitHub
+# runner image ships a live Redis on 6379; CI provisions a real
+# broker on 5672) every test failed or inverted in PR #87's first
+# full-suite run. The probe tries the same bind the fakes make.
+free_port? = fn port ->
+  case :gen_tcp.listen(port, [:binary, packet: :raw, active: false, reuseaddr: true]) do
+    {:ok, listen} ->
+      :gen_tcp.close(listen)
+      true
+
+    {:error, _reason} ->
+      false
+  end
+end
+
+exclude =
+  if free_port?.(6379) do
+    exclude
+  else
+    IO.puts(
+      "test gate: :requires_free_redis_port excluded \u2014 something is " <>
+        "already listening on 6379; the FakeRedis suite must own that port"
+    )
+
+    [:requires_free_redis_port | exclude]
+  end
+
+exclude =
+  if free_port?.(5672) do
+    exclude
+  else
+    IO.puts(
+      "test gate: :requires_free_amqp_port excluded \u2014 something is " <>
+        "already listening on 5672; the SilentBroker suite must own that port"
+    )
+
+    [:requires_free_amqp_port | exclude]
+  end
+
 # Integration tests run via `mix test --include integration`
 ExUnit.start(exclude: exclude)
 

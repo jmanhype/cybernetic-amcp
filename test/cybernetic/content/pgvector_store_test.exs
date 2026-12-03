@@ -14,6 +14,7 @@ defmodule Cybernetic.Content.PgvectorStoreTest do
   connection. Sandbox rollback keeps tests isolated.
   """
   use ExUnit.Case, async: false
+  @moduletag :db_required
 
   import Ecto.Query
 
