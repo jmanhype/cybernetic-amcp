@@ -142,7 +142,7 @@ make cd-production
 
 ### Grafana Dashboards
 1. Navigate to http://localhost:3000
-2. Login with admin/changeme (change in production!)
+2. Login as user `admin` with the password supplied via the `GRAFANA_PASSWORD` environment variable at first Grafana start (compose maps it to `GF_SECURITY_ADMIN_PASSWORD`); no default password is shipped or documented. Grafana applies the env admin password only when its database is first initialised - changing `GRAFANA_PASSWORD` afterwards does not reset an existing admin password (use `grafana-cli admin reset-admin-password` or reset the Grafana volume)
 3. Import dashboards from `docker/grafana/dashboards/`
 
 ### Metrics Endpoints
