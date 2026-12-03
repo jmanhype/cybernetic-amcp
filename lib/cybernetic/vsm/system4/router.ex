@@ -424,6 +424,16 @@ defmodule Cybernetic.VSM.System4.Router do
   rescue
     # Fallback if RateLimiter not available
     _ -> :ok
+  catch
+    # request_tokens/3 is a GenServer.call: a dead, hung, or mid-call-dying
+    # RateLimiter EXITS the caller, and rescue cannot see an exit (Q-36;
+    # the Service path's check_rate_limit/1 already catches exactly this).
+    # The limiter made no budget decision, so the documented fallback
+    # applies: allow the request.
+    :exit, reason ->
+      Logger.warning("S4 Router: RateLimiter unavailable (#{inspect(reason)}), allowing request")
+
+      :ok
   end
 
   @doc """
