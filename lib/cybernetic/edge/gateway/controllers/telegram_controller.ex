@@ -68,8 +68,15 @@ defmodule Cybernetic.Edge.Gateway.TelegramController do
 
       is_binary(expected_secret) and expected_secret != "" ->
         case Plug.Conn.get_req_header(conn, "x-telegram-bot-api-secret-token") do
-          [^expected_secret] -> :ok
-          _ -> {:error, :invalid_secret}
+          [presented] ->
+            if Cybernetic.Security.Crypto.secure_compare(presented, expected_secret) do
+              :ok
+            else
+              {:error, :invalid_secret}
+            end
+
+          _ ->
+            {:error, :invalid_secret}
         end
 
       true ->
