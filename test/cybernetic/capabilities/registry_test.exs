@@ -193,4 +193,25 @@ defmodule Cybernetic.Capabilities.RegistryTest do
       assert %DateTime{} = stats.started_at
     end
   end
+
+  describe "discover/2 with a non-string query (Q-35)" do
+    test "replies {:error, :non_string_input}; the Registry survives and still discovers",
+         %{pid: pid} do
+      assert {:error, :non_string_input} = Registry.discover(%{})
+      assert {:error, :non_string_input} = Registry.discover(["analyze"])
+      assert {:error, :non_string_input} = Registry.discover(42)
+      assert Process.whereis(Registry) == pid
+
+      assert {:ok, _results} = Registry.discover("analyze code for bugs")
+      assert Process.whereis(Registry) == pid
+    end
+
+    test "a rejected query does not count as a discovery" do
+      discoveries_before = Registry.stats().discoveries
+
+      assert {:error, :non_string_input} = Registry.discover(%{})
+
+      assert Registry.stats().discoveries == discoveries_before
+    end
+  end
 end
