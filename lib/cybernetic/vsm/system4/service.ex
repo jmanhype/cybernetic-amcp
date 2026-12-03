@@ -29,7 +29,7 @@ defmodule Cybernetic.VSM.System4.Service do
   require Logger
 
   alias Cybernetic.VSM.System4.{Episode, Memory}
-  alias Cybernetic.VSM.System4.Providers.{Anthropic, OpenAI, Together, Ollama, Null}
+  alias Cybernetic.VSM.System4.Providers.{Anthropic, Null, Ollama, OpenAI, Together}
   alias Cybernetic.Core.Resilience.AdaptiveCircuitBreaker
   alias Cybernetic.Core.Resilience.BreakerTaskSupervisor
 

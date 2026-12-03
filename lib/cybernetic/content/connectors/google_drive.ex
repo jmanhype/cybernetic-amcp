@@ -174,7 +174,10 @@ defmodule Cybernetic.Content.Connectors.GoogleDrive do
 
             {:ok, upserts, deletions, next_token} ->
               {result, _applied} =
-                SyncSupport.apply_items(upserts, &process_item(state, &1, container_server, tenant_id))
+                SyncSupport.apply_items(
+                  upserts,
+                  &process_item(state, &1, container_server, tenant_id)
+                )
 
               case apply_deletions(deletions, container_server, tenant_id) do
                 {:error, reason} ->

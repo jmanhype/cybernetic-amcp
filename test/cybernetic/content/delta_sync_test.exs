@@ -381,8 +381,9 @@ defmodule Cybernetic.Content.DeltaSyncTest do
 
     assert nil ==
              Repo.one(
-               from s in Cybernetic.Schemas.Content.SyncState,
+               from(s in Cybernetic.Schemas.Content.SyncState,
                  where: s.tenant_id == @tenant
+               )
              )
 
     Req.Test.stub(stub, fn conn ->

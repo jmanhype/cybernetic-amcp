@@ -47,7 +47,7 @@ defmodule Cybernetic.Archeology.OverlayTest do
             "arity" => 1,
             "file" => "lib/test.ex",
             "line" => 10,
-            "timestamp" => 1234567890,
+            "timestamp" => 1_234_567_890,
             "duration_us" => 100
           },
           %{
@@ -56,7 +56,7 @@ defmodule Cybernetic.Archeology.OverlayTest do
             "arity" => 2,
             "file" => "lib/dynamic.ex",
             "line" => 5,
-            "timestamp" => 1234567891,
+            "timestamp" => 1_234_567_891,
             "duration_us" => 50
           }
         ]
@@ -182,9 +182,11 @@ defmodule Cybernetic.Archeology.OverlayTest do
       dead_code = Overlay.detect_dead_code(@static_data, @dynamic_data)
 
       assert length(dead_code) == 1
-      assert dead_code |> Enum.any?(fn fn_ref ->
-        fn_ref["module"] == "Elixir.TestModule" and fn_ref["function"] == "unused_func"
-      end)
+
+      assert dead_code
+             |> Enum.any?(fn fn_ref ->
+               fn_ref["module"] == "Elixir.TestModule" and fn_ref["function"] == "unused_func"
+             end)
     end
 
     test "filters out test functions" do
@@ -259,7 +261,7 @@ defmodule Cybernetic.Archeology.OverlayTest do
       dead_code = Overlay.detect_dead_code(@static_data, @dynamic_data)
 
       # Should be sorted
-      assert length(dead_code) > 0
+      assert not Enum.empty?(dead_code)
 
       # Check sorting
       modules = Enum.map(dead_code, & &1["module"])
@@ -331,9 +333,11 @@ defmodule Cybernetic.Archeology.OverlayTest do
       ghost_paths = Overlay.detect_ghost_paths(@static_data, @dynamic_data)
 
       assert length(ghost_paths) == 1
-      assert ghost_paths |> Enum.any?(fn ghost ->
-        ghost["module"] == "Elixir.DynamicModule" and ghost["function"] == "dynamic_func"
-      end)
+
+      assert ghost_paths
+             |> Enum.any?(fn ghost ->
+               ghost["module"] == "Elixir.DynamicModule" and ghost["function"] == "dynamic_func"
+             end)
     end
 
     test "tracks execution count" do
@@ -349,7 +353,7 @@ defmodule Cybernetic.Archeology.OverlayTest do
                 "arity" => 2,
                 "file" => "lib/dynamic.ex",
                 "line" => 5,
-                "timestamp" => 1234567890,
+                "timestamp" => 1_234_567_890,
                 "duration_us" => 100
               },
               %{
@@ -358,7 +362,7 @@ defmodule Cybernetic.Archeology.OverlayTest do
                 "arity" => 2,
                 "file" => "lib/dynamic.ex",
                 "line" => 5,
-                "timestamp" => 1234567891,
+                "timestamp" => 1_234_567_891,
                 "duration_us" => 50
               }
             ]
@@ -377,7 +381,7 @@ defmodule Cybernetic.Archeology.OverlayTest do
       ghost_paths = Overlay.detect_ghost_paths(@static_data, @dynamic_data)
 
       # Should be sorted
-      assert length(ghost_paths) > 0
+      assert not Enum.empty?(ghost_paths)
 
       # Check sorting
       modules = Enum.map(ghost_paths, & &1["module"])
@@ -397,7 +401,7 @@ defmodule Cybernetic.Archeology.OverlayTest do
                 "arity" => 1,
                 "file" => "lib/test.ex",
                 "line" => 10,
-                "timestamp" => 1234567890,
+                "timestamp" => 1_234_567_890,
                 "duration_us" => 100
               }
             ]
@@ -407,7 +411,7 @@ defmodule Cybernetic.Archeology.OverlayTest do
 
       ghost_paths = Overlay.detect_ghost_paths(@static_data, dynamic_no_ghosts)
 
-      assert length(ghost_paths) == 0
+      assert Enum.empty?(ghost_paths)
     end
   end
 
@@ -472,9 +476,33 @@ defmodule Cybernetic.Archeology.OverlayTest do
           %{
             "trace_id" => "test",
             "spans" => [
-              %{"module" => "Elixir.HotModule", "function" => "func1", "arity" => 0, "file" => "lib/hot.ex", "line" => 1, "timestamp" => 1, "duration_us" => 1},
-              %{"module" => "Elixir.HotModule", "function" => "func2", "arity" => 0, "file" => "lib/hot.ex", "line" => 2, "timestamp" => 2, "duration_us" => 1},
-              %{"module" => "Elixir.HotModule", "function" => "func3", "arity" => 0, "file" => "lib/hot.ex", "line" => 3, "timestamp" => 3, "duration_us" => 1}
+              %{
+                "module" => "Elixir.HotModule",
+                "function" => "func1",
+                "arity" => 0,
+                "file" => "lib/hot.ex",
+                "line" => 1,
+                "timestamp" => 1,
+                "duration_us" => 1
+              },
+              %{
+                "module" => "Elixir.HotModule",
+                "function" => "func2",
+                "arity" => 0,
+                "file" => "lib/hot.ex",
+                "line" => 2,
+                "timestamp" => 2,
+                "duration_us" => 1
+              },
+              %{
+                "module" => "Elixir.HotModule",
+                "function" => "func3",
+                "arity" => 0,
+                "file" => "lib/hot.ex",
+                "line" => 3,
+                "timestamp" => 3,
+                "duration_us" => 1
+              }
             ]
           }
         ]
@@ -536,7 +564,15 @@ defmodule Cybernetic.Archeology.OverlayTest do
           %{
             "trace_id" => "test",
             "spans" => [
-              %{"module" => "Elixir.ColdModule", "function" => "func1", "arity" => 0, "file" => "lib/cold.ex", "line" => 1, "timestamp" => 1, "duration_us" => 1}
+              %{
+                "module" => "Elixir.ColdModule",
+                "function" => "func1",
+                "arity" => 0,
+                "file" => "lib/cold.ex",
+                "line" => 1,
+                "timestamp" => 1,
+                "duration_us" => 1
+              }
             ]
           }
         ]
@@ -551,7 +587,11 @@ defmodule Cybernetic.Archeology.OverlayTest do
     end
 
     test "handles custom threshold options" do
-      coverage = Overlay.calculate_coverage(@static_data, @dynamic_data, hot_threshold: 60, cold_threshold: 40)
+      coverage =
+        Overlay.calculate_coverage(@static_data, @dynamic_data,
+          hot_threshold: 60,
+          cold_threshold: 40
+        )
 
       module_coverage = List.first(coverage)
       # With 50% coverage, should be neither hot nor cold with these thresholds
@@ -566,9 +606,30 @@ defmodule Cybernetic.Archeology.OverlayTest do
         "traces" => [
           %{
             "functions" => [
-              %{"module" => "Elixir.ModuleA", "function" => "func1", "arity" => 0, "file" => "lib/a.ex", "line" => 1, "type" => "public"},
-              %{"module" => "Elixir.ModuleB", "function" => "func1", "arity" => 0, "file" => "lib/b.ex", "line" => 1, "type" => "public"},
-              %{"module" => "Elixir.ModuleB", "function" => "func2", "arity" => 0, "file" => "lib/b.ex", "line" => 2, "type" => "public"}
+              %{
+                "module" => "Elixir.ModuleA",
+                "function" => "func1",
+                "arity" => 0,
+                "file" => "lib/a.ex",
+                "line" => 1,
+                "type" => "public"
+              },
+              %{
+                "module" => "Elixir.ModuleB",
+                "function" => "func1",
+                "arity" => 0,
+                "file" => "lib/b.ex",
+                "line" => 1,
+                "type" => "public"
+              },
+              %{
+                "module" => "Elixir.ModuleB",
+                "function" => "func2",
+                "arity" => 0,
+                "file" => "lib/b.ex",
+                "line" => 2,
+                "type" => "public"
+              }
             ]
           }
         ]
@@ -579,8 +640,24 @@ defmodule Cybernetic.Archeology.OverlayTest do
           %{
             "trace_id" => "test",
             "spans" => [
-              %{"module" => "Elixir.ModuleA", "function" => "func1", "arity" => 0, "file" => "lib/a.ex", "line" => 1, "timestamp" => 1, "duration_us" => 1},
-              %{"module" => "Elixir.ModuleB", "function" => "func1", "arity" => 0, "file" => "lib/b.ex", "line" => 1, "timestamp" => 2, "duration_us" => 1}
+              %{
+                "module" => "Elixir.ModuleA",
+                "function" => "func1",
+                "arity" => 0,
+                "file" => "lib/a.ex",
+                "line" => 1,
+                "timestamp" => 1,
+                "duration_us" => 1
+              },
+              %{
+                "module" => "Elixir.ModuleB",
+                "function" => "func1",
+                "arity" => 0,
+                "file" => "lib/b.ex",
+                "line" => 1,
+                "timestamp" => 2,
+                "duration_us" => 1
+              }
             ]
           }
         ]
@@ -599,9 +676,30 @@ defmodule Cybernetic.Archeology.OverlayTest do
         "traces" => [
           %{
             "functions" => [
-              %{"module" => "Elixir.MyModule", "function" => "regular_func", "arity" => 0, "file" => "lib/my.ex", "line" => 1, "type" => "public"},
-              %{"module" => "Elixir.MyModule", "function" => "init", "arity" => 1, "file" => "lib/my.ex", "line" => 2, "type" => "public"},
-              %{"module" => "Elixir.MyModuleTest", "function" => "test_func", "arity" => 0, "file" => "lib/my.ex", "line" => 3, "type" => "public"}
+              %{
+                "module" => "Elixir.MyModule",
+                "function" => "regular_func",
+                "arity" => 0,
+                "file" => "lib/my.ex",
+                "line" => 1,
+                "type" => "public"
+              },
+              %{
+                "module" => "Elixir.MyModule",
+                "function" => "init",
+                "arity" => 1,
+                "file" => "lib/my.ex",
+                "line" => 2,
+                "type" => "public"
+              },
+              %{
+                "module" => "Elixir.MyModuleTest",
+                "function" => "test_func",
+                "arity" => 0,
+                "file" => "lib/my.ex",
+                "line" => 3,
+                "type" => "public"
+              }
             ]
           }
         ]
@@ -612,7 +710,15 @@ defmodule Cybernetic.Archeology.OverlayTest do
           %{
             "trace_id" => "test",
             "spans" => [
-              %{"module" => "Elixir.MyModule", "function" => "regular_func", "arity" => 0, "file" => "lib/my.ex", "line" => 1, "timestamp" => 1, "duration_us" => 1}
+              %{
+                "module" => "Elixir.MyModule",
+                "function" => "regular_func",
+                "arity" => 0,
+                "file" => "lib/my.ex",
+                "line" => 1,
+                "timestamp" => 1,
+                "duration_us" => 1
+              }
             ]
           }
         ]
@@ -676,12 +782,13 @@ defmodule Cybernetic.Archeology.OverlayTest do
       File.write!(static_path, Jason.encode!(@static_data))
       File.write!(dynamic_path, Jason.encode!(@dynamic_data))
 
-      result = Overlay.analyze(
-        static_path: static_path,
-        dynamic_path: dynamic_path,
-        hot_threshold: 60,
-        cold_threshold: 40
-      )
+      result =
+        Overlay.analyze(
+          static_path: static_path,
+          dynamic_path: dynamic_path,
+          hot_threshold: 60,
+          cold_threshold: 40
+        )
 
       # With 50% coverage and thresholds of 60/40, should be neither hot nor cold
       module_cov = List.first(result.module_coverage)
@@ -698,8 +805,22 @@ defmodule Cybernetic.Archeology.OverlayTest do
         "traces" => [
           %{
             "functions" => [
-              %{"module" => "Elixir.ModuleA", "function" => "func1", "arity" => 0, "file" => "lib/a.ex", "line" => 1, "type" => "public"},
-              %{"module" => "Elixir.ModuleB", "function" => "func1", "arity" => 0, "file" => "lib/b.ex", "line" => 1, "type" => "public"}
+              %{
+                "module" => "Elixir.ModuleA",
+                "function" => "func1",
+                "arity" => 0,
+                "file" => "lib/a.ex",
+                "line" => 1,
+                "type" => "public"
+              },
+              %{
+                "module" => "Elixir.ModuleB",
+                "function" => "func1",
+                "arity" => 0,
+                "file" => "lib/b.ex",
+                "line" => 1,
+                "type" => "public"
+              }
             ]
           }
         ]
@@ -710,7 +831,15 @@ defmodule Cybernetic.Archeology.OverlayTest do
           %{
             "trace_id" => "test",
             "spans" => [
-              %{"module" => "Elixir.ModuleA", "function" => "func1", "arity" => 0, "file" => "lib/a.ex", "line" => 1, "timestamp" => 1, "duration_us" => 1}
+              %{
+                "module" => "Elixir.ModuleA",
+                "function" => "func1",
+                "arity" => 0,
+                "file" => "lib/a.ex",
+                "line" => 1,
+                "timestamp" => 1,
+                "duration_us" => 1
+              }
             ]
           }
         ]
@@ -728,8 +857,10 @@ defmodule Cybernetic.Archeology.OverlayTest do
       # Average should be 50%
       assert result.summary["modules_analyzed"] == 2
       assert result.summary["avg_coverage_pct"] == 50.0
-      assert result.summary["hot_module_count"] == 1  # ModuleA
-      assert result.summary["cold_module_count"] == 1  # ModuleB
+      # ModuleA
+      assert result.summary["hot_module_count"] == 1
+      # ModuleB
+      assert result.summary["cold_module_count"] == 1
 
       File.rm!(static_path)
       File.rm!(dynamic_path)

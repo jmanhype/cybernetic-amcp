@@ -14,6 +14,7 @@ defmodule Cybernetic.Transport.Backpressure do
 
   # Producer implementation
   defmodule Producer do
+    @moduledoc "GenStage producer stage for the backpressure pipeline."
     use GenStage
 
     def start_link(opts \\ []) do
@@ -86,6 +87,7 @@ defmodule Cybernetic.Transport.Backpressure do
 
   # Consumer implementation
   defmodule Consumer do
+    @moduledoc "GenStage consumer stage for the backpressure pipeline."
     use GenStage
 
     @default_max_demand 100
@@ -136,6 +138,7 @@ defmodule Cybernetic.Transport.Backpressure do
 
   # ProducerConsumer for transformations
   defmodule Transformer do
+    @moduledoc "GenStage transformer stage for the backpressure pipeline."
     use GenStage
 
     @default_max_demand 100

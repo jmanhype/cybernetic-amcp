@@ -249,7 +249,7 @@ defmodule Cybernetic.MCP.Tools.CodeAnalysisToolTest do
 
       recommendations = result.result.recommendations
       assert is_list(recommendations)
-      assert length(recommendations) > 0
+      assert not Enum.empty?(recommendations)
       assert Enum.any?(recommendations, &String.contains?(&1, "parameterized"))
     end
 

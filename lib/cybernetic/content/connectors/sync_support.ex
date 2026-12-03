@@ -74,8 +74,7 @@ defmodule Cybernetic.Content.Connectors.SyncSupport do
           {map(), [map()]}
   def apply_items(items, process_fun) do
     Enum.reduce(items, {%{created: 0, updated: 0, deleted: 0, errors: []}, []}, fn item,
-                                                                                   {acc,
-                                                                                    applied} ->
+                                                                                   {acc, applied} ->
       case process_fun.(item) do
         {:ok, :created} -> {%{acc | created: acc.created + 1}, [item | applied]}
         {:ok, :updated} -> {%{acc | updated: acc.updated + 1}, [item | applied]}

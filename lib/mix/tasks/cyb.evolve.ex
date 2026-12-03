@@ -31,8 +31,10 @@ defmodule Mix.Tasks.Cyb.Evolve do
     Mix.shell().info([:green, "🧬 Evolving DNA: ", :reset, file_path])
 
     original_code = File.read!(file_path)
-    goal = opts[:goal] || "Refactor for robustness, performance, and readability. Use best practices."
-    
+
+    goal =
+      opts[:goal] || "Refactor for robustness, performance, and readability. Use best practices."
+
     # Generate new code
     refactored_code = request_evolution(original_code, goal, opts)
 
@@ -42,10 +44,10 @@ defmodule Mix.Tasks.Cyb.Evolve do
         backup_path = "#{file_path}.bak"
         File.write!(backup_path, original_code)
         File.write!(file_path, refactored_code)
-        
+
         Mix.shell().info([:green, "✅ Evolution Successful!", :reset])
         Mix.shell().info("Original backed up to: #{backup_path}")
-        
+
       {:error, reason} ->
         Mix.shell().error("❌ Evolution Failed Syntax Check")
         Mix.shell().error(reason)
@@ -58,24 +60,27 @@ defmodule Mix.Tasks.Cyb.Evolve do
   defp request_evolution(code, goal, _opts) do
     base_url = System.get_env("ANTHROPIC_BASE_URL") || "https://api.z.ai/api/anthropic"
     url = "#{base_url}/v1/messages"
-    api_key = System.get_env("ANTHROPIC_API_KEY") || "1cd54a1d237e4693b516a56e8513366a.1r4gXJRbfYp0Nw52"
+
+    api_key =
+      System.get_env("ANTHROPIC_API_KEY") || "1cd54a1d237e4693b516a56e8513366a.1r4gXJRbfYp0Nw52"
+
     model = System.get_env("ANTHROPIC_MODEL") || "glm-4.7"
 
     prompt = """
-You are a Senior Elixir Architect and Cybernetic System Optimizer.
+    You are a Senior Elixir Architect and Cybernetic System Optimizer.
 
-GOAL: #{goal}
+    GOAL: #{goal}
 
-INSTRUCTIONS:
-1. Analyze the provided Elixir code.
-2. Refactor it to meet the goal.
-3. Maintain existing public API contract (function names/arity).
-4. Improve error handling and efficiency.
-5. Output ONLY the raw Elixir code. Do not use markdown backticks (```).
+    INSTRUCTIONS:
+    1. Analyze the provided Elixir code.
+    2. Refactor it to meet the goal.
+    3. Maintain existing public API contract (function names/arity).
+    4. Improve error handling and efficiency.
+    5. Output ONLY the raw Elixir code. Do not use markdown backticks (```).
 
-CODE:
-#{code}
-"""
+    CODE:
+    #{code}
+    """
 
     headers = [
       {"x-api-key", api_key},
@@ -99,7 +104,7 @@ CODE:
         case body do
           %{"content" => [%{"text" => text} | _]} ->
             clean_code(text)
-          
+
           other ->
             Mix.raise("Unexpected API response format: #{inspect(other)}")
         end

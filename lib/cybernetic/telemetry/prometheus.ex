@@ -35,7 +35,7 @@ defmodule Cybernetic.Telemetry.Prometheus do
         tags: [:provider],
         unit: {:native, :millisecond},
         description: "S4 query duration",
-        reporter_options: [buckets: [100, 500, 1000, 2000, 5000, 10000, 30000]]
+        reporter_options: [buckets: [100, 500, 1000, 2000, 5000, 10_000, 30_000]]
       ),
       Telemetry.Metrics.counter("cybernetic.s5.policy_update.count",
         tags: [:policy_type],
@@ -55,7 +55,7 @@ defmodule Cybernetic.Telemetry.Prometheus do
         tags: [:provider],
         unit: {:native, :millisecond},
         description: "Provider response latency",
-        reporter_options: [buckets: [100, 500, 1000, 2000, 5000, 10000, 30000]]
+        reporter_options: [buckets: [100, 500, 1000, 2000, 5000, 10_000, 30_000]]
       ),
       Telemetry.Metrics.counter("cybernetic.provider.error.count",
         tags: [:provider, :error_type],
@@ -133,7 +133,7 @@ defmodule Cybernetic.Telemetry.Prometheus do
         tags: [:circuit_breaker, :state],
         unit: {:native, :microsecond},
         description: "Circuit breaker operation duration",
-        reporter_options: [buckets: [100, 500, 1000, 5000, 10000, 25000, 50000, 100_000]]
+        reporter_options: [buckets: [100, 500, 1000, 5000, 10_000, 25_000, 50_000, 100_000]]
       ),
 
       # Circuit Breaker Health Metrics

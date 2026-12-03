@@ -55,7 +55,7 @@ defmodule Cybernetic.VSM.System4.AnthropicIntegrationTest do
         assert result.risk_level in ["low", "medium", "high", "critical"]
 
         # Verify structure of SOP suggestions
-        if length(result.sop_suggestions) > 0 do
+        if not Enum.empty?(result.sop_suggestions) do
           sop = List.first(result.sop_suggestions)
           assert Map.has_key?(sop, "title")
           assert Map.has_key?(sop, "category")
@@ -71,7 +71,7 @@ defmodule Cybernetic.VSM.System4.AnthropicIntegrationTest do
         end
 
         # Verify structure of recommendations
-        if length(result.recommendations) > 0 do
+        if not Enum.empty?(result.recommendations) do
           rec = List.first(result.recommendations)
           assert Map.has_key?(rec, "type")
           assert Map.has_key?(rec, "action")

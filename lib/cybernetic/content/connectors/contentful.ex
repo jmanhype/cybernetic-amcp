@@ -16,7 +16,7 @@ defmodule Cybernetic.Content.Connectors.Contentful do
   - Asset sync
   - Incremental sync via sync API
   - Multiple locales
-  
+
   ## VSM Architecture
 
   This connector operates as part of System 1 (Operations) in the Viable

@@ -37,7 +37,7 @@ defmodule Cybernetic.VSM.System2.CoordinatorPriorityTest do
       for _ <- 1..hi_count, do: Coordinator.release_slot(hi_topic)
       Process.sleep(10)
 
-      # Try to reserve many slots for low priority  
+      # Try to reserve many slots for low priority
       lo_count =
         Enum.count(1..20, fn _ ->
           Coordinator.reserve_slot(lo_topic) == :ok
@@ -86,7 +86,7 @@ defmodule Cybernetic.VSM.System2.CoordinatorPriorityTest do
     end
 
     test "emits pressure event on backpressure", context do
-      # Use unique topic to avoid conflicts  
+      # Use unique topic to avoid conflicts
       topic = :"test_pressure_#{System.unique_integer()}"
 
       # Attach telemetry handler

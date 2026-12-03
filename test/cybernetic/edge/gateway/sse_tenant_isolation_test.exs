@@ -51,7 +51,8 @@ defmodule Cybernetic.Edge.Gateway.SSETenantIsolationTest do
     end
 
     test "events without tenant_id are dropped in production (fail-closed)" do
-      event_data = %{type: "test", data: "payload"}  # No tenant_id
+      # No tenant_id
+      event_data = %{type: "test", data: "payload"}
 
       # In production, events without tenant_id should be dropped
       assert event_matches_tenant?(event_data, "tenant-123") == false
@@ -85,7 +86,8 @@ defmodule Cybernetic.Edge.Gateway.SSETenantIsolationTest do
     end
 
     test "events without tenant_id are allowed in dev mode" do
-      event_data = %{type: "test", data: "payload"}  # No tenant_id
+      # No tenant_id
+      event_data = %{type: "test", data: "payload"}
 
       # In dev mode, untagged events are allowed for convenience
       assert event_matches_tenant?(event_data, "tenant-123") == true
@@ -174,14 +176,11 @@ defmodule Cybernetic.Edge.Gateway.SSETenantIsolationTest do
     case {event_tenant, conn_tenant_id, env} do
       # Explicit global broadcast - always allowed
       {"__global__", _, _} -> true
-
       # Event tenant matches connection tenant - allowed
       {tenant, tenant, _} when is_binary(tenant) and tenant != "" -> true
-
       # In dev/test: missing tenant_id on event OR connection = broadcast
       {nil, _, env} when env in [:dev, :test] -> true
       {_, nil, env} when env in [:dev, :test] -> true
-
       # In production: fail-closed - drop events without explicit tenant match
       _ -> false
     end

@@ -87,7 +87,8 @@ defmodule Cybernetic.Integrations.OhMyOpencode.ContextGraphTest do
       GenServer.call(name, {:add_node, "function:A.foo/0", %{type: :function}})
       GenServer.call(name, {:add_node, "function:B.bar/1", %{type: :function}})
 
-      result = GenServer.call(name, {:add_edge, "function:A.foo/0", "function:B.bar/1", :calls, %{}})
+      result =
+        GenServer.call(name, {:add_edge, "function:A.foo/0", "function:B.bar/1", :calls, %{}})
 
       assert result == :ok or match?({:ok, _}, result)
     end
@@ -177,8 +178,16 @@ defmodule Cybernetic.Integrations.OhMyOpencode.ContextGraphTest do
     end
 
     test "searches by name pattern", %{name: name} do
-      GenServer.call(name, {:add_node, "function:handle_call", %{type: :function, name: "handle_call"}})
-      GenServer.call(name, {:add_node, "function:handle_cast", %{type: :function, name: "handle_cast"}})
+      GenServer.call(
+        name,
+        {:add_node, "function:handle_call", %{type: :function, name: "handle_call"}}
+      )
+
+      GenServer.call(
+        name,
+        {:add_node, "function:handle_cast", %{type: :function, name: "handle_cast"}}
+      )
+
       GenServer.call(name, {:add_node, "function:do_work", %{type: :function, name: "do_work"}})
 
       result = GenServer.call(name, {:search, [name: ~r/handle_/]})

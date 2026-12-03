@@ -13,11 +13,11 @@ defmodule Cybernetic.Security.AuthManager do
   use GenServer
   require Logger
 
-  alias Cybernetic.Security.RBAC
-  alias Cybernetic.Security.Passwords
   alias Cybernetic.Security.ApiKeys
-  alias Cybernetic.Security.Sessions
   alias Cybernetic.Security.LockoutStore
+  alias Cybernetic.Security.Passwords
+  alias Cybernetic.Security.RBAC
+  alias Cybernetic.Security.Sessions
 
   @typedoc "User role for RBAC authorization"
   @type role :: :admin | :operator | :viewer | :agent | :system

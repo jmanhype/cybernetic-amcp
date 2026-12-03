@@ -191,8 +191,8 @@ defmodule Cybernetic.Archeology.EntryPoints do
       |> Enum.map(fn {mod, _info} ->
         # Find the run/1 function
         case Enum.find(catalog.functions, fn fn_ref ->
-          fn_ref.module == mod and fn_ref.function == :run and fn_ref.arity == 1
-        end) do
+               fn_ref.module == mod and fn_ref.function == :run and fn_ref.arity == 1
+             end) do
           nil ->
             nil
 
@@ -235,8 +235,8 @@ defmodule Cybernetic.Archeology.EntryPoints do
       |> Enum.map(fn {mod, _info} ->
         # Find the perform/1 function
         case Enum.find(catalog.functions, fn fn_ref ->
-          fn_ref.module == mod and fn_ref.function == :perform and fn_ref.arity == 1
-        end) do
+               fn_ref.module == mod and fn_ref.function == :perform and fn_ref.arity == 1
+             end) do
           nil ->
             nil
 
@@ -271,8 +271,8 @@ defmodule Cybernetic.Archeology.EntryPoints do
         Enum.any?(catalog.functions, fn fn_ref ->
           fn_ref.module == mod and
             (fn_ref.function == :handle_info or
-              fn_ref.function == :init or
-              String.contains?(to_string(fn_ref.function), "poll"))
+               fn_ref.function == :init or
+               String.contains?(to_string(fn_ref.function), "poll"))
         end)
       end)
       |> Enum.map(fn {mod, info} ->
@@ -310,7 +310,7 @@ defmodule Cybernetic.Archeology.EntryPoints do
         Enum.any?(catalog.functions, fn fn_ref ->
           fn_ref.module == mod and
             (fn_ref.function == :init or
-              String.starts_with?(to_string(fn_ref.function), "handle_"))
+               String.starts_with?(to_string(fn_ref.function), "handle_"))
         end)
       end)
       |> Enum.map(fn {mod, info} ->
@@ -319,7 +319,7 @@ defmodule Cybernetic.Archeology.EntryPoints do
           Enum.find(catalog.functions, fn fn_ref ->
             fn_ref.module == mod and
               (fn_ref.function == :init or
-                String.starts_with?(to_string(fn_ref.function), "handle_"))
+                 String.starts_with?(to_string(fn_ref.function), "handle_"))
           end)
 
         %{

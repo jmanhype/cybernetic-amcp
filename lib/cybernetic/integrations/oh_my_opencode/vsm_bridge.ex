@@ -46,8 +46,8 @@ defmodule Cybernetic.Integrations.OhMyOpencode.VSMBridge do
   # across nodes (Phase 5); the local maps here are a
   # deliberate simplification for bridge state, not a
   # substitute belief store.
-  alias Cybernetic.Schemas.VSM.SystemState
   alias Cybernetic.Repo
+  alias Cybernetic.Schemas.VSM.SystemState
 
   import Ecto.Query
 

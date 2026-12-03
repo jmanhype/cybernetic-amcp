@@ -152,7 +152,7 @@ defmodule Cybernetic.Telemetry.Tracer do
         traces = Jason.decode!(body)["data"] || []
         IO.puts("   📊 Found #{length(traces)} traces in Jaeger")
 
-        if length(traces) > 0 do
+        if not Enum.empty?(traces) do
           trace = hd(traces)
           IO.puts("   🔗 Trace ID: #{trace["traceID"]}")
           IO.puts("   📊 Spans: #{length(trace["spans"] || [])}")

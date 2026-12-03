@@ -146,7 +146,9 @@ defmodule Cybernetic.Archeology.Overlay do
   Returns a map where keys are module names and values are maps with
   function keys and execution counts.
   """
-  @spec group_dynamic_spans_by_module(map()) :: %{String.t() => %{normalized_key() => pos_integer()}}
+  @spec group_dynamic_spans_by_module(map()) :: %{
+          String.t() => %{normalized_key() => pos_integer()}
+        }
   def group_dynamic_spans_by_module(dynamic_data) do
     dynamic_data["traces"]
     |> Enum.flat_map(fn trace -> trace["spans"] end)
@@ -207,8 +209,8 @@ defmodule Cybernetic.Archeology.Overlay do
     function_name = fn_ref["function"]
 
     # Check if module name ends with "Test" (case-sensitive, avoiding false positives)
+    # Check if function name starts with "test_" (common Elixir convention)
     String.ends_with?(module_name, "Test") or
-      # Check if function name starts with "test_" (common Elixir convention)
       String.starts_with?(function_name, "test_")
   end
 
@@ -220,12 +222,27 @@ defmodule Cybernetic.Archeology.Overlay do
   @spec is_callback_function?(static_function() | dynamic_span()) :: boolean()
   def is_callback_function?(fn_ref) do
     callbacks = [
-      "init", "handle_call", "handle_cast", "handle_info", "terminate", "code_change",
-      "handle_continue", "format_status", "handle_debug",
-      "start_link", "child_spec", "post_init",
-      "handle_events", "handle_subscription", "cancellable?",
-      "perform", "timeout", "retry_at",
-      "call", "stream", "crawl"
+      "init",
+      "handle_call",
+      "handle_cast",
+      "handle_info",
+      "terminate",
+      "code_change",
+      "handle_continue",
+      "format_status",
+      "handle_debug",
+      "start_link",
+      "child_spec",
+      "post_init",
+      "handle_events",
+      "handle_subscription",
+      "cancellable?",
+      "perform",
+      "timeout",
+      "retry_at",
+      "call",
+      "stream",
+      "crawl"
     ]
 
     fn_ref["function"] in callbacks
@@ -239,7 +256,14 @@ defmodule Cybernetic.Archeology.Overlay do
 
   Returns a list of maps with module, function, arity, and execution_count.
   """
-  @spec detect_ghost_paths(map(), map()) :: [%{module: String.t(), function: String.t(), arity: non_neg_integer(), execution_count: pos_integer()}]
+  @spec detect_ghost_paths(map(), map()) :: [
+          %{
+            module: String.t(),
+            function: String.t(),
+            arity: non_neg_integer(),
+            execution_count: pos_integer()
+          }
+        ]
   def detect_ghost_paths(static_data, dynamic_data) do
     Logger.debug("Detecting ghost paths...")
 
@@ -256,6 +280,7 @@ defmodule Cybernetic.Archeology.Overlay do
         end)
         |> Enum.map(fn {key, count} ->
           {module, function, arity} = key
+
           %{
             "module" => module,
             "function" => function,
@@ -407,9 +432,11 @@ defmodule Cybernetic.Archeology.Overlay do
 
     # Calculate summary statistics
     avg_coverage =
-      if length(module_coverage) > 0 do
-        total_coverage = Enum.reduce(module_coverage, 0, fn cov, acc -> acc + cov["coverage_pct"] end)
-        total_coverage / length(module_coverage) |> Float.round(1)
+      if not Enum.empty?(module_coverage) do
+        total_coverage =
+          Enum.reduce(module_coverage, 0, fn cov, acc -> acc + cov["coverage_pct"] end)
+
+        (total_coverage / length(module_coverage)) |> Float.round(1)
       else
         0.0
       end

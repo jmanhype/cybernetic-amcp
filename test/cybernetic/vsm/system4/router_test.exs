@@ -1,7 +1,7 @@
 defmodule Cybernetic.VSM.System4.RouterTest do
   use ExUnit.Case, async: true
 
-  alias Cybernetic.VSM.System4.{Router, Episode}
+  alias Cybernetic.VSM.System4.{Episode, Router}
 
   describe "select_chain/2" do
     test "routes policy review to anthropic, openai and ollama" do

@@ -274,7 +274,7 @@ defmodule Cybernetic.Security.AuthHardeningTest do
     # Other suites' sessions may coexist in the shared tables; the bar
     # is that the failed refresh changes the session set not at all.
     sessions_before = Sessions.list()
-    assert length(sessions_before) >= 1
+    assert not Enum.empty?(sessions_before)
 
     # The dead-user case: the refresh token's user_id is absent from
     # the user store.

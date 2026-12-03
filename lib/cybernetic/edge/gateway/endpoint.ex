@@ -12,7 +12,7 @@ defmodule Cybernetic.Edge.Gateway.Endpoint do
     same_site: "Lax"
   ]
 
-  socket "/live", Phoenix.LiveView.Socket, websocket: [connect_info: [session: @session_options]]
+  socket("/live", Phoenix.LiveView.Socket, websocket: [connect_info: [session: @session_options]])
 
   # TLS 1.3 enforcement for production
   if Application.compile_env(:cybernetic, :enforce_tls) do

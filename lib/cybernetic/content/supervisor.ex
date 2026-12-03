@@ -14,9 +14,9 @@ defmodule Cybernetic.Content.Supervisor do
 
   require Logger
 
-  alias Cybernetic.Content.SemanticContainer
-  alias Cybernetic.Content.Pipeline.Ingest, as: IngestPipeline
   alias Cybernetic.Content.Buckets.CBCP
+  alias Cybernetic.Content.Pipeline.Ingest, as: IngestPipeline
+  alias Cybernetic.Content.SemanticContainer
 
   @doc "Start the Content supervisor"
   @spec start_link(keyword()) :: Supervisor.on_start()

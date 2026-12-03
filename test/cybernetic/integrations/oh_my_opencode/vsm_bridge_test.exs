@@ -95,10 +95,11 @@ defmodule Cybernetic.Integrations.OhMyOpencode.VSMBridgeTest do
       result = GenServer.call(name, :status)
 
       # Status may be {:ok, map} or just a map
-      status = case result do
-        {:ok, s} -> s
-        s when is_map(s) -> s
-      end
+      status =
+        case result do
+          {:ok, s} -> s
+          s when is_map(s) -> s
+        end
 
       assert is_map(status)
       assert Map.has_key?(status, :tenant_id)
@@ -136,11 +137,12 @@ defmodule Cybernetic.Integrations.OhMyOpencode.VSMBridgeTest do
       tenant = "sync_config_#{:erlang.unique_integer([:positive])}"
       name = :"vsm_bridge_sync_#{:erlang.unique_integer([:positive])}"
 
-      {:ok, pid} = VSMBridge.start_link(
-        tenant_id: tenant,
-        name: name,
-        sync_interval_ms: 10_000
-      )
+      {:ok, pid} =
+        VSMBridge.start_link(
+          tenant_id: tenant,
+          name: name,
+          sync_interval_ms: 10_000
+        )
 
       {:ok, status} = GenServer.call(name, :status)
       assert status.sync_interval_ms == 10_000

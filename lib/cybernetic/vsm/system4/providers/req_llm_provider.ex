@@ -178,7 +178,9 @@ defmodule Cybernetic.VSM.System4.Providers.ReqLLMProvider do
     {system_content, clean_messages} = prepare_messages(messages)
     payload = build_anthropic_payload(config.model, system_content, clean_messages, opts)
 
-    Logger.debug("ReqLLMProvider: Direct Z.AI call to #{config.base_url} with model #{config.model}")
+    Logger.debug(
+      "ReqLLMProvider: Direct Z.AI call to #{config.base_url} with model #{config.model}"
+    )
 
     http_request(config.base_url, headers, payload, config.model)
   end

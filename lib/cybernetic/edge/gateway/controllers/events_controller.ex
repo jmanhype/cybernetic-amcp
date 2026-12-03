@@ -313,7 +313,6 @@ defmodule Cybernetic.Edge.Gateway.EventsController do
   # The ETS table is owned by SSESupervisor for stability across request processes.
   # In production, consider using Redis for distributed deployments.
 
-
   @spec check_connection_limit(String.t() | nil) :: :ok | {:error, :limit_exceeded}
   defp check_connection_limit(nil), do: :ok
 
@@ -387,7 +386,7 @@ defmodule Cybernetic.Edge.Gateway.EventsController do
   # Events are matched if:
   # 1. Event tenant_id is "__global__" - explicitly broadcast to all
   # 2. Event tenant_id matches connection tenant_id exactly
-  # 
+  #
   # SECURITY: In production, events without tenant_id are dropped (fail-closed)
   # to prevent accidental cross-tenant leakage. Use "__global__" for broadcasts.
   @spec event_matches_tenant?(map(), String.t() | nil) :: boolean()
@@ -398,18 +397,16 @@ defmodule Cybernetic.Edge.Gateway.EventsController do
     case {event_tenant, conn_tenant_id, env} do
       # Explicit global broadcast - always allowed
       {"__global__", _, _} -> true
-      
       # Event tenant matches connection tenant - allowed
       {tenant, tenant, _} when is_binary(tenant) -> true
-      
       # In dev/test: missing tenant_id on event OR connection = broadcast
       {nil, _, env} when env in [:dev, :test] -> true
       {_, nil, env} when env in [:dev, :test] -> true
-      
       # In production: fail-closed - drop events without explicit tenant match
       _ -> false
     end
   end
+
   # Configuration helpers
 
   @spec trust_proxy?() :: boolean()

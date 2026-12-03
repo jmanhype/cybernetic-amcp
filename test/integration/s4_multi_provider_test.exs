@@ -9,7 +9,7 @@ defmodule Cybernetic.Integration.S4MultiProviderTest do
   use ExUnit.Case, async: false
 
   alias Cybernetic.VSM.System4.{Episode, Router, Service}
-  alias Cybernetic.VSM.System4.Providers.{Anthropic, OpenAI, Ollama}
+  alias Cybernetic.VSM.System4.Providers.{Anthropic, Ollama, OpenAI}
   alias Cybernetic.VSM.System3.RateLimiter
   alias Cybernetic.VSM.System5.SOPShim
 
@@ -394,7 +394,7 @@ defmodule Cybernetic.Integration.S4MultiProviderTest do
       # Cleanup
       :telemetry.detach("s4_test_handler_#{inspect(ref)}")
 
-      assert length(received_events) > 0
+      assert not Enum.empty?(received_events)
     end
   end
 

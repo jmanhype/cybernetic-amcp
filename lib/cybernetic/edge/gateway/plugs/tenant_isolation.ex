@@ -49,6 +49,7 @@ defmodule Cybernetic.Edge.Gateway.Plugs.TenantIsolation do
         Logger.warning("TenantIsolation: invalid assigned tenant_id format",
           tenant_preview: String.slice(to_string(tenant_id), 0, 20)
         )
+
         reject(conn, 400, "invalid_tenant", "Invalid tenant ID format")
 
       # Reject if x-tenant-id header is present but malformed
@@ -61,6 +62,7 @@ defmodule Cybernetic.Edge.Gateway.Plugs.TenantIsolation do
           requested: inspect(rt),
           authenticated_tenant: tenant_id
         )
+
         reject(conn, 403, "forbidden", "Tenant mismatch")
 
       true ->
@@ -80,11 +82,14 @@ defmodule Cybernetic.Edge.Gateway.Plugs.TenantIsolation do
         if valid_tenant_id?(tenant) do
           {:ok, tenant}
         else
-          Logger.warning("TenantIsolation: invalid tenant ID format in header", 
-            tenant_preview: String.slice(tenant, 0, 20))
+          Logger.warning("TenantIsolation: invalid tenant ID format in header",
+            tenant_preview: String.slice(tenant, 0, 20)
+          )
+
           {:error, :invalid_format}
         end
-      _ -> 
+
+      _ ->
         :none
     end
   end

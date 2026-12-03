@@ -1,8 +1,8 @@
 defmodule Cybernetic.Security.JWTTest do
   use ExUnit.Case, async: false
 
-  alias Cybernetic.Security.JWT
   alias Cybernetic.Security.JWKSCache
+  alias Cybernetic.Security.JWT
 
   # Test HS256 secret for signing test tokens
   @test_secret "test-secret-at-least-32-characters-long"

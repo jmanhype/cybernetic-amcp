@@ -69,8 +69,8 @@ defmodule Mix.Tasks.Cyb.Trace do
   """
 
   alias Cybernetic.Archeology.DynamicCollector
-  alias Cybernetic.Archeology.TrafficGenerator
   alias Cybernetic.Archeology.MockPublisher
+  alias Cybernetic.Archeology.TrafficGenerator
 
   @default_duration 5
   @default_output "dynamic-traces.json"
@@ -98,6 +98,7 @@ defmodule Mix.Tasks.Cyb.Trace do
     case Process.whereis(Cybernetic.Core.Transport.AMQP.Publisher) do
       nil ->
         IO.write("   Starting MockPublisher... ")
+
         case MockPublisher.start_link() do
           {:ok, _pid} ->
             IO.puts("✓")
@@ -134,6 +135,7 @@ defmodule Mix.Tasks.Cyb.Trace do
 
     # Export traces
     IO.write("\n💾 Exporting traces... ")
+
     case DynamicCollector.stop_and_export(output) do
       :ok ->
         IO.puts("✓")

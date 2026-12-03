@@ -1,4 +1,5 @@
 defmodule Cybernetic.Plugin.Registry do
+  @moduledoc "GenServer registry of loaded plugins."
   use GenServer
 
   def start_link(_), do: GenServer.start_link(__MODULE__, %{}, name: __MODULE__)

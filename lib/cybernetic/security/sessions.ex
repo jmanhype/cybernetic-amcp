@@ -79,7 +79,8 @@ defmodule Cybernetic.Security.Sessions do
   Stores the session in ETS and returns the JWT and refresh token.
   """
   @spec create(map(), String.t(), String.t(), String.t() | nil) :: session()
-  def create(user, jwt, refresh_token, tenant_id) when is_map(user) and is_binary(jwt) and is_binary(refresh_token) do
+  def create(user, jwt, refresh_token, tenant_id)
+      when is_map(user) and is_binary(jwt) and is_binary(refresh_token) do
     session = %{
       user_id: user.id,
       username: user.username,
@@ -144,7 +145,8 @@ defmodule Cybernetic.Security.Sessions do
   @doc """
   Look up a refresh token and return the associated user_id and tenant_id.
   """
-  @spec lookup_refresh_token(String.t()) :: {:ok, {String.t(), String.t() | nil}} | {:error, :not_found}
+  @spec lookup_refresh_token(String.t()) ::
+          {:ok, {String.t(), String.t() | nil}} | {:error, :not_found}
   def lookup_refresh_token(refresh_token) when is_binary(refresh_token) do
     case :ets.lookup(@refresh_table, refresh_token) do
       [{^refresh_token, {user_id, tenant_id}}] ->
@@ -240,7 +242,7 @@ defmodule Cybernetic.Security.Sessions do
     end)
 
     # Delete from expiry index using range delete
-    if length(expired) > 0 do
+    if not Enum.empty?(expired) do
       :ets.select_delete(
         @expiry_table,
         [{{{:"$1", :_}, :_}, [{:"=<", :"$1", now_unix}], [true]}]

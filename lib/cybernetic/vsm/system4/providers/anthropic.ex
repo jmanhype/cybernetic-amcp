@@ -75,7 +75,7 @@ defmodule Cybernetic.VSM.System4.Providers.Anthropic do
     }
   end
 
-  # 3-arity version for tests with provider/context  
+  # 3-arity version for tests with provider/context
   def analyze_episode(_provider, episode, context_or_opts) when is_map(context_or_opts) do
     analyze_episode(episode, [])
   end

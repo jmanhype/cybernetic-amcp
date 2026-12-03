@@ -62,20 +62,20 @@ defmodule Cybernetic.Schemas.Capability.Manifest do
 
   @doc "Schema for the capability_manifests table"
   schema "capability_manifests" do
-    field :name, :string
-    field :version, :string
-    field :description, :string
-    field :type, :string
-    field :input_schema, :map, default: %{}
-    field :output_schema, :map, default: %{}
-    field :constraints, :map, default: %{}
-    field :cost, :map, default: %{}
-    field :endpoint, :map
-    field :tags, {:array, :string}, default: []
-    field :status, :string, default: "active"
-    field :provider, :string
+    field(:name, :string)
+    field(:version, :string)
+    field(:description, :string)
+    field(:type, :string)
+    field(:input_schema, :map, default: %{})
+    field(:output_schema, :map, default: %{})
+    field(:constraints, :map, default: %{})
+    field(:cost, :map, default: %{})
+    field(:endpoint, :map)
+    field(:tags, {:array, :string}, default: [])
+    field(:status, :string, default: "active")
+    field(:provider, :string)
 
-    belongs_to :tenant, Tenant
+    belongs_to(:tenant, Tenant)
 
     timestamps(type: :utc_datetime)
   end

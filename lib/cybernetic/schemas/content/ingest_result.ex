@@ -28,12 +28,12 @@ defmodule Cybernetic.Schemas.Content.IngestResult do
         }
 
   schema "ingest_results" do
-    field :tenant_id, :string
-    field :status, :string
-    field :container_id, :string
-    field :bytes_ingested, :integer, default: 0
-    field :error, :string
-    field :duration_ms, :integer, default: 0
+    field(:tenant_id, :string)
+    field(:status, :string)
+    field(:container_id, :string)
+    field(:bytes_ingested, :integer, default: 0)
+    field(:error, :string)
+    field(:duration_ms, :integer, default: 0)
 
     timestamps()
   end
@@ -42,7 +42,15 @@ defmodule Cybernetic.Schemas.Content.IngestResult do
   @spec changeset(t(), map()) :: Ecto.Changeset.t()
   def changeset(result, attrs) do
     result
-    |> cast(attrs, [:id, :tenant_id, :status, :container_id, :bytes_ingested, :error, :duration_ms])
+    |> cast(attrs, [
+      :id,
+      :tenant_id,
+      :status,
+      :container_id,
+      :bytes_ingested,
+      :error,
+      :duration_ms
+    ])
     |> validate_required([:id, :tenant_id, :status])
     |> validate_inclusion(:status, ["success", "failed", "skipped"])
   end

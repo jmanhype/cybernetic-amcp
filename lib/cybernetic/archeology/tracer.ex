@@ -17,7 +17,10 @@ defmodule Cybernetic.Archeology.Tracer do
   @doc """
   Generates execution traces for all entry points.
   """
-  @spec trace_all([Cybernetic.Archeology.EntryPoints.entry_point()], Cybernetic.Archeology.Catalog.catalog()) :: [trace()]
+  @spec trace_all(
+          [Cybernetic.Archeology.EntryPoints.entry_point()],
+          Cybernetic.Archeology.Catalog.catalog()
+        ) :: [trace()]
   def trace_all(entry_points, catalog) do
     Logger.debug("Generating traces for #{length(entry_points)} entry points...")
 
@@ -30,9 +33,14 @@ defmodule Cybernetic.Archeology.Tracer do
   @doc """
   Generates an execution trace for a single entry point.
   """
-  @spec trace(Cybernetic.Archeology.EntryPoints.entry_point(), Cybernetic.Archeology.Catalog.catalog()) :: trace()
+  @spec trace(
+          Cybernetic.Archeology.EntryPoints.entry_point(),
+          Cybernetic.Archeology.Catalog.catalog()
+        ) :: trace()
   def trace(entry_point, catalog) do
-    Logger.debug("Tracing entry point: #{entry_point.type} #{entry_point.module}.#{entry_point.function}/#{entry_point.arity}")
+    Logger.debug(
+      "Tracing entry point: #{entry_point.type} #{entry_point.module}.#{entry_point.function}/#{entry_point.arity}"
+    )
 
     # Start DFS from the entry point function
     start_fn_ref = %{
@@ -92,7 +100,9 @@ defmodule Cybernetic.Archeology.Tracer do
     # Maximum trace depth to prevent infinite recursion
     # This can be configured via environment variable
     case System.get_env("ARCHAEOLOGY_MAX_DEPTH") do
-      nil -> 50
+      nil ->
+        50
+
       depth ->
         case Integer.parse(depth) do
           {n, ""} -> n

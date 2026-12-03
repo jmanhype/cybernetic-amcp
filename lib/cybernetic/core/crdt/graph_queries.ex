@@ -10,6 +10,7 @@ defmodule Cybernetic.Core.CRDT.GraphQueries do
   @max_depth 10
 
   defmodule Query do
+    @moduledoc "Struct describing a CRDT graph query."
     @type t :: %__MODULE__{
             id: String.t(),
             type: atom(),
@@ -22,6 +23,7 @@ defmodule Cybernetic.Core.CRDT.GraphQueries do
   end
 
   defmodule Result do
+    @moduledoc "Struct holding the result of a CRDT graph query."
     @type t :: %__MODULE__{
             query_id: String.t(),
             success: boolean(),

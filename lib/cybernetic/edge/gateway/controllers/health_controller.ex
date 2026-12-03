@@ -42,11 +42,12 @@ defmodule Cybernetic.Edge.Gateway.HealthController do
 
     confidence = calculate_confidence(vsm_healthy, resilience_status, infra_healthy)
 
-    overall_status = cond do
-      confidence >= 90 -> "healthy"
-      confidence >= 70 -> "degraded"
-      true -> "critical"
-    end
+    overall_status =
+      cond do
+        confidence >= 90 -> "healthy"
+        confidence >= 70 -> "degraded"
+        true -> "critical"
+      end
 
     conn
     |> put_status(:ok)
@@ -89,7 +90,8 @@ defmodule Cybernetic.Edge.Gateway.HealthController do
     conn
     |> put_status(:ok)
     |> json(%{
-      status: if(resilience_status.telegram_agent.status == :healthy, do: "healthy", else: "degraded"),
+      status:
+        if(resilience_status.telegram_agent.status == :healthy, do: "healthy", else: "degraded"),
       telegram_agent: resilience_status.telegram_agent,
       circuit_breakers: resilience_status.circuit_breakers,
       timestamp: DateTime.utc_now() |> DateTime.to_iso8601()
@@ -100,60 +102,73 @@ defmodule Cybernetic.Edge.Gateway.HealthController do
 
   defp get_vsm_status do
     Enum.map(@vsm_systems, fn {key, module, name} ->
-      status = case Process.whereis(module) do
-        nil -> %{status: :down, pid: nil, name: name}
-        pid when is_pid(pid) ->
-          if Process.alive?(pid) do
-            %{status: :healthy, pid: inspect(pid), name: name}
-          else
-            %{status: :unhealthy, pid: inspect(pid), name: name}
-          end
-      end
+      status =
+        case Process.whereis(module) do
+          nil ->
+            %{status: :down, pid: nil, name: name}
+
+          pid when is_pid(pid) ->
+            if Process.alive?(pid) do
+              %{status: :healthy, pid: inspect(pid), name: name}
+            else
+              %{status: :unhealthy, pid: inspect(pid), name: name}
+            end
+        end
+
       {key, status}
     end)
   end
 
   defp get_resilience_status do
-    telegram_status = case Process.whereis(Cybernetic.VSM.System1.Agents.TelegramAgent) do
-      nil -> %{status: :down, polling: false, last_success: nil}
-      pid when is_pid(pid) ->
-        if Process.alive?(pid) do
-          # Try to get state info
-          state = try do
-            :sys.get_state(pid, 1000)
-          catch
-            _, _ -> %{}
+    telegram_status =
+      case Process.whereis(Cybernetic.VSM.System1.Agents.TelegramAgent) do
+        nil ->
+          %{status: :down, polling: false, last_success: nil}
+
+        pid when is_pid(pid) ->
+          if Process.alive?(pid) do
+            # Try to get state info
+            state =
+              try do
+                :sys.get_state(pid, 1000)
+              catch
+                _, _ -> %{}
+              end
+
+            last_success = Map.get(state, :last_poll_success)
+            polling_failures = Map.get(state, :polling_failures, 0)
+
+            formatted_last_success =
+              case last_success do
+                nil -> nil
+                %DateTime{} = dt -> DateTime.to_iso8601(dt)
+                unix when is_integer(unix) -> DateTime.from_unix!(unix) |> DateTime.to_iso8601()
+                _ -> nil
+              end
+
+            %{
+              status: :healthy,
+              polling: true,
+              last_success: formatted_last_success,
+              polling_failures: polling_failures
+            }
+          else
+            %{status: :unhealthy, polling: false, last_success: nil}
           end
-
-          last_success = Map.get(state, :last_poll_success)
-          polling_failures = Map.get(state, :polling_failures, 0)
-
-          formatted_last_success = case last_success do
-            nil -> nil
-            %DateTime{} = dt -> DateTime.to_iso8601(dt)
-            unix when is_integer(unix) -> DateTime.from_unix!(unix) |> DateTime.to_iso8601()
-            _ -> nil
-          end
-
-          %{
-            status: :healthy,
-            polling: true,
-            last_success: formatted_last_success,
-            polling_failures: polling_failures
-          }
-        else
-          %{status: :unhealthy, polling: false, last_success: nil}
-        end
-    end
-
-    circuit_breaker_status = try do
-      case Cybernetic.Core.Resilience.CircuitBreakerAlerts.get_alert_status() do
-        %{active_alerts: alerts} -> %{active_alerts: alerts, status: if(alerts == 0, do: :healthy, else: :degraded)}
-        _ -> %{active_alerts: 0, status: :unknown}
       end
-    catch
-      _, _ -> %{active_alerts: 0, status: :not_available}
-    end
+
+    circuit_breaker_status =
+      try do
+        case Cybernetic.Core.Resilience.CircuitBreakerAlerts.get_alert_status() do
+          %{active_alerts: alerts} ->
+            %{active_alerts: alerts, status: if(alerts == 0, do: :healthy, else: :degraded)}
+
+          _ ->
+            %{active_alerts: 0, status: :unknown}
+        end
+      catch
+        _, _ -> %{active_alerts: 0, status: :not_available}
+      end
 
     %{
       telegram_agent: telegram_status,
@@ -182,13 +197,17 @@ defmodule Cybernetic.Edge.Gateway.HealthController do
     try do
       case Redix.start_link(redis_url) do
         {:ok, conn} ->
-          result = case Redix.command(conn, ["PING"]) do
-            {:ok, "PONG"} -> :healthy
-            _ -> :unhealthy
-          end
+          result =
+            case Redix.command(conn, ["PING"]) do
+              {:ok, "PONG"} -> :healthy
+              _ -> :unhealthy
+            end
+
           Redix.stop(conn)
           result
-        {:error, _} -> :down
+
+        {:error, _} ->
+          :down
       end
     catch
       _, _ -> :down
@@ -209,11 +228,12 @@ defmodule Cybernetic.Edge.Gateway.HealthController do
   defp calculate_confidence(vsm_healthy, resilience_status, infra_healthy) do
     vsm_score = vsm_healthy / 5 * 100
 
-    resilience_score = case resilience_status.telegram_agent.status do
-      :healthy -> 100
-      :unhealthy -> 50
-      _ -> 0
-    end
+    resilience_score =
+      case resilience_status.telegram_agent.status do
+        :healthy -> 100
+        :unhealthy -> 50
+        _ -> 0
+      end
 
     infra_score = infra_healthy / 3 * 100
 
@@ -223,11 +243,12 @@ defmodule Cybernetic.Edge.Gateway.HealthController do
 
   defp format_vsm_status(vsm_status) do
     Enum.into(vsm_status, %{}, fn {key, status} ->
-      {key, %{
-        name: status.name,
-        status: to_string(status.status),
-        pid: status.pid
-      }}
+      {key,
+       %{
+         name: status.name,
+         status: to_string(status.status),
+         pid: status.pid
+       }}
     end)
   end
 

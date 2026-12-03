@@ -2,8 +2,8 @@ defmodule Cybernetic.Property.MessageNormalizePropTest do
   use ExUnit.Case
   use ExUnitProperties
 
-  alias Cybernetic.Transport.Message
   alias Cybernetic.Core.Security.NonceBloom
+  alias Cybernetic.Transport.Message
 
   # Helper to generate serializable terms (no references, PIDs, etc)
   defp serializable_term do

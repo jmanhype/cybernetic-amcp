@@ -22,7 +22,7 @@ defmodule Cybernetic.Integration.DynamicTracingTest do
       Process.sleep(50)
 
       traces = DynamicCollector.get_traces()
-      assert length(traces) > 0
+      assert not Enum.empty?(traces)
 
       # Find trace with S1 handler
       s1_trace =
@@ -52,7 +52,7 @@ defmodule Cybernetic.Integration.DynamicTracingTest do
       Process.sleep(100)
 
       traces = DynamicCollector.get_traces()
-      assert length(traces) > 0
+      assert not Enum.empty?(traces)
 
       # Check that all systems are represented
       modules_found =
@@ -147,7 +147,7 @@ defmodule Cybernetic.Integration.DynamicTracingTest do
         end)
 
       # At least one trace should span multiple systems
-      assert length(multi_system_traces) > 0
+      assert not Enum.empty?(multi_system_traces)
 
       DynamicCollector.stop()
     end
@@ -171,7 +171,7 @@ defmodule Cybernetic.Integration.DynamicTracingTest do
           end)
         end)
 
-      assert length(http_traces) > 0
+      assert not Enum.empty?(http_traces)
 
       DynamicCollector.stop()
     end
@@ -186,7 +186,7 @@ defmodule Cybernetic.Integration.DynamicTracingTest do
       traces = DynamicCollector.get_traces()
 
       # Should have traces from all VSM systems
-      assert length(traces) > 0
+      assert not Enum.empty?(traces)
 
       # Check for multiple operation types
       operations =
@@ -231,7 +231,7 @@ defmodule Cybernetic.Integration.DynamicTracingTest do
       traces = data["traces"]
       assert is_list(traces)
 
-      if length(traces) > 0 do
+      if not Enum.empty?(traces) do
         trace = List.first(traces)
 
         # Trace fields
@@ -247,7 +247,7 @@ defmodule Cybernetic.Integration.DynamicTracingTest do
         end
 
         # Check individual span structure
-        if length(trace["spans"]) > 0 do
+        if not Enum.empty?(trace["spans"]) do
           span = List.first(trace["spans"])
 
           assert Map.has_key?(span, "trace_id")

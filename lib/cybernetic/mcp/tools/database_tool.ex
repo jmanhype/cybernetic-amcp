@@ -11,8 +11,8 @@ defmodule Cybernetic.MCP.Tools.DatabaseTool do
 
   @behaviour Cybernetic.MCP.Tool
 
-  alias Cybernetic.Security.AuthManager
   alias Cybernetic.Repo
+  alias Cybernetic.Security.AuthManager
   require Logger
 
   # Configuration from runtime.exs
