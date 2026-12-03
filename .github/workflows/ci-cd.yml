@@ -106,7 +106,13 @@ jobs:
           AMQP_URL: amqp://test:test@localhost:5672
           DATABASE_URL: postgres://postgres:cybernetic_password@localhost:5432/cybernetic_test
           REDIS_URL: redis://localhost:6379
-        run: mix coveralls.html
+        # --trace, like the test step: it forces serial execution.
+        # Without it this step re-ran the suite in parallel under
+        # cover instrumentation and the Ecto sandbox pool starved —
+        # 44 setup checkouts dropped from the queue after ~2 s in
+        # modules that pass serially. Verified locally that the
+        # flag is forwarded to the test task and HTML is produced.
+        run: mix coveralls.html --trace
       
       - name: Upload coverage reports
         uses: actions/upload-artifact@v4
