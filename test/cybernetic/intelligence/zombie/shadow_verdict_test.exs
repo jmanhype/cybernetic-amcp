@@ -164,13 +164,21 @@ defmodule Cybernetic.Intelligence.Zombie.ShadowVerdictTest do
     # First progress event arms the reason; silence after it is evidence.
     Detector.report_progress(fixture, %{}, server: :p5_b1_arming)
 
-    # The detector ticks every 50 ms against a 200 ms progress
-    # horizon, so the marking is due in ~250 ms — but under
-    # full-suite load the detector process can be starved well
-    # past the 3 s default window (observed failing on the
-    # PR #87 runner while passing in isolation). These two polls
-    # get 15 s: what is asserted is unchanged, only the tolerance
-    # for scheduler starvation.
+    # Suspend the fixture so its heartbeats stop while the verdict
+    # state is observed. A heartbeat resurrects a zombie registrant
+    # to :healthy (the no_heartbeat recovery path), so a live
+    # heartbeating fixture oscillates :zombie <-> :healthy at the
+    # 50 ms cadence and a get_status poll can miss every zombie
+    # window when the detector processes queued casts in bursts
+    # under full-suite load (observed on the PR #87 runner: the
+    # fixture was marked — the audit verdict lands — yet no poll
+    # sample ever caught the state). Suspended, no heartbeat can
+    # resurrect it; the heartbeat horizon is 60 s, far beyond this
+    # test, so the verdict that fires is the armed no_progress
+    # reason at its 200 ms horizon. The polls keep a 15 s window
+    # for scheduler starvation under load.
+    :sys.suspend(fixture)
+
     assert eventually(
              fn ->
                match?(
@@ -192,6 +200,7 @@ defmodule Cybernetic.Intelligence.Zombie.ShadowVerdictTest do
              15_000
            )
 
+    :sys.resume(fixture)
     GenServer.stop(fixture)
   end
 
