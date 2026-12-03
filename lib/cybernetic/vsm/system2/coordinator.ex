@@ -111,13 +111,67 @@ defmodule Cybernetic.VSM.System2.Coordinator do
 
     meta = Keyword.get(opts, :meta, %{})
 
-    # Process the message through the message handler
-    Cybernetic.VSM.System2.MessageHandler.handle_message(operation, message, meta)
+    if operation == "coordinate" do
+      dispatch_coordinate_in_process(message, meta, state)
+    else
+      # Process the message through the message handler
+      Cybernetic.VSM.System2.MessageHandler.handle_message(operation, message, meta)
 
-    {:noreply, state}
+      {:noreply, state}
+    end
+  end
+
+  # Q-34: the "coordinate" operation is dispatched in-process, so
+  # the handler's allocation must not go through reserve_slot/1 —
+  # a GenServer.call from this process to itself is an exit that
+  # terminates the Coordinator. Instead, precompute the ordered
+  # allocation outcomes by folding the handler's own lane
+  # derivation through allocate_slot/2 on live state, and inject
+  # them into the handler. If the handler returns {:error, _}
+  # after grants were committed to the working state, roll the
+  # grants back out with release discipline before replying; if
+  # the handler exits, no rollback is needed — the callback's
+  # exit discards the uninstalled state with the incarnation.
+  defp dispatch_coordinate_in_process(message, meta, state) do
+    lanes = Cybernetic.VSM.System2.MessageHandler.coordination_lanes(message)
+
+    {allocations, new_state} =
+      Enum.map_reduce(lanes, state, fn lane, acc_state ->
+        {outcome, next_state} = allocate_slot(acc_state, lane)
+        {{lane, outcome}, next_state}
+      end)
+
+    case Cybernetic.VSM.System2.MessageHandler.handle_message("coordinate", message, meta,
+           allocations: allocations
+         ) do
+      {:error, _reason} -> {:noreply, rollback_allocations(new_state, allocations)}
+      _other -> {:noreply, new_state}
+    end
+  end
+
+  defp rollback_allocations(state, allocations) do
+    Enum.reduce(allocations, state, fn
+      {lane, :ok}, acc_state ->
+        slots = Map.update(acc_state.resource_slots, lane, 0, fn s -> max(s - 1, 0) end)
+        %{acc_state | resource_slots: slots}
+
+      {_lane, _outcome}, acc_state ->
+        acc_state
+    end)
   end
 
   def handle_call({:reserve_slot, topic}, _from, state) do
+    {outcome, new_state} = allocate_slot(state, topic)
+    {:reply, outcome, new_state}
+  end
+
+  # The one allocation core (Q-34): owns the s2.reserve_slot OTEL
+  # span, both telemetry emits, the slot_reserved / backpressure
+  # OTEL events, the slot increment, and the wait_since updates of
+  # both branches. Called by the handle_call delegate above and by
+  # the transport cast's coordinate clause — never through a
+  # GenServer.call from the Coordinator to itself.
+  defp allocate_slot(state, topic) do
     # Start OTEL span for reserve operation
     OTEL.with_span "s2.reserve_slot", %{"coordinator.topic" => topic} do
       start_time = System.monotonic_time(:nanosecond)
@@ -153,7 +207,7 @@ defmodule Cybernetic.VSM.System2.Coordinator do
         )
 
         OTEL.add_event("slot_reserved", %{"topic" => topic, "slot" => current + 1})
-        {:reply, :ok, new_state}
+        {:ok, new_state}
       else
         # Update wait time if not already waiting
         new_state =
@@ -178,7 +232,7 @@ defmodule Cybernetic.VSM.System2.Coordinator do
         )
 
         OTEL.add_event("backpressure", %{"topic" => topic, "reason" => "max_slots_reached"})
-        {:reply, :backpressure, new_state}
+        {:backpressure, new_state}
       end
     end
   end

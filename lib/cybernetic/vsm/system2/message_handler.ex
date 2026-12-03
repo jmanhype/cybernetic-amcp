@@ -6,6 +6,24 @@ defmodule Cybernetic.VSM.System2.MessageHandler do
   require Logger
 
   def handle_message(operation, payload, meta) do
+    handle_message(operation, payload, meta, [])
+  end
+
+  @doc """
+  Handle a message with build-time options (Q-34).
+
+  The `:allocations` option carries an ordered outcome list
+  `[{lane, :ok | :backpressure}]` precomputed by the Coordinator
+  inside its own transport cast. When present, the `"coordinate"`
+  operation consumes those outcomes in order instead of calling
+  `Coordinator.reserve_slot/1` — the injected path contains no
+  `reserve_slot/1` call in any form, and a lane requested beyond
+  the list's end is a logged `:backpressure` denial, never a
+  fallback to the fatal call. When the option is absent, behaviour
+  is exactly `handle_message/3`.
+  """
+  @spec handle_message(String.t(), map(), map(), keyword()) :: :ok | {:error, term()}
+  def handle_message(operation, payload, meta, opts) do
     # Wrap in telemetry span for dynamic tracing
     :telemetry.span(
       [:cybernetic, :archeology, :span],
@@ -13,20 +31,20 @@ defmodule Cybernetic.VSM.System2.MessageHandler do
       fn ->
         Logger.debug("System2 received #{operation}: #{inspect(payload)}")
 
-        result = do_handle_message(operation, payload, meta)
+        result = do_handle_message(operation, payload, meta, opts)
 
         {result, %{payload_size: byte_size(inspect(payload))}}
       end
     )
   end
 
-  defp do_handle_message(operation, payload, meta) do
+  defp do_handle_message(operation, payload, meta, opts) do
     case operation do
       "coordination" ->
         handle_coordination(payload, meta)
 
       "coordinate" ->
-        handle_coordinate(payload, meta)
+        handle_coordinate(payload, meta, opts)
 
       "coordination_complete" ->
         handle_coordination_complete(payload, meta)
@@ -71,11 +89,11 @@ defmodule Cybernetic.VSM.System2.MessageHandler do
     end
   end
 
-  defp handle_coordinate(payload, meta) do
+  defp handle_coordinate(payload, meta, opts \\ []) do
     Logger.info("System2: Coordinating systems - #{inspect(payload)}")
 
     # Process coordination and forward intelligence to S4
-    coordination_result = coordinate_operation(payload, meta)
+    coordination_result = coordinate_operation(payload, meta, opts)
 
     # Create intelligence signal for S4
     forward_to_intelligence(payload, meta, coordination_result)
@@ -162,18 +180,38 @@ defmodule Cybernetic.VSM.System2.MessageHandler do
     :ok
   end
 
+  # The S2 handler's only publisher of "*.coordination" routing
+  # keys (Q-34, §5 of the design). Self-addressed targets — any
+  # target whose first dot-segment is "s2", the segment the
+  # transports route by — are outside this function's codomain:
+  # they are dropped and logged, for any input, on any payload,
+  # from any caller, so no execution of this handler can enqueue
+  # the follow-up message a self-republication loop would need.
   defp coordinate_systems(systems, payload, meta) do
     _action = Map.get(payload, "action", "coordinate")
 
     Enum.each(systems, fn system ->
-      Cybernetic.Transport.Behaviour.publish(
-        "cyb.commands",
-        "#{system}.coordination",
-        Map.put(payload, "coordinator", "system2"),
-        source: :system2,
-        meta: meta
-      )
+      if self_addressed?(system) do
+        Logger.warning(
+          "System2: dropping self-addressed coordination target #{inspect(system)} (s2 cannot coordinate with itself)"
+        )
+      else
+        Cybernetic.Transport.Behaviour.publish(
+          "cyb.commands",
+          "#{system}.coordination",
+          Map.put(payload, "coordinator", "system2"),
+          source: :system2,
+          meta: meta
+        )
+      end
     end)
+  end
+
+  defp self_addressed?(system) do
+    system
+    |> to_string()
+    |> String.split(".")
+    |> hd() == "s2"
   end
 
   defp respond_with_status(status, meta) do
@@ -192,7 +230,7 @@ defmodule Cybernetic.VSM.System2.MessageHandler do
     end
   end
 
-  defp coordinate_operation(payload, _meta) do
+  defp coordinate_operation(payload, _meta, opts \\ []) do
     # Real coordination: reserve an actual processing slot per target
     # lane from the System2 Coordinator (which owns slot accounting,
     # priorities and aging). The result is derived from the payload
@@ -203,7 +241,12 @@ defmodule Cybernetic.VSM.System2.MessageHandler do
         generate_coordination_id()
 
     lanes = coordination_lanes(payload)
-    {allocated, denied, coordinator_available?} = allocate_lanes(lanes)
+
+    {allocated, denied, coordinator_available?} =
+      case Keyword.fetch(opts, :allocations) do
+        {:ok, allocations} -> consume_allocations(lanes, allocations)
+        :error -> allocate_lanes(lanes)
+      end
 
     status =
       cond do
@@ -226,9 +269,18 @@ defmodule Cybernetic.VSM.System2.MessageHandler do
     result
   end
 
-  # The lanes a coordination request applies to: its target systems,
-  # or a single lane named by topic/source when none are specified.
-  defp coordination_lanes(payload) do
+  @doc """
+  The lanes a coordination request applies to: its target systems,
+  or a single lane named by topic/source when none are specified.
+
+  Public (Q-34) because the Coordinator's transport cast calls this
+  same derivation on the same payload to precompute allocations —
+  there is one derivation, shared by both sides, so the two cannot
+  drift. The list preserves duplicates and order: `["s1", "s1"]`
+  is two allocation events.
+  """
+  @spec coordination_lanes(map()) :: [String.t()]
+  def coordination_lanes(payload) do
     systems =
       Map.get(payload, "target_systems") || Map.get(payload, :target_systems) ||
         Map.get(payload, "systems") || Map.get(payload, :systems)
@@ -247,6 +299,40 @@ defmodule Cybernetic.VSM.System2.MessageHandler do
             "default"
         ]
     end
+  end
+
+  # Consume precomputed allocation outcomes in order (Q-34
+  # injected path). One outcome is popped from the head per lane
+  # derived above. This path never calls Coordinator.reserve_slot/1:
+  # a lane beyond the list's end, or a head entry naming a
+  # different lane, is a logged :backpressure denial.
+  defp consume_allocations(lanes, allocations) do
+    {allocated, denied, _remaining} =
+      Enum.reduce(lanes, {[], [], allocations}, fn lane, {acc_allocated, acc_denied, remaining} ->
+        case remaining do
+          [{^lane, :ok} | rest] ->
+            {[lane | acc_allocated], acc_denied, rest}
+
+          [{^lane, :backpressure} | rest] ->
+            {acc_allocated, [lane | acc_denied], rest}
+
+          [{other_lane, _outcome} | _rest] ->
+            Logger.error(
+              "System2: precomputed allocation lane mismatch: expected #{inspect(lane)}, head is #{inspect(other_lane)}; denying"
+            )
+
+            {acc_allocated, [lane | acc_denied], remaining}
+
+          [] ->
+            Logger.error(
+              "System2: precomputed allocations exhausted at lane #{inspect(lane)}; denying"
+            )
+
+            {acc_allocated, [lane | acc_denied], []}
+        end
+      end)
+
+    {Enum.reverse(allocated), Enum.reverse(denied), true}
   end
 
   defp allocate_lanes(lanes) do
