@@ -1,47 +1,156 @@
 defmodule Cybernetic.VSM.Recursive.Supervisor do
   @moduledoc """
   Recursive VSM — spawns and manages child VSM instances at
-  depth 1 (Phase 5 §5; structural, not a roadmap item: a child
-  exposes no spawn API of its own).
+  depth 1 (structural, not a roadmap item: a child exposes no
+  spawn API of its own).
 
-  Phase 5 repair record: as found, `spawn_child/2` could never
-  succeed — it passed the string child_id as a Supervisor
-  `name:` (WC probe P3: `{:error, {:bad_return_value, ...}}`
-  naming the invalid name). Children are now named through a
-  dedicated `Cybernetic.VSM.Recursive.Registry` (started beside
-  the DynamicSupervisor under this plain Supervisor) via
-  `{:via, Registry, {registry, {child_id, role}}}` tuples; no
-  atoms are minted from child ids.
+  Reshaped by Q-46 (2026-12-03) to the adopted recursion spec —
+  Jay's ruling, in his own words: *"System one embeds its own
+  sub systems 3 4 5."* A child unit IS a System 1; it embeds
+  its own 3 (control) and 5 (policy). It embeds no S1 (it is
+  the operation) and no S2 (coordination is a between-units
+  function, exercised by the parent level). The pre-Q-46 shape
+  — MiniS1–MiniS5 replica children governed from above by a
+  ResourceGovernor — is deleted.
+
+  Naming history: children were originally unspawnable (the
+  string child_id was passed as a Supervisor `name:`); Phase 5
+  named them through the dedicated
+  `Cybernetic.VSM.Recursive.Registry` via
+  `{:via, Registry, {registry, {child_id, role}}}` tuples, and
+  that substrate survives unchanged. No atoms are minted from
+  child ids. Registered roles are now exactly
+  `:root | :s3 | :s5`.
+
+  ## Authority — who decides what, and where it is enforced
+
+  - **Grant.** The parent proposes a child's founding terms
+    (purpose, policy bindings, limits); the child's own S5
+    validates them at start and can refuse them
+    (`{:error, :grant_refused, reason}` — no child starts).
+    Purpose is required: it is the unit's binding answer to
+    what it is for, and the `resource` identity of every
+    policy evaluation.
+  - **Amendment.** `scale_child/2` is a verdict-carrying
+    protocol, not a write: the child's S5 adopts or refuses
+    (`:exceeds_ceiling`, `:below_current_usage`,
+    `:child_terminating`). Adoption means *in force* — the
+    operative bounds are pushed to the child's S3 and acked
+    before the reply is sent. The child may also tighten its
+    own envelope unilaterally (`ChildS5.tighten/2`); it may
+    only narrow, never widen past its grant.
+  - **Admission.** Work enters a child only through
+    `ChildS3.admit/2`: authorization by the child's S5 first,
+    then the valve (gate, rate window, live worker occupancy),
+    then the task start — the only task-start call on a child's
+    Task.Supervisor in the tree. The `:task_sup` via-name is
+    retired; the Task.Supervisor is reached by pid.
+  - **Termination.** A child ends itself on its own S3's
+    verdict (4th consecutive memory violation): it sends an
+    asynchronous self-stop request to
+    `Cybernetic.VSM.Recursive.Lifecycle` and never blocks on
+    its own tree's death. Lifecycle — outside every child's
+    tree, the directory's single writer — executes the
+    termination and writes the confirmation record *after* the
+    death. Parent override exists for enumerated causes only
+    (`:operator_kill`, `:policy_directive`); there is no
+    quota-driven parent kill path. First termination request
+    wins; the loser is recorded as a `:termination_conflict`.
 
   ## What is actually enforced / measured / absent
 
-  - **Workers — enforced.** Each child's MiniS1 Task.Supervisor
-    carries `max_children: quotas.workers`; the platform
-    refuses work beyond it.
-  - **Memory — enforced, on the child's own subtree.** The
-    ResourceGovernor measures the child's process subtree
-    (never `:erlang.memory(:total)` — the pre-Phase-5 governor
-    compared the whole VM against a child's quota, a self-kill
-    aimed at the wrong quantity) and counts CONSECUTIVE
-    violations; on the 4th consecutive violation it records
-    `:child_terminated` in the audit log and terminates the
-    child. Every violation is recorded as `:quota_violation`.
-  - **Rate — measured at a real seam.** MiniS2's `submit/2` is
-    a sliding-window (1 s) counter; submissions beyond
-    `quotas.rate_limit` in the window are refused with
-    `{:error, :rate_limited}`. Callers that never call
-    `submit/2` are not governed — the seam is the contract.
+  - **Embedded 3 (ChildS3) — real.** Measures the child's own
+    process subtree (set-based walk: every process counted
+    once — the pre-Q-46 governor counted every nested
+    supervisor twice), counts CONSECUTIVE violations of the
+    memory bound, closes the admission gate at the 1st
+    violation, reopens it at the first clean sample, and
+    requests self-stop at the 4th. It is also the admission
+    valve: sliding-window (1 s) rate refusals
+    (`{:error, :rate_limited}`) and worker refusals against
+    LIVE occupancy (`{:error, :worker_limit}`).
+  - **Embedded 5 (ChildS5) — real.** Holds the envelope;
+    validates grants; decides amendments; authorizes work
+    admission on two legs — the parent leg
+    (`Pipeline.evaluate/3` over the child's bound policies,
+    default-deny; a bound policy with no active version is a
+    deny, `:policy_error`) and the envelope leg (the unit must
+    not already stand outside its envelope). Both legs must
+    allow. With no bound policy the decision is the envelope
+    leg's alone and is recorded `basis: :envelope_only`.
+    `read_active/1` is an inspection read of the active policy
+    artifact — present-tense per read; it decides nothing.
+  - **Embedded 4 — ABSENT (spec-unmet).** No ChildS4 exists
+    and no `:s4` role is registered. There is no consumer for
+    a per-child intelligence output and no outcome flow
+    through children for one to consume; a digest nobody is
+    required to act on would be reporting wearing the name.
+    Revival condition: when work actually flows through
+    children, a later design gives 4 its job — first candidate,
+    forecasting envelope breach from the child's own trend for
+    a named consumer required to act on the forecast.
+  - **Workers — enforced at the valve.** The operative bound
+    lives in ChildS3 and is enforced against live occupancy,
+    so an adopted amendment moves it on a running child; a
+    reduction below occupancy refuses admissions and kills no
+    running task. The Task.Supervisor's own `max_children` is
+    set to the constitutional ceiling (100) as a backstop,
+    not the operative bound.
+  - **Memory — enforced by measurement.** The envelope is
+    enforced against the supervision subtree's memory, counted
+    once per process. Work started around the valve still
+    counts against the child's memory and can still end the
+    child. Coverage limit: processes a task spawns *unlinked*
+    are outside the supervision tree and outside the
+    measurement.
+  - **The valve's claim, scoped.** No named or supported path
+    around the valve exists in the tree, and the resource
+    consequences of any bypass are measured and enforced.
+    Inside one BEAM VM there is no capability security: a
+    process that discovers a child pid can call it. "Control"
+    is claimed for admission-through-the-API and for memory —
+    the two things mechanized — and for nothing else.
   - **CPU share — absent, by ruling.** `cpu_share` was struck
-    in Phase 5: it was validated, stored, and never enforced
-    or measured by anything. There is no CPU quota.
+    in Phase 5: validated, stored, never enforced or measured.
+    There is no CPU quota.
+  - **Audit durability — stated plainly.** Records a child
+    writes about itself (`:quota_violation`,
+    `:amendment_refused`, `:amendment_adopted`,
+    `:envelope_tightened`, the `:child_terminated` intent) are
+    best-effort witnessing — `Audit.Log.record/2` is a
+    fire-and-forget cast. The records the claims rest on —
+    termination confirmations (`:child_terminated_confirmed`,
+    `:child_died`) — are written by Lifecycle, a survivor
+    process, after the death.
   - **Metrics — real or absent.** `get_child_metrics/1` reads
-    the governor's own state (last subtree measurement,
-    violation count), the MiniS2 window count, the
-    Task.Supervisor's active count, and child uptime. The
-    pre-Phase-5 random-number metrics are gone.
+    ChildS3's own state (last subtree measurement, violation
+    count, gate state, admissions in window, live occupancy)
+    and ChildS5's envelope. `submissions_in_window` counts
+    admissions through the valve. Fields are nil when the
+    child (or the measured process) is gone.
+  - **Amendments are in-memory.** An adopted amendment or a
+    local tightening lives in ChildS5/ChildS3 state; a
+    whole-unit restart (`:one_for_all`) reverts the unit to
+    its grant envelope. The parent keeps no copy to re-push
+    (the `:vsm_quotas` table is gone by design), so a
+    restart narrows a widened child back to its grant —
+    recorded here as a known limit.
+  - **Termination-outcome memory is capped.** Lifecycle
+    remembers the last 64 termination outcomes; a repeated
+    termination request older than that answers
+    `:not_found` instead of the recorded
+    `:termination_conflict`.
   """
   use Supervisor
   require Logger
+
+  # Full-path aliases (no brace expansion): the Q-19
+  # phantom-reference bar regex-reads a brace prefix as a
+  # referenced name, and the bare namespace prefix is not
+  # a module.
+  alias Cybernetic.VSM.Recursive.ChildS3
+  alias Cybernetic.VSM.Recursive.ChildS5
+  alias Cybernetic.VSM.Recursive.Lifecycle
 
   # The dedicated registry's name (an atom, not a module —
   # Elixir's built-in Registry runs under it).
@@ -60,18 +169,18 @@ defmodule Cybernetic.VSM.Recursive.Supervisor do
 
   @impl true
   def init(_opts) do
-    # Track all child VSMs in ETS for quota enforcement. The
-    # tables stay here, in the DynamicSupervisor-hosting
-    # supervisor's init (Phase 5 §5.1: the pre-dissolution
-    # StateKeeper justification — a claimed second ETS crash on
-    # restart — was refuted by execution in the WC pass; the
-    # tables die with their owner and are recreated here).
+    # The directory table lives here, in the
+    # DynamicSupervisor-hosting supervisor's init (the tables
+    # die with their owner and are recreated here). Its single
+    # WRITER is Lifecycle. The pre-Q-46 `:vsm_quotas` table is
+    # deleted outright: limits live in the child (its S5 holds
+    # the envelope); the parent keeps no copy.
     :ets.new(:vsm_children, [:set, :public, :named_table])
-    :ets.new(:vsm_quotas, [:set, :public, :named_table])
 
     children = [
       {Elixir.Registry, keys: :unique, name: @registry_name},
-      {DynamicSupervisor, strategy: :one_for_one, name: Cybernetic.VSM.Recursive.DynamicSup}
+      {DynamicSupervisor, strategy: :one_for_one, name: Cybernetic.VSM.Recursive.DynamicSup},
+      {Lifecycle, []}
     ]
 
     Supervisor.init(children, strategy: :one_for_one)
@@ -80,7 +189,7 @@ defmodule Cybernetic.VSM.Recursive.Supervisor do
   @doc """
   The via tuple naming a process of a child VSM:
   `{:via, Registry, {registry, {child_id, role}}}` where role
-  is `:root | :governor | :s1 | :s2 | :s3 | :s4 | :s5 | :task_sup`.
+  is `:root | :s3 | :s5`.
   """
   @spec via(String.t(), atom()) :: {:via, module(), {module(), {String.t(), atom()}}}
   def via(child_id, role) do
@@ -97,209 +206,294 @@ defmodule Cybernetic.VSM.Recursive.Supervisor do
   end
 
   @doc """
-  Spawn a child VSM with specified quotas and configuration.
+  Spawn a child VSM under a grant.
+
+  The grant is `%{purpose, policies, limits}` assembled from
+  `spec` and `limits`: `spec.purpose` is REQUIRED (a grant
+  with no purpose binding is refused), `spec.policies` is the
+  list of parent policy ids bound to the child, and `limits`
+  merges over the default quotas (`workers`, `rate_limit`,
+  `memory_mb`).
 
   ## Options (in `spec`)
-    * `:purpose` - Operational purpose (e.g., "edge_processing")
-    * `:policies` - Initial S5 policies to inherit
-    * `:governor_check_interval_ms` - Governor measurement
+    * `:purpose` - Operational purpose (required)
+    * `:policies` - Policy ids bound to the child (list)
+    * `:governor_check_interval_ms` - ChildS3 measurement
       cadence (default 5_000; a test seam)
 
-  `limits` merges over the default quotas
-  (`workers`, `rate_limit`, `memory_mb`; see the moduledoc
-  for what is enforced, measured, and absent).
-
-  Returns `{:ok, pid, child_id}`.
+  Returns `{:ok, pid, child_id}`,
+  `{:error, :grant_refused, reason}` when the grant fails
+  validation (parent-side or by the child's own S5 at start),
+  or `{:error, :max_children_reached}` when the live-child
+  ceiling (10) is reached.
   """
   def spawn_child(spec, limits \\ %{}) do
-    child_id = generate_child_id()
-    quotas = Map.merge(@default_quotas, limits)
+    grant = %{
+      purpose: Map.get(spec, :purpose),
+      policies: normalize_policies(Map.get(spec, :policies)),
+      limits: Map.merge(@default_quotas, limits)
+    }
 
-    case validate_quotas(quotas) do
+    case ChildS5.validate_grant(grant) do
       :ok ->
-        child_spec = build_child_spec(child_id, spec, quotas)
+        do_spawn(spec, grant)
+
+      {:error, reason} ->
+        Logger.warning("Grant refused: #{inspect(reason)}")
+        {:error, :grant_refused, reason}
+    end
+  end
+
+  defp do_spawn(spec, grant) do
+    case Lifecycle.admit_spawn() do
+      :ok ->
+        child_id = generate_child_id()
+        child_spec = build_child_spec(child_id, spec, grant)
 
         case DynamicSupervisor.start_child(
                Cybernetic.VSM.Recursive.DynamicSup,
                child_spec
              ) do
           {:ok, pid} ->
-            register_child(child_id, pid, quotas, spec)
+            :ok = Lifecycle.register(child_id, pid, grant.purpose)
 
             :telemetry.execute(
               [:cybernetic, :vsm, :recursive, :spawned],
               %{count: 1},
-              %{child_id: child_id, purpose: Map.get(spec, :purpose, "unknown")}
+              %{child_id: child_id, purpose: grant.purpose}
             )
 
-            Logger.info("Spawned child VSM #{child_id} with quotas: #{inspect(quotas)}")
+            Logger.info("Spawned child VSM #{child_id} under grant: #{inspect(grant)}")
             {:ok, pid, child_id}
 
           {:error, reason} = error ->
+            Lifecycle.release()
             Logger.error("Failed to spawn child VSM: #{inspect(reason)}")
-            error
+
+            case extract_grant_refusal(reason) do
+              {:grant_refused, refusal} -> {:error, :grant_refused, refusal}
+              nil -> error
+            end
         end
 
-      {:error, reason} = error ->
-        Logger.warning("Quota validation failed: #{inspect(reason)}")
+      {:error, :max_children_reached} = error ->
         error
     end
   end
 
   @doc """
-  Terminate a child VSM and reclaim its resources.
+  Terminate a child VSM. `kill_child/1` is termination for
+  cause `:operator_kill`; `kill_child/2` takes the cause
+  explicitly (`:operator_kill | :policy_directive` — the only
+  override causes that exist; there is no quota-driven parent
+  kill path).
+
+  Returns `:ok`, `{:error, :not_found}` for an unknown child,
+  or `{:error, :termination_conflict}` when a termination for
+  this child already won (the conflict is recorded by
+  Lifecycle, with winner and loser named).
   """
-  def kill_child(child_id) do
-    case :ets.lookup(:vsm_children, child_id) do
-      [{^child_id, pid, _quotas, _spec}] ->
-        DynamicSupervisor.terminate_child(Cybernetic.VSM.Recursive.DynamicSup, pid)
+  def kill_child(child_id), do: kill_child(child_id, :operator_kill)
 
-        :ets.delete(:vsm_children, child_id)
-        :ets.delete(:vsm_quotas, child_id)
-
+  def kill_child(child_id, cause) when cause in [:operator_kill, :policy_directive] do
+    case Lifecycle.request_stop(child_id, cause) do
+      :ok ->
         :telemetry.execute(
           [:cybernetic, :vsm, :recursive, :terminated],
           %{count: 1},
           %{child_id: child_id}
         )
 
-        Logger.info("Terminated child VSM #{child_id}")
+        Logger.info("Terminated child VSM #{child_id} (#{cause})")
         :ok
 
-      [] ->
-        {:error, :not_found}
+      {:error, _reason} = error ->
+        error
     end
   end
 
   @doc """
-  Scale a child VSM by adjusting its quotas.
+  Propose an amendment to a child's envelope.
+
+  The child's S5 decides: adoption returns `{:ok, envelope}`
+  and means the new bounds are IN FORCE (pushed to the
+  child's S3 and acked before the reply). Refusal returns
+  `{:error, :amendment_refused, reason}` with reason
+  `:exceeds_ceiling | :below_current_usage | :invalid_bounds`
+  and the envelope unchanged. A child that is terminating (or
+  already terminated) answers `{:error, :child_terminating}`;
+  an unknown child answers `{:error, :not_found}`. The
+  amendment path never consults the spawn ceiling.
   """
-  def scale_child(child_id, new_quotas) do
-    case :ets.lookup(:vsm_children, child_id) do
-      [{^child_id, _pid, old_quotas, _spec}] ->
-        merged_quotas = Map.merge(old_quotas, new_quotas)
+  def scale_child(child_id, new_bounds) do
+    case Lifecycle.child_state(child_id) do
+      :live ->
+        case whereis(child_id, :s5) do
+          nil ->
+            {:error, :child_terminating}
 
-        case validate_quotas(merged_quotas) do
-          :ok ->
-            :ets.update_element(:vsm_children, child_id, {3, merged_quotas})
-            :ets.insert(:vsm_quotas, {child_id, merged_quotas})
+          s5 ->
+            try do
+              case ChildS5.amend(s5, new_bounds) do
+                {:ok, envelope, previous, _child_id} ->
+                  push_bounds(child_id, envelope, previous)
 
-            case whereis(child_id, :governor) do
-              nil -> :ok
-              governor -> send(governor, {:quota_update, merged_quotas})
+                other ->
+                  other
+              end
+            catch
+              :exit, _ -> {:error, :child_terminating}
             end
-
-            :telemetry.execute(
-              [:cybernetic, :vsm, :recursive, :scaled],
-              %{count: 1},
-              %{child_id: child_id, old_quotas: old_quotas, new_quotas: merged_quotas}
-            )
-
-            Logger.info(
-              "Scaled child VSM #{child_id}: #{inspect(old_quotas)} -> #{inspect(merged_quotas)}"
-            )
-
-            :ok
-
-          error ->
-            error
         end
 
-      [] ->
+      :terminating ->
+        {:error, :child_terminating}
+
+      :terminated ->
+        {:error, :child_terminating}
+
+      :unknown ->
         {:error, :not_found}
     end
   end
 
+  # Adoption is completed here, by a caller that sits in
+  # neither organ's loop: ChildS5 adopts locally and never
+  # calls ChildS3 (ChildS3 calls ChildS5 synchronously in
+  # authorize/2 — a synchronous S5→S3 call from inside the
+  # amendment would close a deadlock cycle). This function
+  # pushes the adopted bounds into ChildS3 and returns only
+  # after the ack, so {:ok, envelope} from scale_child/2
+  # still means IN FORCE. If ChildS3 refuses the push
+  # because termination has begun, ChildS5 restores the
+  # prior envelope and the amendment is answered
+  # {:error, :child_terminating} — the §3.2 serialization
+  # outcome, reached without the cycle.
+  defp push_bounds(child_id, envelope, previous) do
+    case whereis(child_id, :s3) do
+      nil ->
+        {:error, :child_terminating}
+
+      s3 ->
+        try do
+          case ChildS3.set_bounds(s3, envelope) do
+            :ok ->
+              {:ok, envelope}
+
+            {:error, :child_terminating} ->
+              s5 = whereis(child_id, :s5)
+              if s5, do: ChildS5.restore(s5, previous, :child_terminating)
+              {:error, :child_terminating}
+          end
+        catch
+          :exit, _ -> {:error, :child_terminating}
+        end
+    end
+  end
+
   @doc """
-  List all active child VSMs with their quotas and metrics.
+  List all registered child VSMs with their purpose, envelope
+  and metrics. The directory is Lifecycle's; rows exist only
+  for live children (every death path removes its row).
   """
   def list_children do
     :ets.tab2list(:vsm_children)
-    |> Enum.map(fn {id, pid, quotas, spec} ->
+    |> Enum.map(fn {id, pid, purpose} ->
       %{
         id: id,
         pid: pid,
         alive: Process.alive?(pid),
-        quotas: quotas,
-        purpose: Map.get(spec, :purpose, "unknown"),
+        purpose: purpose,
+        envelope: child_envelope(id),
         metrics: get_child_metrics(id)
       }
     end)
   end
 
   @doc """
-  Real metrics for a child VSM, read from the governor's own
-  state and the child's live processes: last measured subtree
-  memory, consecutive violation count, MiniS2 submissions in
-  the current 1 s window, Task.Supervisor active count, and
-  uptime. Fields are nil when the child (or the measured
-  process) is gone.
+  Real metrics for a child VSM, read from the child's own
+  processes: ChildS3's last measured subtree memory,
+  consecutive violation count, gate state, admissions in the
+  current 1 s window, live worker occupancy and operative
+  worker bound, plus ChildS5's envelope and uptime. Fields
+  are nil when the child (or the measured process) is gone.
   """
   def get_child_metrics(child_id) do
-    governor_state =
-      case whereis(child_id, :governor) do
+    s3_state =
+      case whereis(child_id, :s3) do
         nil ->
           nil
 
-        governor ->
+        s3 ->
           try do
-            Cybernetic.VSM.Recursive.ResourceGovernor.metrics(governor)
+            ChildS3.metrics(s3)
           catch
             :exit, _ -> nil
           end
       end
 
     %{
-      memory_used_mb: governor_state && governor_state.memory_mb,
-      quota_violations: governor_state && governor_state.violations,
-      submissions_in_window:
-        case whereis(child_id, :s2) do
-          nil ->
-            nil
-
-          s2 ->
-            try do
-              Cybernetic.VSM.Recursive.MiniS2.window_count(s2)
-            catch
-              :exit, _ -> nil
-            end
-        end,
-      workers_active:
-        case whereis(child_id, :task_sup) do
-          nil -> nil
-          task_sup -> Supervisor.count_children(task_sup).active
-        end,
+      memory_used_mb: s3_state && s3_state.memory_mb,
+      quota_violations: s3_state && s3_state.violations,
+      gate_open: s3_state && s3_state.gate_open,
+      submissions_in_window: s3_state && s3_state.submissions_in_window,
+      workers_active: s3_state && s3_state.workers_active,
+      worker_bound: s3_state && s3_state.bounds.workers,
+      envelope: child_envelope(child_id),
       uptime_seconds:
-        governor_state &&
-          div(System.monotonic_time(:millisecond) - governor_state.started_at_ms, 1000)
+        s3_state &&
+          div(System.monotonic_time(:millisecond) - s3_state.started_at_ms, 1000)
     }
   end
 
   # Private functions
 
+  defp child_envelope(child_id) do
+    case whereis(child_id, :s5) do
+      nil ->
+        nil
+
+      s5 ->
+        try do
+          ChildS5.metrics(s5).envelope
+        catch
+          :exit, _ -> nil
+        end
+    end
+  end
+
   defp generate_child_id do
     "vsm_child_#{:erlang.unique_integer([:positive])}"
   end
 
-  defp validate_quotas(quotas) do
-    total_children = :ets.info(:vsm_children, :size)
+  defp normalize_policies(nil), do: []
+  defp normalize_policies(policies) when is_list(policies), do: policies
+  defp normalize_policies(policies) when is_map(policies), do: Map.keys(policies)
+  defp normalize_policies(other), do: other
 
-    cond do
-      quotas.workers > 100 ->
-        {:error, :workers_exceed_limit}
+  # A child-side grant refusal surfaces from the failed start
+  # as a nested supervisor error; extract the refusal reason.
+  defp extract_grant_refusal({:grant_refused, reason}), do: {:grant_refused, reason}
 
-      quotas.memory_mb > 2048 ->
-        {:error, :memory_exceed_limit}
-
-      total_children >= 10 ->
-        {:error, :max_children_reached}
-
-      true ->
-        :ok
-    end
+  defp extract_grant_refusal(term) when is_tuple(term) do
+    term
+    |> Tuple.to_list()
+    |> Enum.find_value(&extract_grant_refusal/1)
   end
 
-  defp build_child_spec(child_id, spec, quotas) do
+  defp extract_grant_refusal(term) when is_list(term) do
+    Enum.find_value(term, &extract_grant_refusal/1)
+  end
+
+  defp extract_grant_refusal(term) when is_map(term) do
+    term
+    |> Map.values()
+    |> Enum.find_value(&extract_grant_refusal/1)
+  end
+
+  defp extract_grant_refusal(_term), do: nil
+
+  defp build_child_spec(child_id, spec, grant) do
     %{
       id: child_id,
       start:
@@ -308,8 +502,7 @@ defmodule Cybernetic.VSM.Recursive.Supervisor do
            [
              name: via(child_id, :root),
              child_id: child_id,
-             quotas: quotas,
-             parent: self(),
+             grant: grant,
              spec: spec,
              governor_check_interval_ms: Map.get(spec, :governor_check_interval_ms, 5_000)
            ]
@@ -318,24 +511,339 @@ defmodule Cybernetic.VSM.Recursive.Supervisor do
       type: :supervisor
     }
   end
+end
 
-  defp register_child(child_id, pid, quotas, spec) do
-    :ets.insert(:vsm_children, {child_id, pid, quotas, spec})
-    :ets.insert(:vsm_quotas, {child_id, quotas})
+defmodule Cybernetic.VSM.Recursive.Lifecycle do
+  @moduledoc """
+  The Recursive subtree's lifecycle registrar: a GenServer
+  started by `Cybernetic.VSM.Recursive.Supervisor` alongside
+  the Registry and the DynamicSupervisor. It is outside every
+  child's tree and survives every child death.
+
+  Lifecycle is the single writer of the `:vsm_children`
+  directory and the only process that terminates children:
+
+  - **Spawn admission.** `admit_spawn/0` counts live
+    registrations plus reserved slots inside this one process,
+    so the live-child ceiling (10) cannot be raced by
+    concurrent spawns. A caller that crashes between
+    `admit_spawn/0` and `register/3` can leak one reserved
+    slot until Lifecycle restarts — bounded and disclosed.
+  - **Registration.** `register/3` inserts the directory row
+    and monitors the child's root pid.
+  - **Termination.** Self-stop (a cast from the child's S3)
+    and parent override (`request_stop/2`) serialize here:
+    the first request wins and executes
+    `DynamicSupervisor.terminate_child/2` synchronously from
+    outside the tree; the directory row is deleted; the
+    confirmation (`:child_terminated_confirmed`, with the
+    cause) is written by this survivor process after the
+    death. A later request against the same id is recorded as
+    `:termination_conflict` (winner and loser named) and
+    answered with that outcome — never a crash, never silence.
+  - **Crash cleanup.** A monitor DOWN Lifecycle did not
+    initiate removes the row and records `:child_died`. Every
+    death path — self-stop, override, operator kill, crash —
+    ends with the directory row gone.
+  - **Own restart.** If Lifecycle itself restarts, `init/1`
+    rebuilds its rows from the `:vsm_children` table (owned
+    by the parent supervisor, which outlives it) and
+    re-monitors every live root, so children stay governed
+    across the registrar's own failure.
+  """
+  use GenServer
+  require Logger
+
+  alias Cybernetic.Audit.Log
+
+  @max_children 10
+  @recent_cap 64
+
+  # Client API
+
+  def start_link(opts) do
+    GenServer.start_link(__MODULE__, opts, name: __MODULE__)
+  end
+
+  @doc "Reserve a spawn slot against the live-child ceiling."
+  @spec admit_spawn() :: :ok | {:error, :max_children_reached}
+  def admit_spawn do
+    GenServer.call(__MODULE__, :admit_spawn)
+  end
+
+  @doc "Register a started child: directory row + root monitor."
+  @spec register(String.t(), pid(), term()) :: :ok
+  def register(child_id, root_pid, purpose) do
+    GenServer.call(__MODULE__, {:register, child_id, root_pid, purpose})
+  end
+
+  @doc "Release a reserved spawn slot (the start failed)."
+  @spec release() :: :ok
+  def release do
+    GenServer.call(__MODULE__, :release)
+  end
+
+  @doc """
+  Request termination of a child for an enumerated cause
+  (`:operator_kill | :policy_directive`). First request wins.
+  """
+  @spec request_stop(String.t(), atom()) ::
+          :ok | {:error, :not_found} | {:error, :termination_conflict}
+  def request_stop(child_id, cause) do
+    # Termination executes a full tree shutdown synchronously
+    # inside the call; the default 5 s timeout could expire
+    # in the CALLER while the termination completes and is
+    # recorded. 30 s covers a nested shutdown stack.
+    GenServer.call(__MODULE__, {:request_stop, child_id, cause}, 30_000)
+  end
+
+  @doc "Request a child's self-stop (cast from its own S3; never blocks the tree)."
+  @spec self_stop(String.t(), atom()) :: :ok
+  def self_stop(child_id, reason) do
+    GenServer.cast(__MODULE__, {:self_stop, child_id, reason})
+  end
+
+  @doc "The directory's view of a child: `:live | :terminating | :terminated | :unknown`."
+  @spec child_state(String.t()) :: :live | :terminating | :terminated | :unknown
+  def child_state(child_id) do
+    GenServer.call(__MODULE__, {:child_state, child_id})
+  end
+
+  # Server
+
+  @impl true
+  def init(_opts) do
+    # On a restart, rebuild the directory view from the ETS
+    # table (owned by Recursive.Supervisor; it survives this
+    # process) and re-monitor every live root: without this,
+    # a Lifecycle crash would orphan every live child —
+    # unkillable by id, uncleaned at death, and invisible to
+    # the ceiling count. A root that died while Lifecycle was
+    # down produces an immediate DOWN that cleans its row.
+    rows =
+      if :ets.info(:vsm_children) != :undefined do
+        Map.new(:ets.tab2list(:vsm_children), fn {child_id, pid, purpose} ->
+          {child_id, %{pid: pid, purpose: purpose, ref: Process.monitor(pid)}}
+        end)
+      else
+        %{}
+      end
+
+    {:ok, %{rows: rows, pending: 0, recent: []}}
+  end
+
+  @impl true
+  def handle_call(:admit_spawn, _from, state) do
+    if map_size(state.rows) + state.pending >= @max_children do
+      {:reply, {:error, :max_children_reached}, state}
+    else
+      {:reply, :ok, %{state | pending: state.pending + 1}}
+    end
+  end
+
+  def handle_call({:register, child_id, root_pid, purpose}, _from, state) do
+    ref = Process.monitor(root_pid)
+    :ets.insert(:vsm_children, {child_id, root_pid, purpose})
+
+    state = %{
+      state
+      | rows: Map.put(state.rows, child_id, %{pid: root_pid, purpose: purpose, ref: ref}),
+        pending: max(state.pending - 1, 0)
+    }
+
+    {:reply, :ok, state}
+  end
+
+  def handle_call(:release, _from, state) do
+    {:reply, :ok, %{state | pending: max(state.pending - 1, 0)}}
+  end
+
+  def handle_call({:request_stop, child_id, cause}, _from, state) do
+    cond do
+      Map.has_key?(state.rows, child_id) ->
+        {:reply, :ok, execute_termination(state, child_id, cause, nil)}
+
+      recent_outcome(state, child_id) != nil ->
+        case recent_outcome(state, child_id) do
+          {winner, :termination} ->
+            Log.record(:termination_conflict, %{
+              child_id: child_id,
+              winner: winner,
+              loser: cause
+            })
+
+            {:reply, {:error, :termination_conflict}, state}
+
+          {_cause, :crash} ->
+            # The child died on its own; there was no
+            # termination race to lose.
+            {:reply, {:error, :not_found}, state}
+        end
+
+      true ->
+        {:reply, {:error, :not_found}, state}
+    end
+  end
+
+  def handle_call({:child_state, child_id}, _from, state) do
+    reply =
+      cond do
+        Map.has_key?(state.rows, child_id) -> :live
+        match?({_cause, :termination}, recent_outcome(state, child_id)) -> :terminated
+        true -> :unknown
+      end
+
+    {:reply, reply, state}
+  end
+
+  @impl true
+  def handle_cast({:self_stop, child_id, reason}, state) do
+    cond do
+      Map.has_key?(state.rows, child_id) ->
+        {:noreply, execute_termination(state, child_id, :self_stop, reason)}
+
+      match?({_winner, :termination}, recent_outcome(state, child_id)) ->
+        {winner, :termination} = recent_outcome(state, child_id)
+
+        Log.record(:termination_conflict, %{
+          child_id: child_id,
+          winner: winner,
+          loser: :self_stop
+        })
+
+        {:noreply, state}
+
+      true ->
+        {:noreply, state}
+    end
+  end
+
+  @impl true
+  def handle_info({:DOWN, ref, :process, _pid, reason}, state) do
+    case Enum.find(state.rows, fn {_id, row} -> row.ref == ref end) do
+      {child_id, _row} ->
+        :ets.delete(:vsm_children, child_id)
+
+        Log.record(:child_died, %{
+          child_id: child_id,
+          reason: inspect(reason)
+        })
+
+        state = %{
+          state
+          | rows: Map.delete(state.rows, child_id),
+            recent: remember(state.recent, child_id, :child_died, :crash)
+        }
+
+        {:noreply, state}
+
+      nil ->
+        {:noreply, state}
+    end
+  end
+
+  def handle_info(_other, state), do: {:noreply, state}
+
+  # Terminate a child from outside its tree, delete its
+  # directory row, and record the outcome — in that order,
+  # from this survivor process. Termination executes
+  # synchronously inside the handler, so requests serialize
+  # on this process's mailbox: there is no in-flight state
+  # to track. If the child already died on its own (the
+  # DOWN is still queued), the outcome is recorded as a
+  # death, not attributed to the termination cause — the
+  # confirmation records are the load-bearing ones and
+  # their causes must be true.
+  defp execute_termination(state, child_id, cause, self_stop_reason) do
+    row = Map.fetch!(state.rows, child_id)
+
+    Process.demonitor(row.ref, [:flush])
+
+    outcome =
+      try do
+        DynamicSupervisor.terminate_child(Cybernetic.VSM.Recursive.DynamicSup, row.pid)
+      catch
+        :exit, _ -> {:error, :not_found}
+      end
+
+    :ets.delete(:vsm_children, child_id)
+
+    recent =
+      case outcome do
+        :ok ->
+          payload =
+            %{child_id: child_id, cause: cause}
+            |> then(fn p ->
+              if self_stop_reason, do: Map.put(p, :reason, self_stop_reason), else: p
+            end)
+
+          Log.record(:child_terminated_confirmed, payload)
+          Logger.info("Child VSM #{child_id} terminated (#{cause})")
+          remember(state.recent, child_id, cause, :termination)
+
+        {:error, :not_found} ->
+          Log.record(:child_died, %{
+            child_id: child_id,
+            reason: "already_dead_when_termination_executed"
+          })
+
+          remember(state.recent, child_id, :child_died, :crash)
+      end
+
+    %{state | rows: Map.delete(state.rows, child_id), recent: recent}
+  end
+
+  # The remembered outcome for a child: {cause, kind} with
+  # kind :termination | :crash, or nil. A crash is not a
+  # termination race and never produces a conflict.
+  defp recent_outcome(state, child_id) do
+    case List.keyfind(state.recent, child_id, 0) do
+      {^child_id, cause, kind} -> {cause, kind}
+      nil -> nil
+    end
+  end
+
+  defp remember(recent, child_id, cause, kind) do
+    [{child_id, cause, kind} | List.keydelete(recent, child_id, 0)]
+    |> Enum.take(@recent_cap)
   end
 end
 
 defmodule Cybernetic.VSM.Recursive.ChildVSM do
   @moduledoc """
-  A child VSM instance with its own S1-S5 systems, named
-  through the Recursive Registry by `{child_id, role}` via
-  tuples. Operates within parent-imposed quotas. Depth 1 is
-  structural: a ChildVSM exposes no spawn API.
+  A child VSM instance: a System 1 unit embedding its own
+  subsystems 3 (ChildS3, control) and 5 (ChildS5, policy) —
+  the adopted recursion spec (Q-46). There is no embedded S1
+  (the unit IS the operation; its operational capacity is the
+  Task.Supervisor) and no embedded S2 (coordination is a
+  between-units function of the parent level). There is no
+  embedded S4: intelligence is absent, recorded as spec-unmet
+  in the parent module's ledger.
+
+  Children, in start order:
+
+  1. `ChildS5` — validates the grant in its init; a refused
+     grant fails the whole start before anything else runs.
+  2. `ChildS3` — measurement, the violation ladder and gate,
+     and the admission valve.
+  3. `Task.Supervisor` — the unit's operational capacity,
+     unnamed (reached by pid through this root), with
+     `max_children` at the constitutional ceiling as a
+     backstop; the operative worker bound lives in ChildS3.
+
+  Strategy `:one_for_all`: a child's organs live and die
+  together — the death of any of them restarts the whole
+  unit, which under the spec is the unit failing as a unit.
+  Depth 1 is structural: a ChildVSM exposes no spawn API.
   """
   use Supervisor
   require Logger
 
   alias Cybernetic.VSM.Recursive.Supervisor, as: Recursive
+
+  # Constitutional ceiling for the Task.Supervisor backstop
+  # (the operative worker bound is ChildS3's, from the grant).
+  @worker_ceiling 100
 
   def start_link(opts) do
     name = Keyword.get(opts, :name)
@@ -345,104 +853,159 @@ defmodule Cybernetic.VSM.Recursive.ChildVSM do
   @impl true
   def init(opts) do
     child_id = Keyword.get(opts, :child_id)
-    quotas = Keyword.get(opts, :quotas)
-    spec = Keyword.get(opts, :spec, %{})
+    grant = Keyword.get(opts, :grant)
 
-    Logger.info("Initializing child VSM #{child_id} with quotas: #{inspect(quotas)}")
-
-    # Create isolated AMQP namespace for this child
-    amqp_namespace = "vsm.#{child_id}"
+    Logger.info("Initializing child VSM #{child_id} under grant: #{inspect(grant)}")
 
     children = [
-      # Resource governor enforces quotas on this child's own
-      # subtree (rooted here — self() is the ChildVSM pid).
-      {Cybernetic.VSM.Recursive.ResourceGovernor,
-       name: Recursive.via(child_id, :governor),
-       quotas: quotas,
+      # Embedded S5 — Policy. Validates the grant at start;
+      # holds the envelope; decides amendments and work
+      # authorization.
+      {Cybernetic.VSM.Recursive.ChildS5,
+       name: Recursive.via(child_id, :s5), child_id: child_id, grant: grant},
+
+      # Embedded S3 — Control. Measures the child's own
+      # subtree (rooted here — self() is the ChildVSM pid),
+      # runs the violation ladder and gate, and is the sole
+      # admission valve for work.
+      {Cybernetic.VSM.Recursive.ChildS3,
+       name: Recursive.via(child_id, :s3),
        child_id: child_id,
+       quotas: grant.limits,
        root_pid: self(),
        check_interval_ms: Keyword.get(opts, :governor_check_interval_ms, 5_000)},
 
-      # Mini S1 - Operational (worker quota enforced by the
-      # Task.Supervisor's max_children)
-      {Cybernetic.VSM.Recursive.MiniS1,
-       name: Recursive.via(child_id, :s1),
-       child_id: child_id,
-       max_workers: quotas.workers,
-       namespace: amqp_namespace},
-
-      # Mini S2 - Coordinator (rate measured at its submit seam)
-      {Cybernetic.VSM.Recursive.MiniS2,
-       name: Recursive.via(child_id, :s2),
-       rate_limit: quotas.rate_limit,
-       namespace: amqp_namespace},
-
-      # Mini S3 - Control
-      {Cybernetic.VSM.Recursive.MiniS3,
-       name: Recursive.via(child_id, :s3), namespace: amqp_namespace},
-
-      # Mini S4 - Intelligence (labelled placeholder, see its moduledoc)
-      {Cybernetic.VSM.Recursive.MiniS4,
-       name: Recursive.via(child_id, :s4), namespace: amqp_namespace},
-
-      # Mini S5 - Policy (reads the Phase 3 Pipeline at
-      # evaluation time; inherits nothing at spawn)
-      {Cybernetic.VSM.Recursive.MiniS5,
-       name: Recursive.via(child_id, :s5),
-       parent_policies: Map.get(spec, :policies, %{}),
-       namespace: amqp_namespace}
+      # Operational capacity — unnamed; reached by pid through
+      # this root's which_children. max_children is the
+      # constitutional ceiling as backstop only.
+      {Task.Supervisor, max_children: @worker_ceiling}
     ]
 
     Supervisor.init(children, strategy: :one_for_all)
   end
 end
 
-defmodule Cybernetic.VSM.Recursive.ResourceGovernor do
+defmodule Cybernetic.VSM.Recursive.ChildS3 do
   @moduledoc """
-  Enforces the memory quota for one child VSM, measured on the
-  child's own process subtree (Phase 5 §5.2).
+  The embedded 3 of a child VSM: control.
 
-  Each check walks the subtree rooted at the ChildVSM
-  supervisor (recursing only into children a supervisor reports
-  as `:supervisor` type) and sums `Process.info(pid, :memory)`.
-  A check above `quotas.memory_mb` is a violation; violations
-  count CONSECUTIVELY (a clean check resets the count — the
-  pre-Phase-5 cumulative count killed slow-leaking and
-  bursty-but-recovering children alike), and the 4th consecutive
-  violation terminates the child. Every violation is written to
-  the audit log as `:quota_violation`; the termination is
-  written as `:child_terminated` before it is requested.
+  Three instruments, all mechanized:
+
+  - **Measurement.** Every check walks the child's supervision
+    subtree (rooted at the ChildVSM) accumulating a SET of
+    pids — every process counted once — and sums
+    `Process.info(:memory)` over it. (The pre-Q-46 governor's
+    list walk counted every nested supervisor twice; bar (b)'s
+    enforcement fired on the inflated figure.) Coverage is
+    every process reachable by recursive
+    `Supervisor.which_children/1` from the root at the sample
+    instant; processes a task spawns unlinked are outside the
+    tree and outside coverage.
+  - **The violation ladder and gate.** A sample above the
+    memory bound is a violation; violations count
+    CONSECUTIVELY (a clean sample resets the count). The
+    admission gate closes at the 1st consecutive violation and
+    reopens at the first clean sample. At the 4th consecutive
+    violation S3 records its intent and sends an asynchronous
+    self-stop request to `Recursive.Lifecycle` — it never
+    blocks on its own tree's death.
+  - **The admission valve.** `admit/2` is the only path that
+    starts work in the child: ChildS5 authorization first,
+    then the valve — gate, sliding-window (1 s) rate, live
+    worker occupancy — then the task start, the only
+    task-start call on a child's Task.Supervisor in the tree.
+    The operative worker bound lives here (not in the
+    Task.Supervisor's init-fixed `max_children`), so an
+    adopted amendment moves it on a running child; a reduction
+    below occupancy refuses admissions and kills no task.
   """
   use GenServer
   require Logger
 
+  alias Cybernetic.Audit.Log
+  # Full-path aliases, as in Recursive.Supervisor above
+  # (the Q-19 phantom bar reads brace prefixes as names).
+  alias Cybernetic.VSM.Recursive.ChildS5
+  alias Cybernetic.VSM.Recursive.Lifecycle
+  alias Cybernetic.VSM.Recursive.Supervisor
+
   @kill_after_violations 4
+  @window_ms 1_000
+
+  # Client API
 
   def start_link(opts) do
     GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name))
   end
 
-  @doc "The governor's own measurement state (metrics source)."
-  @spec metrics(GenServer.server()) :: map()
-  def metrics(governor) do
-    GenServer.call(governor, :metrics)
+  @doc """
+  Admit work to the child through the valve.
+
+  `work` is a 0-arity function, started as a task on the
+  child's Task.Supervisor only after ChildS5 authorization
+  and the valve checks pass. The returned `Task.t()` is an
+  identity handle: the task is owned by ChildS3
+  (`async_nolink`), so a caller must NOT `Task.await/1` it —
+  results are observable through the work's own effects and
+  the child's metrics. Returns:
+
+  - `{:ok, task}` — admitted and started
+  - `{:deny, :parent_policy}` / `{:deny, :policy_error, reason}` /
+    `{:deny, :envelope, bound}` — ChildS5 authorization denied
+    (returned verbatim; no task exists)
+  - `{:error, :gate_closed}` — the violation gate is closed
+  - `{:error, :rate_limited}` — the 1 s window is full
+  - `{:error, :worker_limit}` — live occupancy is at the
+    operative worker bound
+  - `{:error, :invalid_work}` — `work` is not a 0-arity function
+  """
+  @spec admit(GenServer.server(), (-> term())) ::
+          {:ok, Task.t()}
+          | {:deny, atom()}
+          | {:deny, :policy_error, term()}
+          | {:deny, :envelope, atom()}
+          | {:error, atom()}
+  def admit(server, work) when is_function(work, 0) do
+    GenServer.call(server, {:admit, work})
   end
+
+  def admit(_server, _work), do: {:error, :invalid_work}
+
+  @doc "ChildS3's own state: measurement, ladder, gate, valve (metrics source)."
+  @spec metrics(GenServer.server()) :: map()
+  def metrics(server) do
+    GenServer.call(server, :metrics)
+  end
+
+  @doc """
+  Push adopted bounds into the valve (the amendment
+  protocol's in-force step). Refused with
+  `{:error, :child_terminating}` once this child's
+  termination has begun.
+  """
+  @spec set_bounds(GenServer.server(), map()) :: :ok | {:error, :child_terminating}
+  def set_bounds(server, bounds) do
+    GenServer.call(server, {:set_bounds, bounds})
+  end
+
+  # Server
 
   @impl true
   def init(opts) do
-    quotas = Keyword.get(opts, :quotas)
-    child_id = Keyword.get(opts, :child_id)
-
-    Process.send_after(self(), :check_resources, 1_000)
+    interval = Keyword.get(opts, :check_interval_ms, 5_000)
+    Process.send_after(self(), :check_resources, interval)
 
     {:ok,
      %{
-       quotas: quotas,
-       child_id: child_id,
+       bounds: Keyword.get(opts, :quotas),
+       child_id: Keyword.get(opts, :child_id),
        root_pid: Keyword.get(opts, :root_pid),
-       check_interval_ms: Keyword.get(opts, :check_interval_ms, 5_000),
+       check_interval_ms: interval,
        violations: 0,
        memory_mb: 0.0,
+       gate_open: true,
+       terminating: false,
+       submissions: [],
        started_at_ms: System.monotonic_time(:millisecond),
        last_check: System.monotonic_time(:millisecond)
      }}
@@ -450,15 +1013,54 @@ defmodule Cybernetic.VSM.Recursive.ResourceGovernor do
 
   @impl true
   def handle_call(:metrics, _from, state) do
-    {:reply, Map.take(state, [:memory_mb, :violations, :started_at_ms, :quotas]), state}
+    now = System.monotonic_time(:millisecond)
+    window = prune(state.submissions, now)
+
+    {:reply,
+     %{
+       memory_mb: state.memory_mb,
+       violations: state.violations,
+       gate_open: state.gate_open,
+       bounds: state.bounds,
+       submissions_in_window: length(window),
+       workers_active: active_count(state),
+       started_at_ms: state.started_at_ms
+     }, %{state | submissions: window}}
   end
 
-  def handle_call({:check_quota, :workers, requested}, _from, state) do
-    {:reply, requested <= state.quotas.workers, state}
+  def handle_call({:set_bounds, bounds}, _from, state) do
+    # The amendment push (orchestrated by the calling API —
+    # see Recursive.Supervisor.push_bounds/3): adoption is
+    # in force when this acks. Bounds are operative
+    # immediately; no running task is ever killed by a
+    # tightened bound. A push that arrives after this
+    # child's termination began is refused, so the proposer
+    # can restore the prior envelope and answer
+    # :child_terminating.
+    if state.terminating do
+      {:reply, {:error, :child_terminating}, state}
+    else
+      {:reply, :ok, %{state | bounds: bounds}}
+    end
   end
 
-  def handle_call({:check_quota, :rate, current_rate}, _from, state) do
-    {:reply, current_rate <= state.quotas.rate_limit, state}
+  def handle_call({:admit, work}, _from, state) do
+    # Order per §3.5: authorization first, then the valve —
+    # gate, rate window, live worker occupancy.
+    case authorize(state) do
+      :allow ->
+        if state.gate_open do
+          valve_and_start(work, state)
+        else
+          {:reply, {:error, :gate_closed}, state}
+        end
+
+      {:deny, _} = denial ->
+        {:reply, denial, state}
+
+      {:deny, _, _} = denial ->
+        {:reply, denial, state}
+    end
   end
 
   @impl true
@@ -466,70 +1068,145 @@ defmodule Cybernetic.VSM.Recursive.ResourceGovernor do
     memory_mb = subtree_memory_mb(state.root_pid)
     state = %{state | memory_mb: memory_mb, last_check: System.monotonic_time(:millisecond)}
 
+    # Push the fresh measurement to ChildS5 (a cast: S5
+    # never calls back into S3). This is the usage figure
+    # lethal memory amendments are refused against.
+    case Supervisor.whereis(state.child_id, :s5) do
+      nil -> :ok
+      s5 -> ChildS5.usage_sample(s5, memory_mb)
+    end
+
     state =
-      if memory_mb > state.quotas.memory_mb do
+      if memory_mb > state.bounds.memory_mb do
         violations = state.violations + 1
 
         Logger.warning(
-          "Child VSM #{state.child_id} exceeding memory quota: #{memory_mb}MB > #{state.quotas.memory_mb}MB (consecutive violation #{violations})"
+          "Child VSM #{state.child_id} exceeding memory quota: #{memory_mb}MB > #{state.bounds.memory_mb}MB (consecutive violation #{violations})"
         )
 
-        Cybernetic.Audit.Log.record(:quota_violation, %{
+        Log.record(:quota_violation, %{
           child_id: state.child_id,
           memory_mb: memory_mb,
-          quota_mb: state.quotas.memory_mb,
+          quota_mb: state.bounds.memory_mb,
           violations: violations
         })
 
-        state = %{state | violations: violations}
+        state = %{state | violations: violations, gate_open: false}
 
-        if violations >= @kill_after_violations do
+        if violations >= @kill_after_violations and not state.terminating do
           Logger.error(
-            "Child VSM #{state.child_id} violating memory quota #{violations} consecutive checks, terminating"
+            "Child VSM #{state.child_id} violating memory quota #{violations} consecutive checks, requesting self-stop"
           )
 
-          Cybernetic.Audit.Log.record(:child_terminated, %{
+          # Intent record — best-effort witnessing (a cast). The
+          # load-bearing confirmation is written by Lifecycle
+          # after the death.
+          Log.record(:child_terminated, %{
             child_id: state.child_id,
             reason: :memory_quota,
             memory_mb: memory_mb,
-            quota_mb: state.quotas.memory_mb,
+            quota_mb: state.bounds.memory_mb,
             violations: violations
           })
 
-          # The termination takes this governor down with the
-          # child tree; the call may exit mid-flight.
-          try do
-            Cybernetic.VSM.Recursive.Supervisor.kill_child(state.child_id)
-          catch
-            :exit, _ -> :ok
-          end
-        end
+          # Asynchronous self-stop: no synchronous call into
+          # any supervisor from inside the tree being stopped.
+          Lifecycle.self_stop(state.child_id, :memory_quota)
 
-        state
+          %{state | terminating: true}
+        else
+          state
+        end
       else
-        %{state | violations: 0}
+        # First clean sample: ladder resets, gate reopens.
+        %{state | violations: 0, gate_open: true}
       end
 
     Process.send_after(self(), :check_resources, state.check_interval_ms)
     {:noreply, state}
   end
 
-  def handle_info({:quota_update, new_quotas}, state) do
-    Logger.info("Governor #{state.child_id} received quota update: #{inspect(new_quotas)}")
-    {:noreply, %{state | quotas: new_quotas, violations: 0}}
+  def handle_info(_other, state), do: {:noreply, state}
+
+  # Authorization via the child's own S5. The snapshot is
+  # gathered here, from S3's own state, and passed in — S5
+  # never calls back into S3 (no synchronous cycle).
+  defp authorize(state) do
+    snapshot = %{
+      active: active_count(state),
+      window_count: length(prune(state.submissions, System.monotonic_time(:millisecond))),
+      memory_mb: state.memory_mb
+    }
+
+    case Supervisor.whereis(state.child_id, :s5) do
+      nil ->
+        {:deny, :policy_error, :s5_unavailable}
+
+      s5 ->
+        try do
+          ChildS5.authorize(s5, snapshot)
+        catch
+          :exit, _ -> {:deny, :policy_error, :s5_unavailable}
+        end
+    end
   end
 
-  @doc """
-  Check if an operation is allowed under current quotas.
-  """
-  def check_quota(governor, resource, amount) do
-    GenServer.call(governor, {:check_quota, resource, amount})
+  defp valve_and_start(work, state) do
+    now = System.monotonic_time(:millisecond)
+    window = prune(state.submissions, now)
+    state = %{state | submissions: window}
+
+    cond do
+      length(window) >= state.bounds.rate_limit ->
+        {:reply, {:error, :rate_limited}, state}
+
+      active_count(state) >= state.bounds.workers ->
+        {:reply, {:error, :worker_limit}, state}
+
+      true ->
+        case task_sup_pid(state) do
+          nil ->
+            {:reply, {:error, :task_supervisor_unavailable}, state}
+
+          task_sup ->
+            task = Task.Supervisor.async_nolink(task_sup, work)
+            {:reply, {:ok, task}, %{state | submissions: [now | window]}}
+        end
+    end
   end
 
-  # Sum Process.info(:memory) over the subtree rooted at pid.
-  # Recursion follows only children a supervisor reports with
-  # type :supervisor, so worker GenServers are never sent a
-  # :which_children call they cannot answer.
+  # The child's Task.Supervisor, reached by pid through the
+  # ChildVSM root (it is registered under no name).
+  defp task_sup_pid(state) do
+    state.root_pid
+    |> Elixir.Supervisor.which_children()
+    |> Enum.find_value(fn
+      {Task.Supervisor, pid, :supervisor, _} when is_pid(pid) -> pid
+      _other -> nil
+    end)
+  catch
+    :exit, _ -> nil
+  end
+
+  defp active_count(state) do
+    case task_sup_pid(state) do
+      nil -> 0
+      task_sup -> Elixir.Supervisor.count_children(task_sup).active
+    end
+  end
+
+  defp prune(submissions, now) do
+    Enum.filter(submissions, fn ts -> now - ts < @window_ms end)
+  end
+
+  # Sum Process.info(:memory) over the subtree rooted at pid,
+  # counted once per process. The walk accumulates a SET:
+  # supervisor children are recursed into, and the set absorbs
+  # the head-of-recursion add that made the pre-Q-46 list walk
+  # count every nested supervisor twice. Recursion follows
+  # only children a supervisor reports with type :supervisor,
+  # so worker processes are never sent a :which_children call
+  # they cannot answer.
   @spec subtree_memory_mb(pid() | nil) :: float()
   defp subtree_memory_mb(nil), do: 0.0
 
@@ -546,204 +1223,353 @@ defmodule Cybernetic.VSM.Recursive.ResourceGovernor do
   end
 
   @spec subtree_pids(pid()) :: [pid()]
-  defp subtree_pids(pid) do
-    {direct, supervisors} =
+  defp subtree_pids(root_pid) do
+    root_pid
+    |> walk(MapSet.new())
+    |> MapSet.to_list()
+  end
+
+  defp walk(pid, acc) do
+    acc = MapSet.put(acc, pid)
+
+    children =
       try do
-        pid
-        |> Supervisor.which_children()
-        |> Enum.reduce({[], []}, fn
-          {_id, cpid, :supervisor, _mods}, {d, s} when is_pid(cpid) ->
-            {[cpid | d], [cpid | s]}
-
-          {_id, cpid, _type, _mods}, {d, s} when is_pid(cpid) ->
-            {[cpid | d], s}
-
-          _other, acc ->
-            acc
-        end)
+        Elixir.Supervisor.which_children(pid)
       catch
-        :exit, _ -> {[], []}
+        :exit, _ -> []
       end
 
-    [pid] ++ direct ++ Enum.flat_map(supervisors, &subtree_pids/1)
+    Enum.reduce(children, acc, fn
+      {_id, cpid, :supervisor, _mods}, acc when is_pid(cpid) ->
+        walk(cpid, acc)
+
+      {_id, cpid, _type, _mods}, acc when is_pid(cpid) ->
+        MapSet.put(acc, cpid)
+
+      _other, acc ->
+        acc
+    end)
   end
 end
 
-# Mini VSM Systems (simplified versions for child VSMs)
-
-defmodule Cybernetic.VSM.Recursive.MiniS1 do
+defmodule Cybernetic.VSM.Recursive.ChildS5 do
   @moduledoc """
-  Minimal S1 Operational system for a child VSM: a supervisor
-  over a Task.Supervisor whose `max_children` IS the worker
-  quota (the one quota the platform itself enforces).
-  """
-  use Supervisor
+  The embedded 5 of a child VSM: policy.
 
-  alias Cybernetic.VSM.Recursive.Supervisor, as: Recursive
+  ChildS5 holds the child's envelope — the limits it was
+  granted — and exercises the authority the grant creates:
 
-  def start_link(opts) do
-    Supervisor.start_link(__MODULE__, opts, name: Keyword.get(opts, :name))
-  end
-
-  def init(opts) do
-    max_workers = Keyword.get(opts, :max_workers, 5)
-    child_id = Keyword.get(opts, :child_id)
-
-    children = [
-      {Task.Supervisor, name: Recursive.via(child_id, :task_sup), max_children: max_workers}
-    ]
-
-    Supervisor.init(children, strategy: :one_for_one)
-  end
-end
-
-defmodule Cybernetic.VSM.Recursive.MiniS2 do
-  @moduledoc """
-  Minimal S2 Coordinator for a child VSM, with the rate seam:
-  `submit/2` records the submission in a 1-second sliding
-  window and refuses with `{:error, :rate_limited}` once the
-  window holds more than the configured `rate_limit`
-  submissions. `window_count/1` exposes the window for metrics.
+  - **Grant validation.** At start, S5 validates the grant
+    against the constitutional ceilings and shape rules
+    (every bound a positive integer, `rate_limit` included;
+    purpose required). A grant that fails is refused: this
+    process does not start, the ChildVSM start fails, and
+    `spawn_child/2` surfaces `{:error, :grant_refused, reason}`.
+    The child's refusal right over its own founding terms is
+    the first piece of authority that is mechanized rather
+    than asserted.
+  - **Amendments.** A parent proposal is adopted or refused
+    with named criteria (`:exceeds_ceiling`,
+    `:below_current_usage`, `:child_terminating`); adoption
+    is defined as *in force* — the operative bounds are
+    pushed to ChildS3 and acked before the proposing API
+    replies. S5 is the envelope's single writer, and it
+    never calls ChildS3: ChildS3 calls S5 synchronously in
+    `authorize/2`, so a synchronous return call would close
+    a deadlock cycle. The push is therefore orchestrated by
+    the caller, and the usage figure a lethal memory
+    amendment is refused against is ChildS3's latest
+    measurement, PUSHED to S5 on every check tick and every
+    authorization — never pulled. The child may also
+    tighten its own envelope unilaterally (`tighten/2`); it
+    may only narrow, never widen past its grant.
+  - **Authorization.** `authorize/2` decides whether this unit
+    may admit work, joining two legs: the parent leg
+    (`Pipeline.evaluate/3` over the child's bound policies —
+    a single ETS-resident evaluation of each policy's ACTIVE
+    version, default-deny; `:deny` denies as
+    `:parent_policy`, an evaluation error — including a bound
+    policy with no active version — denies as `:policy_error`,
+    fail-closed) and the envelope leg (the unit must not
+    already stand outside its envelope: live occupancy or
+    window count beyond the bound denies as `:envelope`).
+    Both legs must allow. With no bound policy, the decision
+    is the envelope leg's alone and is recorded with
+    `basis: :envelope_only`. The eval context is filled
+    honestly: an internal, unauthenticated principal naming
+    the child itself — a parent policy that conditions on
+    authenticated principals will deny children, which is
+    fail-closed working as designed.
+  - **Inspection.** `read_active/1` returns the active
+    artifact envelope of a policy, read from the Pipeline at
+    evaluation time (a promotion moves the read; a shadow
+    version is not served). It is present-tense per read, not
+    linearizable, and it decides nothing.
   """
   use GenServer
+  require Logger
 
-  @window_ms 1_000
+  alias Cybernetic.Audit.Log
+  alias Cybernetic.Intelligence.Policy.Pipeline
+  alias Cybernetic.VSM.Recursive.ChildS3
+  alias Cybernetic.VSM.Recursive.Supervisor, as: Recursive
+
+  # Constitutional ceilings: no grant or amendment may exceed
+  # them, from any proposer.
+  @ceilings %{workers: 100, memory_mb: 2048}
+  @bound_keys [:workers, :rate_limit, :memory_mb]
+
+  # Client API
 
   def start_link(opts) do
     GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name))
   end
 
   @doc """
-  Submit work through the rate seam. Returns `:ok`, or
-  `{:error, :rate_limited}` when the sliding window is full.
+  Validate a grant: purpose required; every limit a positive
+  integer; no limit above its constitutional ceiling;
+  policies a list of policy ids. Used by the parent before
+  the spawn and by ChildS5 itself at start — a grant that
+  passes one layer and fails the other is still refused.
   """
-  @spec submit(GenServer.server(), term()) :: :ok | {:error, :rate_limited}
-  def submit(server, _work \\ :work) do
-    GenServer.call(server, :submit)
-  end
+  @spec validate_grant(map()) :: :ok | {:error, atom()}
+  def validate_grant(grant) do
+    # A non-map grant is refused, not crashed on: the
+    # refusal shape is the contract at every entry point.
+    grant = if is_map(grant), do: grant, else: %{}
+    limits = Map.get(grant, :limits) || %{}
+    policies = Map.get(grant, :policies) || []
 
-  @doc "Submissions inside the current sliding window."
-  @spec window_count(GenServer.server()) :: non_neg_integer()
-  def window_count(server) do
-    GenServer.call(server, :window_count)
-  end
+    cond do
+      not valid_purpose?(Map.get(grant, :purpose)) ->
+        {:error, :purpose_required}
 
-  @impl true
-  def init(opts) do
-    {:ok,
-     %{
-       rate_limit: Keyword.get(opts, :rate_limit, 100),
-       namespace: Keyword.get(opts, :namespace),
-       submissions: []
-     }}
-  end
+      not valid_limits?(limits) ->
+        {:error, :invalid_limits}
 
-  @impl true
-  def handle_call(:submit, _from, state) do
-    now = System.monotonic_time(:millisecond)
-    window = prune(state.submissions, now)
+      limits.workers > @ceilings.workers or limits.memory_mb > @ceilings.memory_mb ->
+        {:error, :exceeds_ceiling}
 
-    if length(window) >= state.rate_limit do
-      {:reply, {:error, :rate_limited}, %{state | submissions: window}}
-    else
-      {:reply, :ok, %{state | submissions: [now | window]}}
+      not valid_policies?(policies) ->
+        {:error, :invalid_policies}
+
+      true ->
+        :ok
     end
   end
 
-  def handle_call(:window_count, _from, state) do
-    now = System.monotonic_time(:millisecond)
-    window = prune(state.submissions, now)
-    {:reply, length(window), %{state | submissions: window}}
-  end
-
-  defp prune(submissions, now) do
-    Enum.filter(submissions, fn ts -> now - ts < @window_ms end)
-  end
-end
-
-defmodule Cybernetic.VSM.Recursive.MiniS3 do
-  @moduledoc "Minimal S3 Control for child VSM"
-  use GenServer
-
-  def start_link(opts) do
-    GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name))
-  end
-
-  def init(opts) do
-    {:ok, %{namespace: Keyword.get(opts, :namespace)}}
-  end
-end
-
-defmodule Cybernetic.VSM.Recursive.MiniS4 do
-  @moduledoc """
-  PLACEHOLDER — labelled as such (Phase 5 §5.2).
-
-  MiniS4 is a shell: it holds its namespace and does nothing
-  else. There is no mini-intelligence in a child VSM today;
-  audit, prediction, and learning live in the parent's S4.
-  This module exists so the child's S1–S5 shape is complete
-  and addressable, and it must not be cited as an intelligence
-  capability.
+  @doc """
+  Decide an amendment proposal (called by
+  `Recursive.Supervisor.scale_child/2`, which completes
+  the adoption by pushing the bounds into ChildS3).
+  Returns `{:ok, envelope, previous_envelope, child_id}`
+  when adopted locally, `{:error, :amendment_refused,
+  reason}` on refusal, or `{:error, :child_terminating}`.
   """
-  use GenServer
-
-  def start_link(opts) do
-    GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name))
-  end
-
-  def init(opts) do
-    {:ok, %{namespace: Keyword.get(opts, :namespace)}}
-  end
-end
-
-defmodule Cybernetic.VSM.Recursive.MiniS5 do
-  @moduledoc """
-  Minimal S5 Policy for a child VSM.
-
-  Policy is NOT inherited as data at spawn (the pre-Phase-5
-  `parent_policies` map was a snapshot nothing read). A child
-  evaluates policy by reading the Phase 3 artifact Pipeline at
-  evaluation time: `evaluate/2` resolves the policy's ACTIVE
-  version and returns that version's artifact envelope, so a
-  promotion is visible to the child on its next evaluation and
-  a shadow update is not. With no active version it fails
-  closed: `{:error, :no_active_policy}`.
-  """
-  use GenServer
-
-  alias Cybernetic.Intelligence.Policy.Pipeline
-
-  def start_link(opts) do
-    GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name))
+  @spec amend(GenServer.server(), map()) ::
+          {:ok, map(), map(), String.t()}
+          | {:error, :amendment_refused, atom()}
+          | {:error, :child_terminating}
+  def amend(server, new_bounds) do
+    GenServer.call(server, {:amend, new_bounds})
   end
 
   @doc """
-  Evaluate the child's view of a policy: the artifact envelope
-  of the policy's currently active version, read from the
-  Pipeline at evaluation time.
-
-  Returns `{:ok, artifact}`, `{:error, :no_active_policy}` when
-  the policy has no active version (fail-closed), or
-  `{:error, :not_found}` when the active version's artifact is
-  missing.
+  Narrow the child's own envelope, unilaterally. Only
+  narrowing is permitted; a proposal that would widen any
+  bound past the current envelope is refused. Adoption is
+  completed by this client function pushing the bounds
+  into ChildS3 (ChildS5 itself never calls ChildS3).
+  Returns `{:ok, envelope}` when adopted and in force.
   """
-  @spec evaluate(GenServer.server(), String.t()) ::
-          {:ok, map()} | {:error, :no_active_policy | :not_found}
-  def evaluate(server, policy_id) do
-    GenServer.call(server, {:evaluate, policy_id})
+  @spec tighten(GenServer.server(), map()) ::
+          {:ok, map()} | {:error, :amendment_refused, atom()} | {:error, :child_terminating}
+  def tighten(server, bounds) do
+    case GenServer.call(server, {:tighten, bounds}) do
+      {:ok, envelope, previous, child_id} ->
+        case Recursive.whereis(child_id, :s3) do
+          nil ->
+            {:error, :child_terminating}
+
+          s3 ->
+            try do
+              case ChildS3.set_bounds(s3, envelope) do
+                :ok ->
+                  {:ok, envelope}
+
+                {:error, :child_terminating} ->
+                  :ok = restore(server, previous, :child_terminating)
+                  {:error, :child_terminating}
+              end
+            catch
+              :exit, _ -> {:error, :child_terminating}
+            end
+        end
+
+      other ->
+        other
+    end
   end
+
+  @doc """
+  Restore a prior envelope after an adoption's ChildS3
+  push was refused (termination began mid-amendment).
+  Records the amendment as refused with the given reason.
+  """
+  @spec restore(GenServer.server(), map(), atom()) :: :ok
+  def restore(server, previous_envelope, reason) do
+    GenServer.call(server, {:restore, previous_envelope, reason})
+  end
+
+  @doc """
+  Record ChildS3's latest measured usage (a cast from
+  ChildS3's check tick). The figure lethal memory
+  amendments are refused against — pushed, never pulled,
+  so ChildS5 makes no call into ChildS3.
+  """
+  @spec usage_sample(GenServer.server(), float()) :: :ok
+  def usage_sample(server, memory_mb) do
+    GenServer.cast(server, {:usage_sample, memory_mb})
+  end
+
+  @doc """
+  Authorize a work admission. Called by ChildS3 from inside
+  `admit/2`, before any task start, with ChildS3's own
+  snapshot of live occupancy and window count. Returns
+  `:allow` or a `{:deny, ...}` verdict.
+  """
+  @spec authorize(GenServer.server(), map()) ::
+          :allow
+          | {:deny, :parent_policy}
+          | {:deny, :policy_error, term()}
+          | {:deny, :envelope, atom()}
+  def authorize(server, snapshot) do
+    GenServer.call(server, {:authorize, snapshot})
+  end
+
+  @doc """
+  Inspection read: the artifact envelope of a policy's
+  currently active version, read from the Pipeline at
+  evaluation time. Returns `{:ok, artifact}`,
+  `{:error, :no_active_policy}` when the policy has no
+  active version, or `{:error, :not_found}` when the active
+  version's artifact is missing. Decides nothing.
+  """
+  @spec read_active(GenServer.server(), String.t()) ::
+          {:ok, map()} | {:error, :no_active_policy | :not_found}
+  def read_active(server, policy_id) do
+    GenServer.call(server, {:read_active, policy_id})
+  end
+
+  @doc "ChildS5's state: envelope, purpose, bindings, last authorization decision."
+  @spec metrics(GenServer.server()) :: map()
+  def metrics(server) do
+    GenServer.call(server, :metrics)
+  end
+
+  # Server
 
   @impl true
   def init(opts) do
-    {:ok,
-     %{
-       namespace: Keyword.get(opts, :namespace),
-       parent_policies: Keyword.get(opts, :parent_policies, %{})
-     }}
+    grant = Keyword.get(opts, :grant)
+
+    case validate_grant(grant) do
+      :ok ->
+        {:ok,
+         %{
+           child_id: Keyword.get(opts, :child_id),
+           purpose: grant.purpose,
+           policies: Map.get(grant, :policies) || [],
+           envelope: grant.limits,
+           last_decision: nil,
+           last_usage_mb: 0.0
+         }}
+
+      {:error, reason} ->
+        # The child's refusal of its own founding terms: the
+        # start fails and no other organ of the child runs.
+        {:stop, {:grant_refused, reason}}
+    end
   end
 
   @impl true
-  def handle_call({:evaluate, policy_id}, _from, state) do
+  def handle_call(:metrics, _from, state) do
+    {:reply,
+     %{
+       envelope: state.envelope,
+       purpose: state.purpose,
+       policies: state.policies,
+       last_decision: state.last_decision
+     }, state}
+  end
+
+  def handle_call({:amend, new_bounds}, _from, state) do
+    case validate_amendment(new_bounds) do
+      :ok ->
+        merged = Map.merge(state.envelope, new_bounds)
+
+        cond do
+          merged.workers > @ceilings.workers or merged.memory_mb > @ceilings.memory_mb ->
+            refuse_amendment(state, new_bounds, :exceeds_ceiling)
+
+          merged.memory_mb < state.last_usage_mb ->
+            refuse_amendment(state, new_bounds, :below_current_usage)
+
+          true ->
+            adopt_local(state, merged, :amendment_adopted, %{proposed: new_bounds})
+        end
+
+      {:error, reason} ->
+        refuse_amendment(state, new_bounds, reason)
+    end
+  end
+
+  def handle_call({:tighten, bounds}, _from, state) do
+    case validate_amendment(bounds) do
+      :ok ->
+        merged = Map.merge(state.envelope, bounds)
+
+        if Enum.any?(@bound_keys, fn k -> merged[k] > state.envelope[k] end) do
+          refuse_amendment(state, bounds, :would_widen)
+        else
+          adopt_local(state, merged, :envelope_tightened, %{proposed: bounds})
+        end
+
+      {:error, reason} ->
+        refuse_amendment(state, bounds, reason)
+    end
+  end
+
+  def handle_call({:restore, previous, reason}, _from, state) do
+    Log.record(:amendment_refused, %{
+      child_id: state.child_id,
+      proposed: state.envelope,
+      reason: reason,
+      restored: true
+    })
+
+    {:reply, :ok, %{state | envelope: previous}}
+  end
+
+  def handle_call({:authorize, snapshot}, _from, state) do
+    decision = decide(state, snapshot)
+
+    record = %{
+      decision: decision,
+      basis: if(state.policies == [], do: :envelope_only, else: :parent_policy),
+      at_ms: System.monotonic_time(:millisecond)
+    }
+
+    state = %{
+      state
+      | last_decision: record,
+        last_usage_mb: Map.get(snapshot, :memory_mb, state.last_usage_mb)
+    }
+
+    {:reply, decision, state}
+  end
+
+  def handle_call({:read_active, policy_id}, _from, state) do
     result =
       case Pipeline.get_active_version(policy_id) do
         {:ok, version} -> Pipeline.get_artifact(policy_id, version)
@@ -752,4 +1578,134 @@ defmodule Cybernetic.VSM.Recursive.MiniS5 do
 
     {:reply, result, state}
   end
+
+  @impl true
+  def handle_cast({:usage_sample, memory_mb}, state) do
+    {:noreply, %{state | last_usage_mb: memory_mb}}
+  end
+
+  # The two-leg join. Parent leg first (any deny denies);
+  # envelope leg second (the unit must not already stand
+  # outside its envelope — occupancy or window count beyond
+  # the bound; the valve in ChildS3 refuses the admission
+  # that would itself cross the bound).
+  defp decide(state, snapshot) do
+    case parent_leg(state) do
+      :allow ->
+        cond do
+          snapshot.active > state.envelope.workers -> {:deny, :envelope, :workers}
+          snapshot.window_count > state.envelope.rate_limit -> {:deny, :envelope, :rate_limit}
+          true -> :allow
+        end
+
+      {:deny, _} = denial ->
+        denial
+
+      {:deny, _, _} = denial ->
+        denial
+    end
+  end
+
+  defp parent_leg(%{policies: []}), do: :allow
+
+  defp parent_leg(state) do
+    eval_context = %{
+      action: :admit_work,
+      resource: %{child_id: state.child_id, purpose: state.purpose},
+      environment: %{},
+      context: %{
+        principal: "vsm_child:" <> state.child_id,
+        authenticated: false,
+        source: :recursive_child
+      }
+    }
+
+    Enum.reduce_while(state.policies, :allow, fn policy_id, _acc ->
+      case safe_evaluate(policy_id, eval_context) do
+        :allow -> {:cont, :allow}
+        :deny -> {:halt, {:deny, :parent_policy}}
+        {:error, reason} -> {:halt, {:deny, :policy_error, reason}}
+      end
+    end)
+  end
+
+  # Pipeline.evaluate/3 reads ETS directly; an unavailable
+  # Pipeline (or a bound policy with no active version, which
+  # the Pipeline answers {:error, :policy_not_found}) is a
+  # deny, fail-closed — never an allow and never a crash of
+  # the child's S5.
+  defp safe_evaluate(policy_id, eval_context) do
+    Pipeline.evaluate(policy_id, eval_context)
+  rescue
+    _ -> {:error, :pipeline_unavailable}
+  catch
+    :exit, _ -> {:error, :pipeline_unavailable}
+  end
+
+  # Local adoption: the envelope changes here, and the
+  # CALLER (scale_child/2, tighten/2) completes the
+  # adoption by pushing the bounds into ChildS3 before it
+  # replies — so "adopted" still means in force at the
+  # API surface, while ChildS5 itself never calls ChildS3.
+  # (ChildS3 calls ChildS5 synchronously in authorize/2;
+  # a synchronous return call from inside an amendment
+  # would close a deadlock cycle, and the usage figure is
+  # therefore pushed to ChildS5 by ChildS3, never pulled.)
+  defp adopt_local(state, merged, record_type, extra) do
+    Log.record(
+      record_type,
+      Map.merge(%{child_id: state.child_id, envelope: merged}, extra)
+    )
+
+    {:reply, {:ok, merged, state.envelope, state.child_id}, %{state | envelope: merged}}
+  end
+
+  defp refuse_amendment(state, proposed, reason) do
+    Log.record(:amendment_refused, %{
+      child_id: state.child_id,
+      proposed: proposed,
+      reason: reason
+    })
+
+    {:reply, {:error, :amendment_refused, reason}, state}
+  end
+
+  defp validate_amendment(bounds) when is_map(bounds) do
+    keys = Map.keys(bounds)
+
+    cond do
+      keys == [] ->
+        {:error, :invalid_bounds}
+
+      not Enum.all?(keys, &(&1 in @bound_keys)) ->
+        {:error, :invalid_bounds}
+
+      not Enum.all?(bounds, fn {_k, v} -> is_integer(v) and v > 0 end) ->
+        {:error, :invalid_bounds}
+
+      true ->
+        :ok
+    end
+  end
+
+  defp validate_amendment(_bounds), do: {:error, :invalid_bounds}
+
+  defp valid_purpose?(purpose) when is_binary(purpose), do: purpose != ""
+  defp valid_purpose?(nil), do: false
+  defp valid_purpose?(_other), do: true
+
+  defp valid_limits?(limits) when is_map(limits) do
+    Enum.all?(@bound_keys, fn k ->
+      v = Map.get(limits, k)
+      is_integer(v) and v > 0
+    end)
+  end
+
+  defp valid_limits?(_limits), do: false
+
+  defp valid_policies?(policies) when is_list(policies) do
+    Enum.all?(policies, &is_binary/1)
+  end
+
+  defp valid_policies?(_policies), do: false
 end
