@@ -33,4 +33,16 @@ defmodule Cybernetic.Security.Crypto do
     expected = sign(data, key)
     :crypto.hash_equals(expected, signature)
   end
+
+  @doc """
+  Compare two binaries in constant time.
+
+  Both inputs are SHA-256 hashed first, so the digests compared with
+  `:crypto.hash_equals/2` are always exactly 32 bytes: the comparison
+  leaks neither content nor length through timing.
+  """
+  @spec secure_compare(binary(), binary()) :: boolean()
+  def secure_compare(a, b) when is_binary(a) and is_binary(b) do
+    :crypto.hash_equals(hash(a), hash(b))
+  end
 end
