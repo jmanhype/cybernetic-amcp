@@ -1196,7 +1196,7 @@ defmodule Cybernetic.VSM.System3.ControlSupervisor do
       events: events,
       resources: %{budgets: audit_budgets()},
       coordination: audit_coordination(),
-      s4_service: Cybernetic.VSM.System4.Service.stats(),
+      s4_service: audit_s4_service(),
       compliance: %{
         compliant: chain_verified and violations == [],
         chain_verified: chain_verified,
@@ -1261,6 +1261,23 @@ defmodule Cybernetic.VSM.System3.ControlSupervisor do
     Cybernetic.VSM.System3.RateLimiter.all_budgets()
   catch
     :exit, {:noproc, _} -> %{status: :not_running}
+  end
+
+  # Q-38: Service.stats/0 catches only {:noproc, _} internally — a
+  # hung Service (the 5 s GenServer.call timeout) or one that dies
+  # mid-call exits the caller, and this process neither traps exits
+  # nor had any catch in the audit chain, so either exit killed the
+  # ControlSupervisor mid-audit: Q-26's kill mechanism at the site
+  # Q-26 excluded by name (SLATE-L78-PROBE, line 8). The catch is
+  # reason-matched: absence keeps the callee's own wording (it
+  # cannot normally reach here — stats/0 swallows noproc itself);
+  # a timeout or any other exit means the Service is present but
+  # not answering.
+  defp audit_s4_service do
+    Cybernetic.VSM.System4.Service.stats()
+  catch
+    :exit, {:noproc, _} -> %{error: "Service not running"}
+    :exit, _ -> %{error: "Service not responding"}
   end
 
   defp audit_coordination do

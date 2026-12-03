@@ -234,6 +234,19 @@ defmodule Cybernetic.Health.Monitor do
     end
   end
 
+  # Q-38: the RabbitMQ connection attempt runs in a spawned,
+  # monitored (never linked) process under a bounded wait.
+  # AMQP.Connection.open/1 returns promptly for an absent broker
+  # ({:error, :econnrefused}), but a broker that accepts TCP and
+  # never speaks AMQP blocks the handshake with no bound the caller
+  # can see — in the Monitor that wedged the whole check cycle
+  # inside handle_info: no cycle ever completed, last_check never
+  # advanced, and detailed_status went unanswered (SLATE-L78-PROBE
+  # in-situ stall). The Q-26 pattern is mechanism-matched per check:
+  # this failure is a BLOCK, not an exit, so the fix is a bounded
+  # wait, not a catch.
+  @rabbitmq_open_timeout 5_000
+
   defp check_rabbitmq do
     try do
       config = Application.get_env(:cybernetic, :amqp, [])
@@ -242,20 +255,53 @@ defmodule Cybernetic.Health.Monitor do
       # broker to check. Never connect with embedded credentials.
       case config[:url] do
         url when is_binary(url) and url != "" ->
-          case AMQP.Connection.open(url) do
-            {:ok, conn} ->
-              AMQP.Connection.close(conn)
-              :healthy
-
-            _ ->
-              :unhealthy
-          end
+          rabbitmq_open(url)
 
         _ ->
           :unhealthy
       end
     rescue
       _ -> :unhealthy
+    end
+  end
+
+  defp rabbitmq_open(url) do
+    parent = self()
+    ref = make_ref()
+
+    {pid, monitor_ref} =
+      spawn_monitor(fn ->
+        send(parent, {ref, rabbitmq_connect(url)})
+      end)
+
+    receive do
+      {^ref, status} ->
+        Process.demonitor(monitor_ref, [:flush])
+        status
+
+      {:DOWN, ^monitor_ref, :process, ^pid, _reason} ->
+        # The opener died before reporting (e.g. the AMQP client
+        # raised out of open/1): the broker did not answer.
+        :unhealthy
+    after
+      @rabbitmq_open_timeout ->
+        # Silent broker: the handshake never completes. Kill the
+        # opener and report the broker unhealthy — the Monitor's
+        # cycle completes and reschedules instead of wedging.
+        Process.exit(pid, :kill)
+        Process.demonitor(monitor_ref, [:flush])
+        :unhealthy
+    end
+  end
+
+  defp rabbitmq_connect(url) do
+    case AMQP.Connection.open(url) do
+      {:ok, conn} ->
+        AMQP.Connection.close(conn)
+        :healthy
+
+      _ ->
+        :unhealthy
     end
   end
 
