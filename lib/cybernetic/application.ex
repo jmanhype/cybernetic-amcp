@@ -390,6 +390,9 @@ defmodule Cybernetic.Application do
             end
           end
         end
+
+      other ->
+        {:error, "unknown environment #{inspect(other)} — expected :dev, :test, or :prod"}
     end
   end
 
