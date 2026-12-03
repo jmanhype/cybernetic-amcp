@@ -88,7 +88,7 @@ defmodule Cybernetic.VSM.System2.MessageHandler do
 
       # Process based on action type
       case action do
-        "coordinate" -> coordinate_systems(Map.get(payload, :systems, []), payload, meta)
+        "coordinate" -> coordinate_systems(fan_out_targets(payload), payload, meta)
         _ -> :ok
       end
 
@@ -108,20 +108,14 @@ defmodule Cybernetic.VSM.System2.MessageHandler do
     # Emit telemetry
     :telemetry.execute([:vsm, :s2, :coordination], %{count: 1}, payload)
 
-    # Send coordination messages to specified systems if any
-    case Map.get(payload, "target_systems") do
-      # No specific target systems needed for S1→S2→S4 flow
-      nil ->
-        :ok
-
-      systems when is_list(systems) ->
-        coordinate_systems(systems, payload, meta)
-        :ok
-
-      system ->
-        coordinate_systems([system], payload, meta)
-        :ok
-    end
+    # Send coordination messages to the derived target systems, if
+    # any. The list comes from the one shared derivation
+    # (coordination_targets/1): the same target specification, under
+    # every accepted spelling, that the lane allocation above
+    # reserved slots for. No fallback here (Q-44, D3): an absent
+    # target list fans out to nobody, identically for every spelling.
+    coordinate_systems(fan_out_targets(payload), payload, meta)
+    :ok
   end
 
   defp handle_sync(payload, meta) do
@@ -284,13 +278,14 @@ defmodule Cybernetic.VSM.System2.MessageHandler do
   same derivation on the same payload to precompute allocations —
   there is one derivation, shared by both sides, so the two cannot
   drift. The list preserves duplicates and order: `["s1", "s1"]`
-  is two allocation events.
+  is two allocation events. Q-44 extended the principle to the
+  fan-out sites: the target specification itself comes from
+  coordination_targets/1, the one derivation all three readers
+  (lanes and both fan-outs) consume.
   """
   @spec coordination_lanes(map()) :: [String.t()]
   def coordination_lanes(payload) do
-    systems =
-      Map.get(payload, "target_systems") || Map.get(payload, :target_systems) ||
-        Map.get(payload, "systems") || Map.get(payload, :systems)
+    systems = coordination_targets(payload)
 
     case systems do
       list when is_list(list) and list != [] ->
@@ -305,6 +300,39 @@ defmodule Cybernetic.VSM.System2.MessageHandler do
             Map.get(payload, "source_system") || Map.get(payload, :source_system) ||
             "default"
         ]
+    end
+  end
+
+  # The one derivation of a coordination request's target
+  # specification (Q-44): the four accepted spellings, in
+  # precedence order - "target_systems" (the canonical contract),
+  # :target_systems, "systems", :systems - returning the raw value
+  # found, or nil when no spelling is present. Lane allocation
+  # (coordination_lanes/1) and both fan-out sites all read the
+  # target through this one chain, so the readers cannot drift
+  # apart by key shape again: a spelling that allocates a slot is
+  # a spelling that delivers. Each reader keeps its own handling
+  # of the value's shape, exactly as before - lanes stringify a
+  # list and fall back when the value names no lane; the fan-out
+  # wraps a single value - because the Q-34 rollback bar pins
+  # those shape behaviours on either side of the grant. What is
+  # shared is which keys are read, which is where the three
+  # readers disagreed.
+  defp coordination_targets(payload) do
+    Map.get(payload, "target_systems") || Map.get(payload, :target_systems) ||
+      Map.get(payload, "systems") || Map.get(payload, :systems)
+  end
+
+  # The fan-out's view of the shared target specification: an
+  # absent target list fans out to nobody (Q-44, D3 - no
+  # topic/source fallback at the fan-out sites); a list is
+  # delivered as listed; any other single value is wrapped,
+  # preserving the fan-out's wrap-any-single behaviour.
+  defp fan_out_targets(payload) do
+    case coordination_targets(payload) do
+      nil -> []
+      list when is_list(list) -> list
+      single -> [single]
     end
   end
 
