@@ -12,7 +12,14 @@ defmodule Cybernetic.VSM.System1.MessageHandler do
     # Wrap in telemetry span for dynamic tracing
     :telemetry.span(
       [:cybernetic, :archeology, :span],
-      %{system: :s1, operation: operation},
+      %{
+        system: :s1,
+        operation: operation,
+        caller_info:
+          {Atom.to_string(__MODULE__), Atom.to_string(:handle_message), 3, __ENV__.file,
+           __ENV__.line}
+      }
+      |> Map.merge(trace_meta(meta)),
       fn ->
         Logger.debug("System1 received #{operation}: #{inspect(payload)}")
 
@@ -362,4 +369,17 @@ defmodule Cybernetic.VSM.System1.MessageHandler do
         error
     end
   end
+
+  # D2 (telemetry contract): thread a caller-supplied trace id from
+  # the message meta into the span's start metadata, so the collector
+  # can correlate spans across the S1 -> S2 transport hop. Only a
+  # non-empty binary under :trace_id / "trace_id" is threaded.
+  defp trace_meta(meta) when is_map(meta) do
+    case Map.get(meta, :trace_id) || Map.get(meta, "trace_id") do
+      trace_id when is_binary(trace_id) and trace_id != "" -> %{trace_id: trace_id}
+      _ -> %{}
+    end
+  end
+
+  defp trace_meta(_meta), do: %{}
 end

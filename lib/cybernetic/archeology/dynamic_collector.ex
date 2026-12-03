@@ -83,7 +83,15 @@ defmodule Cybernetic.Archeology.DynamicCollector do
   @default_max_traces 1000
   @table_name :dynamic_traces
 
-  defstruct [:trace_table, :active_traces, :max_traces, :handlers]
+  defstruct [
+    :trace_table,
+    :active_traces,
+    :max_traces,
+    :handlers,
+    :pending,
+    :pending_seq,
+    :collector_name
+  ]
 
   # Client API
 
@@ -94,6 +102,12 @@ defmodule Cybernetic.Archeology.DynamicCollector do
 
   * `:max_traces` - Maximum number of traces to store (default: 1000)
   * `:name` - Registered name for the GenServer (default: __MODULE__)
+
+  Note: telemetry handlers bind to the name passed here, but the
+  zero-arity client API (`stop/0`, `get_traces/0`, `export_traces/1`,
+  `attach_handler/2`) always addresses the default name
+  (`__MODULE__`). A collector started under a custom `:name` must be
+  driven through `GenServer` calls to that name directly.
 
   ## Example
 
@@ -162,15 +176,36 @@ defmodule Cybernetic.Archeology.DynamicCollector do
 
   """
   def stop_and_export(output \\ "dynamic-traces.json") do
-    GenServer.call(__MODULE__, {:stop_and_export, output}, :infinity)
+    case Process.whereis(__MODULE__) do
+      pid when is_pid(pid) ->
+        ref = Process.monitor(pid)
+        result = GenServer.call(__MODULE__, {:stop_and_export, output}, :infinity)
+
+        # The server replies before it stops; wait for the process to
+        # actually terminate so callers can rely on it being stopped
+        # (and its telemetry handlers detached) when this returns.
+        receive do
+          {:DOWN, ^ref, :process, ^pid, _reason} -> :ok
+        after
+          5_000 -> :ok
+        end
+
+        result
+
+      _ ->
+        GenServer.call(__MODULE__, {:stop_and_export, output}, :infinity)
+    end
   end
 
   @doc """
   Attach a custom telemetry event handler.
 
+  Custom handlers are owned by the collector: they are detached when
+  the collector terminates (see `terminate/2`).
+
   ## Parameters
 
-  * `event_name` - Telemetry event name (e.g., `[:cybernetic, :archeology, :span]`)
+  * `event_name` - Telemetry event name (e.g., `[:my_app, :custom_event]`)
   * `handler_fun` - Function of arity 4: `(event_name, measurements, metadata, config) -> :ok`
 
   ## Example
@@ -189,18 +224,26 @@ defmodule Cybernetic.Archeology.DynamicCollector do
   @impl true
   def init(opts) do
     max_traces = Keyword.get(opts, :max_traces, @default_max_traces)
+    collector_name = Keyword.get(opts, :name, __MODULE__)
 
     # Create ETS table for span buffering (bag type allows multiple spans per trace_id)
     trace_table = :ets.new(@table_name, [:named_table, :public, :bag])
 
-    # Attach to span telemetry events
-    attach_span_handlers()
+    # Attach to span telemetry events. Attach results are handled per
+    # the lifecycle contract: {:error, :already_exists} is benign (a
+    # handler persisted from a previous incarnation under the same
+    # registered name already delivers to this name); any other error
+    # is logged and the collector starts degraded.
+    attach_span_handlers(collector_name)
 
     state = %__MODULE__{
       trace_table: trace_table,
       active_traces: %{},
       max_traces: max_traces,
-      handlers: %{}
+      handlers: %{},
+      pending: %{},
+      pending_seq: 0,
+      collector_name: collector_name
     }
 
     Logger.info(
@@ -208,6 +251,26 @@ defmodule Cybernetic.Archeology.DynamicCollector do
     )
 
     {:ok, state}
+  end
+
+  @impl true
+  def terminate(_reason, state) do
+    # Detach every handler this collector owns: the span attach_many
+    # handler, the three converted-event handlers, and every custom
+    # handler attached via attach_handler/2. A killed collector runs
+    # no terminate/2; its handlers persist and are adopted by the
+    # next incarnation under the same registered name.
+    :telemetry.detach({:dynamic_tracer, :span})
+
+    Enum.each([:amqp_publish, :amqp_consume, :phoenix_request], fn type ->
+      :telemetry.detach({:dynamic_tracer, type})
+    end)
+
+    Enum.each(state.handlers, fn {handler_id, _} ->
+      :telemetry.detach(handler_id)
+    end)
+
+    :ok
   end
 
   @impl true
@@ -249,6 +312,36 @@ defmodule Cybernetic.Archeology.DynamicCollector do
 
   @impl true
   def handle_info({:span_event, span_data}, state) do
+    {:noreply, store_span(state, span_data)}
+  end
+
+  @impl true
+  def handle_info({:span_start, ctx, start_record}, state) do
+    pending = Map.put(state.pending, ctx, {state.pending_seq, start_record})
+
+    state = %{state | pending: pending, pending_seq: state.pending_seq + 1}
+
+    {:noreply, maybe_evict_pending(state)}
+  end
+
+  @impl true
+  def handle_info({:span_complete, ctx, _kind, measurements, event_metadata}, state) do
+    {entry, pending} = Map.pop(state.pending, ctx)
+    state = %{state | pending: pending}
+
+    span = build_completed_span(entry, measurements, event_metadata)
+
+    {:noreply, store_span(state, span)}
+  end
+
+  @impl true
+  def handle_info(_message, state) do
+    {:noreply, state}
+  end
+
+  # Private Functions
+
+  defp store_span(state, span_data) do
     # Store span in ETS table
     :ets.insert(state.trace_table, {span_data.trace_id, span_data})
 
@@ -257,23 +350,155 @@ defmodule Cybernetic.Archeology.DynamicCollector do
       Map.put(state.active_traces, span_data.trace_id, System.system_time(:millisecond))
 
     # Check if we need to evict old traces
-    final_state = maybe_evict_traces(%{state | active_traces: new_active_traces})
-
-    {:noreply, final_state}
+    maybe_evict_traces(%{state | active_traces: new_active_traces})
   end
 
-  # Private Functions
+  # Pending spans (started, not yet completed) are capped at
+  # max_traces entries, oldest first dropped. A completion that then
+  # finds no pending entry takes the degraded path in
+  # build_completed_span/3.
+  defp maybe_evict_pending(state) do
+    if map_size(state.pending) > state.max_traces do
+      evict_count = map_size(state.pending) - state.max_traces
 
-  defp attach_span_handlers do
-    # Attach to :telemetry.span events
-    # These are emitted by :telemetry.span/3 calls
-    handler_id = {:dynamic_tracer, :span}
+      evicted_keys =
+        state.pending
+        |> Enum.sort_by(fn {_ctx, {seq, _record}} -> seq end)
+        |> Enum.take(evict_count)
+        |> Enum.map(fn {ctx, _} -> ctx end)
 
-    :telemetry.attach(
-      handler_id,
-      [:cybernetic, :archeology, :span],
-      &__MODULE__.handle_span_event/4,
-      nil
+      Logger.debug("Evicted #{evict_count} pending spans (cap #{state.max_traces})")
+
+      %{state | pending: Map.drop(state.pending, evicted_keys)}
+    else
+      state
+    end
+  end
+
+  defp build_completed_span({_seq, start}, measurements, event_metadata) do
+    # Start metadata merged under the completion event's metadata
+    # (event wins on conflict). For :exception events the event
+    # metadata already contains the start metadata plus
+    # kind/reason/stacktrace, so the merge is lossless either way.
+    metadata =
+      start.metadata
+      |> Map.merge(event_metadata)
+      |> sanitise_metadata()
+
+    %{
+      trace_id: start.trace_id,
+      span_id: start.span_id,
+      parent_span_id: start.parent_span_id,
+      module: start.module,
+      function: start.function,
+      arity: start.arity,
+      file: start.file,
+      line: start.line,
+      timestamp: start.timestamp_us,
+      duration_us: duration_us(measurements),
+      metadata: metadata
+    }
+  end
+
+  defp build_completed_span(nil, measurements, event_metadata) do
+    # Degraded path: no pending start entry (pending dropped under
+    # the cap, or the collector restarted mid-span). Record the span
+    # from the completion event alone rather than dropping it.
+    Logger.debug(
+      "DynamicCollector: span completion without a pending start; recording degraded span"
+    )
+
+    {module, function, arity, file, line} =
+      case Map.get(event_metadata, :caller_info) do
+        {mod, fun, ar, file, line} -> {mod, fun, ar, file, line}
+        _ -> {"unknown", "unknown", 0, "unknown", 0}
+      end
+
+    duration = duration_us(measurements)
+
+    %{
+      trace_id: get_trace_id(event_metadata),
+      span_id: generate_span_id(),
+      parent_span_id: get_parent_span_id(event_metadata),
+      module: module,
+      function: function,
+      arity: arity,
+      file: file,
+      line: line,
+      timestamp: System.system_time(:microsecond) - duration,
+      duration_us: duration,
+      metadata: sanitise_metadata(event_metadata)
+    }
+  end
+
+  defp duration_us(measurements) do
+    case Map.get(measurements, :duration) do
+      duration when is_integer(duration) ->
+        System.convert_time_unit(duration, :native, :microsecond)
+
+      _ ->
+        0
+    end
+  end
+
+  # Gate 4 metadata policy: stored span metadata must survive
+  # Jason.encode!/1 in do_export/2. :stacktrace is dropped (unbounded,
+  # tuple-bearing); :telemetry_span_context is dropped (it is the
+  # pairing key, consumed by the collector, and its make_ref() value
+  # is not JSON-encodable); an exception :reason becomes a bounded
+  # string; every remaining value passes the json_safe/1 walk.
+  defp sanitise_metadata(metadata) do
+    metadata
+    |> Map.delete(:stacktrace)
+    |> Map.delete(:telemetry_span_context)
+    |> sanitise_reason()
+    |> Map.new(fn {key, value} -> {json_safe_key(key), json_safe(value)} end)
+  end
+
+  defp sanitise_reason(metadata) do
+    case Map.fetch(metadata, :reason) do
+      {:ok, reason} -> Map.put(metadata, :reason, reason |> inspect() |> truncate_string())
+      :error -> metadata
+    end
+  end
+
+  defp json_safe(value)
+       when is_binary(value) or is_number(value) or is_boolean(value) or is_atom(value),
+       do: value
+
+  defp json_safe(value) when is_map(value) do
+    Map.new(value, fn {key, val} -> {json_safe_key(key), json_safe(val)} end)
+  end
+
+  defp json_safe(value) when is_list(value), do: Enum.map(value, &json_safe/1)
+
+  defp json_safe(value), do: value |> inspect() |> truncate_string()
+
+  defp json_safe_key(key) when is_atom(key) or is_binary(key) or is_number(key), do: key
+  defp json_safe_key(key), do: key |> inspect() |> truncate_string()
+
+  defp truncate_string(string) when byte_size(string) <= 200, do: string
+  defp truncate_string(string), do: String.slice(string, 0, 200)
+
+  defp attach_span_handlers(collector_name) do
+    # :telemetry.span/3 emits <prefix> ++ [:start | :stop | :exception];
+    # the bare prefix is never emitted. Attach to the three real
+    # events and pair start -> completion on the per-call
+    # telemetry_span_context (see handle_span_event/4).
+    span_events = [
+      [:cybernetic, :archeology, :span, :start],
+      [:cybernetic, :archeology, :span, :stop],
+      [:cybernetic, :archeology, :span, :exception]
+    ]
+
+    handle_attach_result(
+      :telemetry.attach_many(
+        {:dynamic_tracer, :span},
+        span_events,
+        &__MODULE__.handle_span_event/4,
+        collector_name
+      ),
+      "span events"
     )
 
     # Also attach to existing telemetry events we want to capture
@@ -285,49 +510,93 @@ defmodule Cybernetic.Archeology.DynamicCollector do
     ]
 
     Enum.each(existing_events, fn {event_name, type} ->
-      :telemetry.attach(
-        {:dynamic_tracer, type},
-        event_name,
-        &__MODULE__.handle_telemetry_event/4,
-        type
+      handle_attach_result(
+        :telemetry.attach(
+          {:dynamic_tracer, type},
+          event_name,
+          &__MODULE__.handle_telemetry_event/4,
+          {type, collector_name}
+        ),
+        inspect(event_name)
       )
     end)
 
     Logger.debug("Attached dynamic tracer to telemetry events")
   end
 
+  defp handle_attach_result(:ok, _what), do: :ok
+
+  defp handle_attach_result({:error, :already_exists}, what) do
+    # Benign by design: telemetry handlers are global and survive a
+    # killed collector; a persisted handler with the same fun and
+    # config already delivers to this collector's registered name.
+    Logger.debug("DynamicCollector: handler for #{what} already exists; adopting it")
+    :ok
+  end
+
+  defp handle_attach_result({:error, reason}, what) do
+    Logger.error(
+      "DynamicCollector: failed to attach handler for #{what}: #{inspect(reason)}; collector starting degraded"
+    )
+
+    {:error, reason}
+  end
+
+  # Deliver a message to the collector process registered under
+  # `name`. The pid is resolved at delivery time; if no collector is
+  # registered the message is dropped. Handlers run synchronously in
+  # the emitting process, so this never raises into a producer: no
+  # send to an unregistered atom is ever attempted, and a message to
+  # a pid that dies mid-flight is dropped by the VM.
+  defp deliver(name, message) when is_atom(name) do
+    case Process.whereis(name) do
+      pid when is_pid(pid) -> send(pid, message)
+      _ -> :ok
+    end
+  end
+
+  defp deliver(_name, _message), do: :ok
+
   @doc false
-  def handle_span_event(_event_name, measurements, metadata, _config) do
-    # Extract span context from measurements/metadata
-    trace_id = get_trace_id(metadata)
-    parent_span_id = get_parent_span_id(metadata)
-    span_id = generate_span_id()
+  def handle_span_event(event, measurements, metadata, collector_name) do
+    ctx = Map.get(metadata, :telemetry_span_context)
 
-    # Get caller information from stacktrace
-    {module, function, arity, file, line} = get_caller_info(metadata)
+    case List.last(event) do
+      :start ->
+        # Resolve ids and caller attribution here, in the producer
+        # process, where the OTEL context and the caller's stack
+        # live. The span is recorded once, at completion.
+        {module, function, arity, file, line} = get_caller_info(metadata)
 
-    span = %{
-      trace_id: trace_id,
-      span_id: span_id,
-      parent_span_id: parent_span_id,
-      module: module,
-      function: function,
-      arity: arity,
-      file: file,
-      line: line,
-      timestamp: Map.get(measurements, :start_time, System.system_time(:microsecond)),
-      duration_us: Map.get(measurements, :duration, 0),
-      metadata: metadata
-    }
+        start_record = %{
+          trace_id: get_trace_id(metadata),
+          span_id: generate_span_id(),
+          parent_span_id: get_parent_span_id(metadata),
+          module: module,
+          function: function,
+          arity: arity,
+          file: file,
+          line: line,
+          timestamp_us:
+            System.convert_time_unit(
+              Map.get(measurements, :system_time, System.system_time(:native)),
+              :native,
+              :microsecond
+            ),
+          metadata: metadata
+        }
 
-    # Send to collector
-    send(__MODULE__, {:span_event, span})
+        deliver(collector_name, {:span_start, ctx, start_record})
+
+      kind when kind in [:stop, :exception] ->
+        deliver(collector_name, {:span_complete, ctx, kind, measurements, metadata})
+    end
 
     :ok
   end
 
   @doc false
-  def handle_telemetry_event(event_name, measurements, metadata, type) do
+  def handle_telemetry_event(event_name, measurements, metadata, {type, collector_name}) do
     # Convert existing telemetry events to spans
     trace_id = get_trace_id(metadata)
     span_id = generate_span_id()
@@ -350,7 +619,7 @@ defmodule Cybernetic.Archeology.DynamicCollector do
     }
 
     # Send to collector
-    send(__MODULE__, {:span_event, span})
+    deliver(collector_name, {:span_event, span})
 
     :ok
   end

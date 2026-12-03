@@ -176,10 +176,17 @@ defmodule Cybernetic.Integrations.OhMyOpencode.VSMBridge do
   @impl true
   def handle_call({:push_state, opts}, _from, state) do
     # Wrap in telemetry span for dynamic tracing
-    {result, _metadata} =
+    result =
       :telemetry.span(
         [:cybernetic, :archeology, :span],
-        %{system: :vsm_bridge, operation: :push_state, tenant_id: state.tenant_id},
+        %{
+          system: :vsm_bridge,
+          operation: :push_state,
+          tenant_id: state.tenant_id,
+          caller_info:
+            {Atom.to_string(__MODULE__), Atom.to_string(:handle_call), 3, __ENV__.file,
+             __ENV__.line}
+        },
         fn ->
           force = Keyword.get(opts, :force, false)
           systems = Keyword.get(opts, :systems, 1..5 |> Enum.to_list())
@@ -210,10 +217,17 @@ defmodule Cybernetic.Integrations.OhMyOpencode.VSMBridge do
   @impl true
   def handle_call({:pull_state, opts}, _from, state) do
     # Wrap in telemetry span for dynamic tracing
-    {result, _metadata} =
+    result =
       :telemetry.span(
         [:cybernetic, :archeology, :span],
-        %{system: :vsm_bridge, operation: :pull_state, tenant_id: state.tenant_id},
+        %{
+          system: :vsm_bridge,
+          operation: :pull_state,
+          tenant_id: state.tenant_id,
+          caller_info:
+            {Atom.to_string(__MODULE__), Atom.to_string(:handle_call), 3, __ENV__.file,
+             __ENV__.line}
+        },
         fn ->
           systems = Keyword.get(opts, :systems, 1..5 |> Enum.to_list())
 
