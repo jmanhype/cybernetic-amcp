@@ -109,6 +109,21 @@ config :cybernetic, Cybernetic.VSM.System4.Service,
   attempt_deadline_ms: 250_000,
   request_timeout_ms: 1_010_000
 
+# S4 Router per-leg deadline (Q-37 design J3). The Router runs each
+# chain leg as a task under BreakerTaskSupervisor and cuts it at
+# this deadline; the deadline wraps the ENTIRE leg — all provider
+# retries and all sleeps inside it. Sizing: the slowest bounded
+# legit leg is Ollama's 252 s (2 x (60 s timeout + 60 s
+# recv_timeout) + backoff sleeps); the hosted legacy legs bound at
+# 194 s. 260 s covers every bounded path and truncates nothing that
+# succeeds today, while deleting the unbounded terms (uncapped
+# Retry-After sleeps; ReqLLM pipeline legs with no repo-set
+# timeout). Chain ceiling at this value: 4 x 260 s + <=10.5 s
+# inter-leg backoff ~= 17.5 min. This is a policy constant,
+# deliberately NOT derived from provider constants — if provider
+# timeouts are raised, raise this by hand.
+config :cybernetic, Cybernetic.VSM.System4.Router, leg_deadline_ms: 260_000
+
 # CEP workflow hooks MFA whitelist (Phase 3 §5): {:mfa} hook
 # actions may call only these modules. The inherited default
 # (Kernel, GenServer, Task, Oban, ...) is deliberately NOT carried
