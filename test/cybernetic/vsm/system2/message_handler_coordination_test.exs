@@ -162,4 +162,87 @@ defmodule Cybernetic.VSM.System2.MessageHandlerCoordinationTest do
     assert data["resources_allocated"] == []
     assert data["resources_denied"] == ["lane_zeta"]
   end
+
+  # Q-44: the target list of a coordination request was read three
+  # different ways in this handler (lanes: four spellings; the
+  # "coordination" fan-out: :systems alone; the "coordinate" fan-out:
+  # "target_systems" alone), so spellings the lane derivation accepts
+  # allocated slots for targets that were never delivered to. These
+  # tests pin the single shared derivation: every spelling delivers
+  # identically under both operations, and what S4 is told was
+  # allocated is what was actually delivered. Delivery is matched on
+  # the fan-out's own "coordinator" mark, which keeps the oracle
+  # specific to the fan-out.
+  describe "Q-44 target spelling matrix" do
+    @spellings [
+      {"target_systems (string key)", "target_systems"},
+      {"target_systems (atom key)", :target_systems},
+      {"systems (string key)", "systems"},
+      {"systems (atom key)", :systems}
+    ]
+
+    for {label, key} <- @spellings do
+      test "coordinate op delivers to the targets named by #{label}" do
+        start_coordinator()
+
+        payload =
+          Map.merge(
+            %{"type" => "vsm.s2.coordinate", "coordination_id" => "q44_coord"},
+            %{unquote(key) => ["s3"]}
+          )
+
+        data = coordinate(payload)
+
+        assert data["status"] == "coordinated"
+        assert data["resources_allocated"] == ["s3"]
+        assert_receive {:system3_message, %{"coordinator" => "system2"}}, 1_000
+      end
+
+      test "coordination op delivers to the targets named by #{label}" do
+        payload = Map.merge(%{"action" => "coordinate"}, %{unquote(key) => ["s3"]})
+
+        assert :ok = MessageHandler.handle_message("coordination", payload, %{})
+        assert_receive {:system3_message, %{"coordinator" => "system2"}}, 1_000
+      end
+    end
+
+    test "mixed spellings: coordinate op lanes and fan-out agree on one set (P6)" do
+      start_coordinator()
+
+      payload = %{
+        "type" => "vsm.s2.coordinate",
+        "coordination_id" => "q44_p6",
+        "target_systems" => ["s1"],
+        :systems => ["s3"]
+      }
+
+      data = coordinate(payload)
+
+      assert data["resources_allocated"] == ["s1"]
+      assert_receive {:system1_message, %{"coordinator" => "system2"}}, 1_000
+      refute_receive {:system3_message, %{"coordinator" => "system2"}}, 200
+    end
+
+    test "mixed spellings: coordination op fans out to the lanes' set (P6)" do
+      payload = %{"action" => "coordinate", "target_systems" => ["s1"], :systems => ["s3"]}
+
+      assert :ok = MessageHandler.handle_message("coordination", payload, %{})
+      assert_receive {:system1_message, %{"coordinator" => "system2"}}, 1_000
+      refute_receive {:system3_message, %{"coordinator" => "system2"}}, 200
+    end
+
+    test "a single (non-list) target value is wrapped and delivered" do
+      start_coordinator()
+
+      data =
+        coordinate(%{
+          "type" => "vsm.s2.coordinate",
+          "coordination_id" => "q44_single",
+          "systems" => "s3"
+        })
+
+      assert data["resources_allocated"] == ["s3"]
+      assert_receive {:system3_message, %{"coordinator" => "system2"}}, 1_000
+    end
+  end
 end
