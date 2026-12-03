@@ -5,7 +5,8 @@ defmodule Cybernetic.VSM.System1.MessageHandlerTest do
   Most tests run in minimal test mode. The operation-message test requires
   the full VSM supervision tree (the S1 Operational supervisor), so it
   carries the `:requires_vsm_supervisor` gate consumed in
-  `test/test_helper.exs`; it runs under `config/integration.exs` or via
+  `test/test_helper.exs`; it runs when the full tree is booted under
+  `:test` with minimal mode off, or via
   `mix test --include requires_vsm_supervisor` with the full tree booted.
   """
   use ExUnit.Case, async: true

@@ -43,13 +43,14 @@ exclude =
 # Full VSM supervision tree. Suites that drive the booted tree (or
 # S3 interventions that restart VSM children) carry
 # :requires_vsm_supervisor. The tree does not boot in minimal test
-# mode; it boots under config/integration.exs.
+# mode; the gate lifts when the full tree is booted under :test
+# with minimal mode off, or when a suite starts the tree itself.
 exclude =
   if Process.whereis(Cybernetic.VSM.Supervisor) == nil do
     IO.puts(
       "test gate: :requires_vsm_supervisor excluded — " <>
         "Cybernetic.VSM.Supervisor is not running (minimal test mode; " <>
-        "the full tree boots under config/integration.exs)"
+        "the full tree boots under :test with minimal mode off)"
     )
 
     [:requires_vsm_supervisor | exclude]
