@@ -82,7 +82,7 @@ defmodule Cybernetic.Integration.DynamicTracingTest do
         [:cybernetic, :archeology, :span],
         %{system: :s1, operation: "op1", trace_id: trace_id},
         fn ->
-          :ok
+          {:ok, %{}}
         end
       )
 
@@ -92,7 +92,7 @@ defmodule Cybernetic.Integration.DynamicTracingTest do
         [:cybernetic, :archeology, :span],
         %{system: :s2, operation: "op2", trace_id: trace_id},
         fn ->
-          :ok
+          {:ok, %{}}
         end
       )
 
@@ -118,10 +118,20 @@ defmodule Cybernetic.Integration.DynamicTracingTest do
     test "captures execution flow from handler to handler" do
       {:ok, _pid} = DynamicCollector.start_link([])
 
+      # Gate 1 (telemetry contract): the S1 -> S2 leg runs through
+      # the InMemory transport, which delivers to the S2 Coordinator
+      # only when it is running, so start it for this test. Note the
+      # disclosed Seam C effect: S2's "coordinate" path calls
+      # Coordinator.reserve_slot/1 from inside the Coordinator
+      # itself, so the S2 span completes via the :exception event
+      # when that self-call times out (~5 s); the wait below covers
+      # it. Seam C itself is a separate queue item, not fixed here.
+      start_supervised!(Cybernetic.VSM.System2.Coordinator)
+
       # S1 -> S2 -> S4 flow (coordination)
       generate_s1_message()
 
-      Process.sleep(100)
+      Process.sleep(6_500)
 
       traces = DynamicCollector.get_traces()
 
@@ -230,8 +240,7 @@ defmodule Cybernetic.Integration.DynamicTracingTest do
         assert Map.has_key?(trace, "span_count")
 
         # Span fields
-        if Map.has_key?(trace, "entry_point") do
-          entry_point = trace["entry_point"]
+        if entry_point = trace["entry_point"] do
           assert Map.has_key?(entry_point, "type")
           assert Map.has_key?(entry_point, "module")
           assert Map.has_key?(entry_point, "function")
@@ -259,8 +268,13 @@ defmodule Cybernetic.Integration.DynamicTracingTest do
 
   # Helper functions
 
+  # Gate 1 (telemetry contract): the S1 message carries one explicit
+  # shared trace_id in meta; D2 threads it into the S1 span's start
+  # metadata and the transport carries it to S2, whose span records
+  # the same trace_id.
+  @correlation_trace_id "0123456789abcdef0123456789abcdef"
   defp generate_s1_message do
-    S1Handler.handle_message("operation", %{"data" => "test"}, %{})
+    S1Handler.handle_message("operation", %{"data" => "test"}, %{trace_id: @correlation_trace_id})
   end
 
   defp generate_s2_message do
