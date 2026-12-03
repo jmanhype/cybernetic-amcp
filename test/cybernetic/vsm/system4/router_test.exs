@@ -4,28 +4,28 @@ defmodule Cybernetic.VSM.System4.RouterTest do
   alias Cybernetic.VSM.System4.{Router, Episode}
 
   describe "select_chain/2" do
-    test "routes policy review to anthropic and ollama" do
+    test "routes policy review to anthropic, openai and ollama" do
       episode = Episode.new(:policy_review, "Test Policy Review", %{})
 
       chain = Router.select_chain(episode, [])
 
-      assert chain == [:anthropic, :ollama]
+      assert chain == [:anthropic, :openai, :ollama]
     end
 
-    test "routes code generation to openai and anthropic" do
+    test "routes code generation to anthropic, openai and together" do
       episode = Episode.new(:code_gen, "Test Code Generation", %{})
 
       chain = Router.select_chain(episode, [])
 
-      assert chain == [:openai, :together, :anthropic]
+      assert chain == [:anthropic, :openai, :together]
     end
 
-    test "routes root cause analysis to anthropic and openai" do
+    test "routes root cause analysis to anthropic, openai and together" do
       episode = Episode.new(:root_cause, "Test Root Cause", %{})
 
       chain = Router.select_chain(episode, [])
 
-      assert chain == [:anthropic, :together, :openai]
+      assert chain == [:anthropic, :openai, :together]
     end
 
     test "uses override chain when provided" do

@@ -113,6 +113,34 @@ exclude =
     [:requires_otel_spans | exclude]
   end
 
+# Non-wildcard DNS. The SSRF unresolvable-host tests carry
+# :requires_non_wildcard_dns; their premise is that the canary host
+# does not resolve. The probe uses the same resolver call the code
+# under test makes (SSRF.resolve_all_ips/1 calls :inet.getaddrs/2)
+# against the same canary host the tests use, so the gate measures
+# exactly the premise the tests depend on. A wildcard resolver
+# resolves every name, so the premise is environmentally false and
+# the tests are excluded; on a normal resolver the probe fails to
+# resolve and the tests run.
+dns_canary = ~c"definitely-not-a-real-domain-12345.invalid"
+
+exclude =
+  case :inet.getaddrs(dns_canary, :inet) do
+    {:ok, [_ | _]} ->
+      IO.puts(
+        "test gate: :requires_non_wildcard_dns excluded — " <>
+          "definitely-not-a-real-domain-12345.invalid resolves in this " <>
+          "environment (wildcard DNS); the unresolvable-host SSRF tests " <>
+          "require a resolver that returns NXDOMAIN/empty for " <>
+          "nonexistent names"
+      )
+
+      [:requires_non_wildcard_dns | exclude]
+
+    _no_resolution ->
+      exclude
+  end
+
 # Integration tests run via `mix test --include integration`
 ExUnit.start(exclude: exclude)
 
