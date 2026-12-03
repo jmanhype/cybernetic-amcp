@@ -417,6 +417,7 @@ defmodule Cybernetic.Security.SSRFTest do
   end
 
   describe "prepare_request/2 DNS resolution options" do
+    @tag :requires_non_wildcard_dns
     test "blocks unresolvable hosts in prod by default" do
       result =
         SSRF.prepare_request("http://definitely-not-a-real-domain-12345.invalid/api",
@@ -427,6 +428,7 @@ defmodule Cybernetic.Security.SSRFTest do
       assert {:error, :dns_resolution_failed} = result
     end
 
+    @tag :requires_non_wildcard_dns
     test "allows unresolvable hosts in dev by default" do
       result =
         SSRF.prepare_request("http://definitely-not-a-real-domain-12345.invalid/api",
@@ -439,6 +441,7 @@ defmodule Cybernetic.Security.SSRFTest do
       assert uri.host == "definitely-not-a-real-domain-12345.invalid"
     end
 
+    @tag :requires_non_wildcard_dns
     test "can force blocking unresolvable hosts in dev" do
       result =
         SSRF.prepare_request("http://definitely-not-a-real-domain-12345.invalid/api",
