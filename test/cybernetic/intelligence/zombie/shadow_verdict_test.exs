@@ -164,20 +164,33 @@ defmodule Cybernetic.Intelligence.Zombie.ShadowVerdictTest do
     # First progress event arms the reason; silence after it is evidence.
     Detector.report_progress(fixture, %{}, server: :p5_b1_arming)
 
-    assert eventually(fn ->
-             match?(
-               {:ok, %{state: :zombie}},
-               Detector.get_status(fixture, server: :p5_b1_arming)
-             )
-           end),
+    # The detector ticks every 50 ms against a 200 ms progress
+    # horizon, so the marking is due in ~250 ms — but under
+    # full-suite load the detector process can be starved well
+    # past the 3 s default window (observed failing on the
+    # PR #87 runner while passing in isolation). These two polls
+    # get 15 s: what is asserted is unchanged, only the tolerance
+    # for scheduler starvation.
+    assert eventually(
+             fn ->
+               match?(
+                 {:ok, %{state: :zombie}},
+                 Detector.get_status(fixture, server: :p5_b1_arming)
+               )
+             end,
+             15_000
+           ),
            "armed fixture was never marked zombie on progress silence"
 
-    assert eventually(fn ->
-             Enum.any?(audit_entries_of_type("zombie_verdict"), fn e ->
-               e["payload"]["name"] == "arming_fixture" and
-                 e["payload"]["reason"] == "no_progress"
-             end)
-           end)
+    assert eventually(
+             fn ->
+               Enum.any?(audit_entries_of_type("zombie_verdict"), fn e ->
+                 e["payload"]["name"] == "arming_fixture" and
+                   e["payload"]["reason"] == "no_progress"
+               end)
+             end,
+             15_000
+           )
 
     GenServer.stop(fixture)
   end
