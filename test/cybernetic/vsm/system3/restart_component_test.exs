@@ -28,14 +28,7 @@ defmodule Cybernetic.VSM.System3.RestartComponentTest do
     # Stand in a VSM.Supervisor that, like the real one, has a child
     # whose id is the Coordinator module itself. Linked to the test
     # process; dies with it.
-    if Process.whereis(Cybernetic.VSM.Supervisor) == nil do
-      children = [
-        %{id: Coordinator, start: {Dummy, :start_link, [Coordinator]}}
-      ]
-
-      {:ok, _pid} =
-        Supervisor.start_link(children, strategy: :one_for_one, name: Cybernetic.VSM.Supervisor)
-    end
+    ensure_coordinator()
 
     stop_control_supervisor()
 
@@ -46,6 +39,62 @@ defmodule Cybernetic.VSM.System3.RestartComponentTest do
       end
 
     {:ok, cs: cs_pid}
+  end
+
+  # The Coordinator registration this test depends on can be in
+  # three states when setup runs: the real tree's child is up; no
+  # VSM.Supervisor exists at all (an earlier test tore the tree
+  # down, or the app tree is not running) and the stand-in must be
+  # started; or a supervisor is mid-shutdown — its Coordinator
+  # child already unregistered while the supervisor name is still
+  # taken — in which case the name frees up within moments and
+  # the stand-in can start. The old setup only distinguished the
+  # first two by the supervisor name, so it could skip the
+  # stand-in while the child was already gone, and the test then
+  # failed instantly on a nil whereis (observed on the PR #87
+  # runner). Poll through the transition instead.
+  defp ensure_coordinator(attempts \\ 50) do
+    cond do
+      is_pid(Process.whereis(Coordinator)) ->
+        :ok
+
+      is_nil(Process.whereis(Cybernetic.VSM.Supervisor)) ->
+        children = [
+          %{id: Coordinator, start: {Dummy, :start_link, [Coordinator]}}
+        ]
+
+        {:ok, _pid} =
+          Supervisor.start_link(children, strategy: :one_for_one, name: Cybernetic.VSM.Supervisor)
+
+        :ok
+
+      attempts > 0 ->
+        Process.sleep(100)
+        ensure_coordinator(attempts - 1)
+
+      true ->
+        raise "Coordinator never registered; VSM.Supervisor is held by a tree without one"
+    end
+  end
+
+  defp wait_for(fun, timeout_ms \\ 5_000) do
+    deadline = System.monotonic_time(:millisecond) + timeout_ms
+    do_wait_for(fun, deadline)
+  end
+
+  defp do_wait_for(fun, deadline) do
+    case fun.() do
+      nil ->
+        if System.monotonic_time(:millisecond) > deadline do
+          nil
+        else
+          Process.sleep(25)
+          do_wait_for(fun, deadline)
+        end
+
+      value ->
+        value
+    end
   end
 
   defp stop_control_supervisor do
@@ -59,15 +108,23 @@ defmodule Cybernetic.VSM.System3.RestartComponentTest do
   end
 
   test "intervene restart on {:system, 2} really restarts the Coordinator child" do
-    before_pid = Process.whereis(Coordinator)
+    before_pid = wait_for(fn -> Process.whereis(Coordinator) end)
     assert is_pid(before_pid)
 
     assert {:ok, _intervention_id} =
              ControlSupervisor.intervene({:system, 2}, :restart_component, :test_restart)
 
-    after_pid = Process.whereis(Coordinator)
+    # The restarted child re-registers under the same name; poll
+    # for the replacement pid instead of sampling once.
+    after_pid =
+      wait_for(fn ->
+        case Process.whereis(Coordinator) do
+          pid when is_pid(pid) and pid != before_pid -> pid
+          _ -> nil
+        end
+      end)
+
     assert is_pid(after_pid)
-    assert after_pid != before_pid
     assert Process.alive?(after_pid)
   end
 
