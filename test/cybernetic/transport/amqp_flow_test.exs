@@ -16,14 +16,16 @@ defmodule Cybernetic.Transport.AMQPFlowTest do
     # the broker, so this setup only runs when RabbitMQ answered.
     # If the connection still fails, fail loud with the reason
     # instead of discarding it and crashing on a MatchError.
+    # Broker URL resolution: the app config first, then the
+    # AMQP_URL env the CI job exports (ci-cd's broker only accepts
+    # its own test:test credentials; the guest default below is
+    # ci.yml's broker), then the local guest default.
+    amqp_url =
+      Application.get_env(:cybernetic, :amqp_url) || System.get_env("AMQP_URL") ||
+        "amqp://guest:guest@#{@rabbit_host}:5672"
+
     conn =
-      case AMQP.Connection.open(
-             Application.get_env(
-               :cybernetic,
-               :amqp_url,
-               "amqp://guest:guest@#{@rabbit_host}:5672"
-             )
-           ) do
+      case AMQP.Connection.open(amqp_url) do
         {:ok, conn} ->
           conn
 
