@@ -40,6 +40,13 @@ defmodule Cybernetic.VSM.System3.ControlSupervisorStatsExitTest do
   alias Cybernetic.VSM.System4.Service
 
   setup do
+    # The Service name must be free before a test registers its
+    # own stand-in, but absence is only eventual: the previous
+    # test's registered process is killed from on_exit and its
+    # unregistration can lag into this setup (run 47258480952
+    # found the name still held). Poll for the name to clear,
+    # then assert on the settled state.
+    wait_for_unregistered(Service)
     assert Process.whereis(Service) == nil
 
     pid =
@@ -53,6 +60,20 @@ defmodule Cybernetic.VSM.System3.ControlSupervisorStatsExitTest do
     end)
 
     {:ok, cs: pid}
+  end
+
+  defp wait_for_unregistered(name, timeout_ms \\ 5_000) do
+    deadline = System.monotonic_time(:millisecond) + timeout_ms
+    do_wait_for_unregistered(name, deadline)
+  end
+
+  defp do_wait_for_unregistered(name, deadline) do
+    if Process.whereis(name) == nil or System.monotonic_time(:millisecond) > deadline do
+      :ok
+    else
+      Process.sleep(25)
+      do_wait_for_unregistered(name, deadline)
+    end
   end
 
   # Call with a generous timeout: in the hung-Service case the

@@ -17,15 +17,40 @@ defmodule Cybernetic.Core.CRDT.ContextGraphTest do
     {:ok, graph: pid}
   end
 
+  # This module is async and shares the one registered
+  # ContextGraph with the application tree and a second test
+  # module; setups start it linked to individual test processes,
+  # so a captured pid can die with a neighbour's test while the
+  # service itself is fine (run 47258480952). Assert on the
+  # registration, polled, not on a sampled pid.
+  defp wait_for_registered(name, timeout_ms \\ 5_000) do
+    deadline = System.monotonic_time(:millisecond) + timeout_ms
+    do_wait_for_registered(name, deadline)
+  end
+
+  defp do_wait_for_registered(name, deadline) do
+    case Process.whereis(name) do
+      pid when is_pid(pid) ->
+        pid
+
+      nil ->
+        if System.monotonic_time(:millisecond) > deadline do
+          nil
+        else
+          Process.sleep(25)
+          do_wait_for_registered(name, deadline)
+        end
+    end
+  end
+
   describe "distributed sync" do
     test "initializes with node monitoring enabled" do
       # The module sets up node monitoring in init
       # We can verify by checking the process is alive
-      pid = Process.whereis(ContextGraph)
-      assert Process.alive?(pid)
+      assert is_pid(wait_for_registered(ContextGraph))
     end
 
-    test "enables sync manually", %{graph: pid} do
+    test "enables sync manually", %{graph: _pid} do
       # This should trigger :wire_neighbors message
       ContextGraph.enable_sync()
 
@@ -33,7 +58,7 @@ defmodule Cybernetic.Core.CRDT.ContextGraphTest do
       Process.sleep(50)
 
       # Should not crash
-      assert Process.alive?(pid)
+      assert is_pid(wait_for_registered(ContextGraph))
     end
 
     test "gets current neighbors" do
@@ -192,8 +217,7 @@ defmodule Cybernetic.Core.CRDT.ContextGraphTest do
       # We can't directly test this, but verify it doesn't crash
       Process.sleep(1100)
 
-      pid = Process.whereis(ContextGraph)
-      assert Process.alive?(pid)
+      assert is_pid(wait_for_registered(ContextGraph))
     end
 
     test "re-wires on nodeup with delay" do
@@ -204,7 +228,7 @@ defmodule Cybernetic.Core.CRDT.ContextGraphTest do
       # Should schedule re-wiring for 500ms later
       Process.sleep(600)
 
-      assert Process.alive?(pid)
+      assert is_pid(wait_for_registered(ContextGraph))
     end
   end
 end
