@@ -209,6 +209,15 @@ defmodule Cybernetic.Workloads.SDLC do
             amendment: forecast.amendment
           })
 
+          # The proposal escalates on the existing vertical
+          # fabric (telemetry [:cybernetic, :algedonic]),
+          # attributed by node_id, alongside the audit record.
+          :telemetry.execute([:cybernetic, :algedonic], %{intensity: 5}, %{
+            child_id: node_id,
+            kind: :amendment_proposal,
+            cycle: forecast.cycle
+          })
+
           {:settled, :amendment_proposed}
 
         {:settled, :hold} ->

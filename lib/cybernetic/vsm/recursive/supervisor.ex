@@ -1231,6 +1231,20 @@ defmodule Cybernetic.VSM.Recursive.ChildS3 do
 
         state = %{state | violations: violations, gate_open: false}
 
+        # Algedonic escalation on the gate-close transition:
+        # the child's pain signal leaves on the existing
+        # vertical fabric (telemetry [:cybernetic, :algedonic],
+        # consumed by the Goldrush algedonic path and the
+        # parent's witnesses), attributed by child_id. With no
+        # handler attached this is a no-op — the ladder's
+        # behavior is unchanged.
+        if violations == 1 do
+          :telemetry.execute([:cybernetic, :algedonic], %{intensity: 3}, %{
+            child_id: state.child_id,
+            kind: :quota_violation
+          })
+        end
+
         if violations >= @kill_after_violations and not state.terminating do
           Logger.error(
             "Child VSM #{state.child_id} violating memory quota #{violations} consecutive checks, requesting self-stop"
@@ -1245,6 +1259,12 @@ defmodule Cybernetic.VSM.Recursive.ChildS3 do
             memory_mb: memory_mb,
             quota_mb: state.bounds.memory_mb,
             violations: violations
+          })
+
+          :telemetry.execute([:cybernetic, :algedonic], %{intensity: 9}, %{
+            child_id: state.child_id,
+            kind: :self_stop,
+            reason: :memory_quota
           })
 
           # Asynchronous self-stop: no synchronous call into
