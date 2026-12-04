@@ -376,7 +376,15 @@ jobs:
     name: Deploy to Production
     runs-on: ubuntu-latest
     needs: [build, integration]
-    if: github.ref == 'refs/heads/main'
+    # SCAFFOLD — disabled until a production environment exists. The
+    # deploy step is an echo with commented-out examples, its smoke
+    # test curls the placeholder https://cybernetic.example.com/health,
+    # and its notify step posts to a Slack webhook that was never
+    # provisioned. It became reachable for the first time when the
+    # boot-smoke Integration Tests job passed (run 47274839763) and
+    # could only ever fail. Whoever provisions production replaces
+    # the placeholder steps and restores the main-branch condition.
+    if: false
     environment: production
     
     steps:
