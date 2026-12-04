@@ -306,8 +306,14 @@ jobs:
         # this app: the image's RELEASE_NODE (cybernetic@127.0.0.1) cannot
         # start distribution with short names, so a plain docker run dies
         # in net_kernel ("Can't set short node name!") before the app boots.
+        # The audit log defaults to the CWD-relative priv/audit and the
+        # app user cannot create it under /app in the image, so Audit.Log
+        # init crashes the boot (run 47272253731). A named volume at
+        # /app/priv is also what a real deployment wants — audit records
+        # are meant to persist.
         run: |
           docker run -d --name cybernetic-smoke --network host \
+            -v cybernetic-audit:/app/priv \
             -e RELEASE_DISTRIBUTION=none \
             -e DATABASE_URL -e AMQP_URL -e REDIS_URL \
             -e SECRET_KEY_BASE -e CYBERNETIC_HMAC_SECRET \
@@ -339,7 +345,9 @@ jobs:
 
       - name: Cleanup
         if: always()
-        run: docker rm -f cybernetic-smoke || true
+        run: |
+          docker rm -f cybernetic-smoke || true
+          docker volume rm cybernetic-audit || true
 
   deploy-staging:
     name: Deploy to Staging
