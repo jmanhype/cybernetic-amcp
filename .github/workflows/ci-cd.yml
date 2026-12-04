@@ -306,14 +306,17 @@ jobs:
         # this app: the image's RELEASE_NODE (cybernetic@127.0.0.1) cannot
         # start distribution with short names, so a plain docker run dies
         # in net_kernel ("Can't set short node name!") before the app boots.
-        # The audit log defaults to the CWD-relative priv/audit and the
-        # app user cannot create it under /app in the image, so Audit.Log
-        # init crashes the boot (run 47272253731). A named volume at
-        # /app/priv is also what a real deployment wants — audit records
-        # are meant to persist.
+        # The audit log defaults to the CWD-relative priv/audit, and the
+        # app user cannot create directories under the image's /app, so
+        # Audit.Log init crashes the boot (run 47272253731, enoent). A
+        # named volume did not fix it (run 47273545693, eacces): a fresh
+        # volume root is root-owned, and the app runs as uid 1000. The
+        # smoke only needs a writable audit dir, so it mounts a tmpfs
+        # owned by the app user. (A real deployment still wants a
+        # persistent, correctly-owned volume there.)
         run: |
           docker run -d --name cybernetic-smoke --network host \
-            -v cybernetic-audit:/app/priv \
+            --tmpfs /app/priv:uid=1000,gid=1000,mode=0755 \
             -e RELEASE_DISTRIBUTION=none \
             -e DATABASE_URL -e AMQP_URL -e REDIS_URL \
             -e SECRET_KEY_BASE -e CYBERNETIC_HMAC_SECRET \
@@ -345,9 +348,7 @@ jobs:
 
       - name: Cleanup
         if: always()
-        run: |
-          docker rm -f cybernetic-smoke || true
-          docker volume rm cybernetic-audit || true
+        run: docker rm -f cybernetic-smoke || true
 
   deploy-staging:
     name: Deploy to Staging
