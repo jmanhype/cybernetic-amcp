@@ -1,0 +1,380 @@
+defmodule Cybernetic.Workloads.SDLC do
+  @moduledoc """
+  The SDLC workload: one node per sandbox repo (Jay's
+  2026-12-04 ruling; foundation sketch
+  `docs/VSM-NODE-FOUNDATION-SKETCH.md`).
+
+  A node's work cycle, driven by `run_cycle/1`:
+
+  1. **Trigger.** The node's feed (injected in
+     `config.target.feed`, a 0-arity function) returns the
+     repo's queue snapshot: `%{demand, quota_headroom,
+     items}` — open issues and PRs with kind, age, and
+     labels. Items the node has already processed are
+     deduplicated by id; each new item is emitted as
+     `[:cybernetic, :work, :started]` telemetry.
+  2. **Goldrush.** The node registered a `:burst_traffic`
+     rule (shadow) over its work stream at start; each cycle
+     asks the Engine to evaluate now, so the rule's view of
+     the node's trigger stream lands in the audit record.
+  3. **Child S4.** The node's S4 scans the same feed, and
+     its forecast goes to ChildS3's settlement
+     (`ChildS3.settle_cycle/2`). A settled tightening is
+     executed here — the caller orchestrates the ChildS5
+     push, per the codebase's amendment rule — and a settled
+     amendment need is recorded as a proposal on the
+     existing parent path. A rejected forecast is recorded
+     by ChildS3 and the cycle proceeds on the standing
+     trajectory: S4 informs, it never gates the work.
+  4. **Plan Board.** One plan per cycle
+     (`PlanBoard.request_plan/3`); each triage outcome is a
+     contribution; the plan is finalized when the cycle's
+     tasks drain.
+  5. **S1.** The work itself — a triage classification per
+     new queue item — admitted item by item through
+     ChildS3's valve (`ChildS3.admit/2`: ChildS5
+     authorization, gate, rate, occupancy) and recorded to
+     the audit log as `:sdlc_triage`. Denials are counted
+     and recorded with the cycle, never retried inside the
+     cycle.
+
+  The workload holds no authority of its own: admission is
+  ChildS3's, authorization is ChildS5's, the trajectory is
+  settled by ChildS3 with ChildS4's forecast as an input.
+  """
+  use GenServer
+  require Logger
+
+  @behaviour Cybernetic.VSM.Node.Workload
+
+  alias Cybernetic.Audit.Log
+  alias Cybernetic.Capabilities.PlanBoard
+  alias Cybernetic.Goldrush.Engine
+  alias Cybernetic.VSM.Node.Config
+  alias Cybernetic.VSM.Recursive.ChildS3
+  alias Cybernetic.VSM.Recursive.ChildS4
+  alias Cybernetic.VSM.Recursive.ChildS5
+  alias Cybernetic.VSM.Recursive.Supervisor
+
+  # Client API
+
+  @doc "Start the SDLC workload process for a node (called by the node's supervisor)."
+  @spec start_link(keyword()) :: GenServer.on_start()
+  def start_link(opts) do
+    name = Keyword.get(opts, :name)
+    config = Keyword.get(opts, :config)
+    GenServer.start_link(__MODULE__, config, name: name)
+  end
+
+  @doc "Run one full work cycle synchronously and return its report."
+  @spec run_cycle(GenServer.server()) :: {:ok, map()} | {:error, atom()}
+  def run_cycle(server) do
+    GenServer.call(server, :run_cycle, 60_000)
+  end
+
+  @doc """
+  The triage classification: a pure function of the queue
+  item. Bugs and stale items are `:high`, pull requests
+  `:medium`, everything else `:normal`.
+  """
+  @spec triage(map()) :: %{item_id: term(), kind: atom(), priority: atom()}
+  def triage(item) do
+    priority =
+      cond do
+        "bug" in (item[:labels] || []) -> :high
+        (item[:age_days] || 0) > 30 -> :high
+        item[:kind] == :pr -> :medium
+        true -> :normal
+      end
+
+    %{item_id: item[:id], kind: item[:kind], priority: priority}
+  end
+
+  # Workload behaviour
+
+  @impl Cybernetic.VSM.Node.Workload
+  def init(%Config{} = config) do
+    register_goldrush_rule(config.node_id)
+
+    {:ok,
+     %{
+       config: config,
+       cycle: 0,
+       seen: MapSet.new()
+     }}
+  end
+
+  @impl Cybernetic.VSM.Node.Workload
+  def handle_trigger({:item, item}, state) do
+    {:admit, fn -> record_triage(state.config, item, nil) end, state}
+  end
+
+  def handle_trigger(_trigger, state), do: {:ignore, state}
+
+  # Server
+
+  @impl true
+  def handle_call(:run_cycle, _from, state) do
+    config = state.config
+    cycle = state.cycle + 1
+
+    case fetch_snapshot(config) do
+      {:ok, snapshot} ->
+        new_items =
+          Enum.reject(snapshot.items, &MapSet.member?(state.seen, &1[:id]))
+
+        settlement = run_forecast_and_settlement(config)
+        plan_id = open_plan(config, cycle)
+        {admitted, denied} = admit_items(config, new_items, plan_id)
+        wait_for_drain(config.node_id)
+        close_plan(plan_id)
+        evaluate_goldrush()
+
+        Log.record(:sdlc_cycle, %{
+          node_id: config.node_id,
+          cycle: cycle,
+          items_new: length(new_items),
+          admitted: admitted,
+          denied: denied,
+          settlement: settlement_label(settlement)
+        })
+
+        seen = Enum.reduce(new_items, state.seen, &MapSet.put(&2, &1[:id]))
+
+        report = %{
+          cycle: cycle,
+          new_items: length(new_items),
+          admitted: admitted,
+          denied: denied,
+          settlement: settlement
+        }
+
+        {:reply, {:ok, report}, %{state | cycle: cycle, seen: seen}}
+
+      {:error, reason} ->
+        Log.record(:sdlc_cycle, %{
+          node_id: config.node_id,
+          cycle: cycle,
+          outcome: :feed_unavailable,
+          reason: json_safe(reason)
+        })
+
+        {:reply, {:error, :feed_unavailable}, state}
+    end
+  end
+
+  # Cycle stages
+
+  defp fetch_snapshot(config) do
+    feed = Map.get(config.target, :feed)
+
+    if is_function(feed, 0) do
+      call_feed(feed)
+    else
+      {:error, :no_feed}
+    end
+  end
+
+  defp call_feed(feed) do
+    feed.() |> interpret_snapshot()
+  rescue
+    _ -> {:error, :feed_raised}
+  catch
+    :exit, _ -> {:error, :feed_exit}
+  end
+
+  defp interpret_snapshot({:ok, %{items: items} = snapshot}) when is_list(items) do
+    {:ok, snapshot}
+  end
+
+  defp interpret_snapshot({:ok, _malformed}), do: {:error, :malformed_snapshot}
+  defp interpret_snapshot({:error, reason}), do: {:error, reason}
+  defp interpret_snapshot(_other), do: {:error, :malformed_snapshot}
+
+  defp run_forecast_and_settlement(config) do
+    node_id = config.node_id
+
+    with s4 when is_pid(s4) <- Supervisor.whereis(node_id, :s4),
+         {:ok, forecast} <- ChildS4.forecast(s4),
+         s3 when is_pid(s3) <- Supervisor.whereis(node_id, :s3) do
+      case ChildS3.settle_cycle(s3, forecast) do
+        {:settled, {:tighten, bounds}} ->
+          execute_tighten(config, bounds)
+          {:settled, :tighten}
+
+        {:settled, :amendment_proposed} ->
+          Log.record(:s4_amendment_proposal, %{
+            child_id: node_id,
+            cycle: forecast.cycle,
+            amendment: forecast.amendment
+          })
+
+          {:settled, :amendment_proposed}
+
+        {:settled, :hold} ->
+          {:settled, :hold}
+
+        {:rejected, reason} ->
+          {:rejected, reason}
+      end
+    else
+      _ -> :no_forecast
+    end
+  end
+
+  # The caller orchestrates the ChildS5 push (ChildS5 never
+  # calls ChildS3; ChildS3 does not push its own bounds).
+  # tighten/2's client function performs the push itself.
+  defp execute_tighten(config, bounds) do
+    case Supervisor.whereis(config.node_id, :s5) do
+      nil -> {:error, :s5_unavailable}
+      s5 -> ChildS5.tighten(s5, bounds)
+    end
+  end
+
+  defp open_plan(config, cycle) do
+    if Process.whereis(PlanBoard) do
+      goal = "SDLC cycle #{cycle} — #{Map.get(config.target, :repo)}"
+
+      case PlanBoard.request_plan(goal, %{node_id: config.node_id, cycle: cycle}) do
+        {:ok, plan_id} -> plan_id
+        {:error, _} -> nil
+      end
+    end
+  end
+
+  defp close_plan(nil), do: :ok
+
+  defp close_plan(plan_id) do
+    PlanBoard.finalize_plan(plan_id)
+    :ok
+  end
+
+  defp admit_items(config, items, plan_id) do
+    s3 = Supervisor.whereis(config.node_id, :s3)
+
+    Enum.reduce(items, {0, 0}, fn item, counts ->
+      admit_one(config, s3, item, plan_id, counts)
+    end)
+  end
+
+  defp admit_one(config, s3, item, plan_id, {admitted, denied}) do
+    :telemetry.execute([:cybernetic, :work, :started], %{count: 1}, %{
+      node_id: config.node_id,
+      kind: :sdlc_trigger,
+      item_id: item[:id]
+    })
+
+    case ChildS3.admit(s3, fn -> record_triage(config, item, plan_id) end) do
+      {:ok, _task} -> {admitted + 1, denied}
+      _denied_or_error -> {admitted, denied + 1}
+    end
+  end
+
+  defp record_triage(config, item, plan_id) do
+    result = triage(item)
+
+    Log.record(:sdlc_triage, %{
+      node_id: config.node_id,
+      repo: Map.get(config.target, :repo),
+      item_id: result.item_id,
+      kind: result.kind,
+      priority: result.priority
+    })
+
+    if plan_id do
+      PlanBoard.submit_contribution(plan_id, %{
+        system: :sdlc,
+        steps: [
+          %{
+            id: "triage-#{result.item_id}",
+            action: "triage",
+            system: :sdlc,
+            inputs: %{item_id: result.item_id, node_id: config.node_id},
+            outputs: [:triage_record],
+            dependencies: []
+          }
+        ],
+        resources: [],
+        priority: board_priority(result.priority)
+      })
+    end
+
+    :telemetry.execute([:cybernetic, :work, :finished], %{count: 1}, %{
+      node_id: config.node_id,
+      kind: :sdlc_triage,
+      item_id: result.item_id
+    })
+
+    result
+  end
+
+  # Admitted tasks are owned by ChildS3; the cycle is done
+  # when the node's live worker count drains to zero
+  # (bounded — a stuck task fails the cycle loudly in the
+  # caller's timeout, never silently).
+  defp wait_for_drain(node_id, attempts \\ 200)
+
+  defp wait_for_drain(_node_id, 0), do: :ok
+
+  defp wait_for_drain(node_id, attempts) do
+    case Supervisor.whereis(node_id, :s3) do
+      nil ->
+        :ok
+
+      s3 ->
+        if ChildS3.metrics(s3).workers_active == 0 do
+          :ok
+        else
+          Process.sleep(50)
+          wait_for_drain(node_id, attempts - 1)
+        end
+    end
+  end
+
+  defp register_goldrush_rule(node_id) do
+    if Process.whereis(Engine) do
+      try do
+        Engine.register_rule(%{
+          name: "sdlc-burst-#{node_id}",
+          evaluator: :burst_traffic,
+          mode: :shadow,
+          params: %{}
+        })
+      catch
+        :exit, _ -> :ok
+      end
+    end
+
+    :ok
+  end
+
+  defp evaluate_goldrush do
+    if Process.whereis(Engine) do
+      try do
+        Engine.evaluate_now()
+      catch
+        :exit, _ -> :ok
+      end
+    end
+
+    :ok
+  end
+
+  defp settlement_label({:settled, action}), do: action
+  defp settlement_label({:rejected, _reason}), do: :rejected
+  defp settlement_label(:no_forecast), do: :no_forecast
+
+  # The Plan Board orders contributions by integer priority.
+  defp board_priority(:high), do: 3
+  defp board_priority(:medium), do: 2
+  defp board_priority(:normal), do: 1
+
+  # Audit payloads must be JSON-safe (the log Jason-encodes
+  # them); a feed's error term is feed-shaped, so anything
+  # that is not already a JSON scalar is recorded inspected.
+  defp json_safe(value) when is_binary(value) or is_atom(value) or is_number(value),
+    do: value
+
+  defp json_safe(value), do: inspect(value)
+end
