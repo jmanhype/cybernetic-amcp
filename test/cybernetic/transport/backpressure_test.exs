@@ -1,7 +1,7 @@
 defmodule Cybernetic.Transport.BackpressureTest do
   use ExUnit.Case
   alias Cybernetic.Transport.Backpressure
-  alias Cybernetic.Transport.Backpressure.{Producer, Consumer, Transformer}
+  alias Cybernetic.Transport.Backpressure.{Consumer, Producer, Transformer}
 
   describe "Producer" do
     test "accepts and queues events" do

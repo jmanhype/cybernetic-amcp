@@ -14,21 +14,21 @@ defmodule Cybernetic.VSM.System4.LLM.Pipeline.Steps.PromptTemplate do
   You are a sophisticated AI model tasked with analysis.
   Analysis Type: {{kind}}
   Priority Level: {{priority}}
-  
+
   Please analyze the provided data with high precision.
   """
 
   @user_analysis_fallback """
   Please process the following information:
-  
+
   Source System: {{source_system}}
   Timestamp: {{created_at}}
-  
+
   Data Content:
   {{data}}
-  
+
   {{metadata}}
-  
+
   Provide a comprehensive evaluation based on the parameters above.
   """
 
@@ -36,6 +36,7 @@ defmodule Cybernetic.VSM.System4.LLM.Pipeline.Steps.PromptTemplate do
     case :ets.whereis(@table_name) do
       :undefined ->
         :ets.new(@table_name, [:named_table, :public, read_concurrency: true])
+
       _ref ->
         :ok
     end
@@ -110,8 +111,11 @@ defmodule Cybernetic.VSM.System4.LLM.Pipeline.Steps.PromptTemplate do
 
   defp get_cached_content(filename, fallback) do
     ensure_table_exists()
+
     case :ets.lookup(@table_name, filename) do
-      [{^filename, content}] -> content
+      [{^filename, content}] ->
+        content
+
       [] ->
         content = read_from_disk(filename, fallback)
         :ets.insert(@table_name, {filename, content})
@@ -131,6 +135,7 @@ defmodule Cybernetic.VSM.System4.LLM.Pipeline.Steps.PromptTemplate do
     case File.read(path) do
       {:ok, content} ->
         content
+
       {:error, _reason} ->
         Logger.warning("Failed to load prompt template #{filename} from disk, using fallback.")
         fallback

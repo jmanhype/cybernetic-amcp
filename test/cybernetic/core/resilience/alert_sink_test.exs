@@ -110,8 +110,8 @@ defmodule Cybernetic.Core.Resilience.AlertSinkTest do
   use ExUnit.Case, async: false
 
   alias Cybernetic.Audit.Log
-  alias Cybernetic.Core.Resilience.AlertSinkTest.CaptureServer
   alias Cybernetic.Core.Resilience.{AdaptiveCircuitBreaker, CircuitBreakerAlerts}
+  alias Cybernetic.Core.Resilience.AlertSinkTest.CaptureServer
 
   @registry Cybernetic.Core.Resilience.AdaptiveCircuitBreaker.Registry
   @delivery_supervisor Cybernetic.Core.Resilience.AlertDeliverySupervisor

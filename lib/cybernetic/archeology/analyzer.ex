@@ -31,18 +31,24 @@ defmodule Cybernetic.Archeology.Analyzer do
 
         # Update module map
         Enum.reduce(modules, acc, fn module, inner_acc ->
-          Map.update(inner_acc, module, %{
-            trace_ids: [trace.entry_point_id],
-            functions: Enum.filter(trace.functions, fn fn_ref -> fn_ref.module == module end)
-          }, fn existing ->
-            %{existing |
-              trace_ids: [trace.entry_point_id | existing.trace_ids] |> Enum.uniq(),
-              functions:
-                (existing.functions ++
-                  Enum.filter(trace.functions, fn fn_ref -> fn_ref.module == module end))
-                |> Enum.uniq_by(fn fn_ref -> {fn_ref.function, fn_ref.arity} end)
-            }
-          end)
+          Map.update(
+            inner_acc,
+            module,
+            %{
+              trace_ids: [trace.entry_point_id],
+              functions: Enum.filter(trace.functions, fn fn_ref -> fn_ref.module == module end)
+            },
+            fn existing ->
+              %{
+                existing
+                | trace_ids: [trace.entry_point_id | existing.trace_ids] |> Enum.uniq(),
+                  functions:
+                    (existing.functions ++
+                       Enum.filter(trace.functions, fn fn_ref -> fn_ref.module == module end))
+                    |> Enum.uniq_by(fn fn_ref -> {fn_ref.function, fn_ref.arity} end)
+              }
+            end
+          )
         end)
       end)
 
@@ -87,7 +93,7 @@ defmodule Cybernetic.Archeology.Analyzer do
       |> length()
 
     avg_trace_length =
-      if length(traces) > 0 do
+      if not Enum.empty?(traces) do
         total =
           traces
           |> Enum.map(&length(&1.functions))

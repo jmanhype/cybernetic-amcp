@@ -17,7 +17,7 @@ defmodule Cybernetic.Content.Connectors.Drupal do
   - Relationship includes
   - Incremental sync via changed timestamp
   - Multilingual content
-  
+
   ## VSM Architecture
 
   This connector operates as part of System 1 (Operations) in the Viable
@@ -149,7 +149,8 @@ defmodule Cybernetic.Content.Connectors.Drupal do
     since_timestamp = DateTime.to_unix(since)
 
     Enum.reduce_while(state.content_types, {:ok, []}, fn ct, {:ok, acc} ->
-      filter = "filter[changed][condition][path]=changed&filter[changed][condition][operator]=%3E%3D&filter[changed][condition][value]=#{since_timestamp}"
+      filter =
+        "filter[changed][condition][path]=changed&filter[changed][condition][operator]=%3E%3D&filter[changed][condition][value]=#{since_timestamp}"
 
       case fetch_all_with_filter(state, ct, filter) do
         {:ok, items} -> {:cont, {:ok, acc ++ items}}
@@ -338,7 +339,13 @@ defmodule Cybernetic.Content.Connectors.Drupal do
         if length(items) < state.page_limit do
           {:ok, acc ++ items}
         else
-          fetch_filtered_page(state, content_type, filter, offset + state.page_limit, acc ++ items)
+          fetch_filtered_page(
+            state,
+            content_type,
+            filter,
+            offset + state.page_limit,
+            acc ++ items
+          )
         end
 
       {:ok, %{status: status}} ->

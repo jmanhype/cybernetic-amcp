@@ -16,7 +16,7 @@ defmodule Cybernetic.Content.Connectors.Strapi do
   - Deep population of relations
   - Incremental sync via updatedAt filter
   - Multiple locales
-  
+
   ## VSM Architecture
 
   This connector operates as part of System 1 (Operations) in the Viable
@@ -273,19 +273,19 @@ defmodule Cybernetic.Content.Connectors.Strapi do
   defp discover_content_types(state) do
     # Try to fetch content types from Strapi API
     url = "#{state.api_base}/content-type-builder/content-types"
-    
+
     case make_request(state, url) do
       {:ok, %{status: 200, body: %{"data" => types}}} when is_list(types) ->
         types
-        |> Enum.filter(fn t -> 
+        |> Enum.filter(fn t ->
           api_id = get_in(t, ["uid"]) || ""
           String.starts_with?(api_id, "api::")
         end)
-        |> Enum.map(fn t -> 
+        |> Enum.map(fn t ->
           uid = t["uid"] || ""
           uid |> String.replace("api::", "") |> String.replace(".", "-")
         end)
-        
+
       _ ->
         # Fallback to common content types if API discovery fails
         ["articles", "pages", "posts", "blogs"]
@@ -447,7 +447,9 @@ defmodule Cybernetic.Content.Connectors.Strapi do
 
   defp render_children(_), do: ""
 
-  defp render_list_item(%{"children" => children}), do: "<li>" <> render_children(children) <> "</li>"
+  defp render_list_item(%{"children" => children}),
+    do: "<li>" <> render_children(children) <> "</li>"
+
   defp render_list_item(_), do: ""
 
   @spec extract_author(map()) :: String.t() | nil

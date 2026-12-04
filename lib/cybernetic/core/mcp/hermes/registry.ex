@@ -38,6 +38,7 @@ defmodule Cybernetic.Core.MCP.Hermes.Registry do
   @tool_registered_event [:cybernetic, :mcp_registry, :tool_registered]
 
   defmodule Tool do
+    @moduledoc "Struct describing a tool held in the Hermes MCP registry."
     @type t :: %__MODULE__{
             name: String.t(),
             description: String.t(),

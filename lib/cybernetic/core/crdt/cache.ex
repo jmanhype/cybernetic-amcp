@@ -259,7 +259,7 @@ defmodule Cybernetic.Core.CRDT.Cache do
         List.delete(access_order, key)
       end)
 
-    if length(expired_keys) > 0 do
+    if not Enum.empty?(expired_keys) do
       :telemetry.execute([:cyb, :crdt_cache, :eviction], %{count: length(expired_keys)}, %{
         reason: :ttl
       })

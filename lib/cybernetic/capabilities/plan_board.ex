@@ -369,7 +369,7 @@ defmodule Cybernetic.Capabilities.PlanBoard do
 
     new_plans = Map.drop(plans_after_timeout, deletable_ids)
 
-    if length(expired_ids) > 0 or length(deletable_ids) > 0 do
+    if not Enum.empty?(expired_ids) or not Enum.empty?(deletable_ids) do
       Logger.info("Plan cleanup",
         expired: length(expired_ids),
         deleted: length(deletable_ids),

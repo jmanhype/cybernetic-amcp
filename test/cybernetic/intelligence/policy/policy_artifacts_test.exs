@@ -542,8 +542,21 @@ defmodule Cybernetic.Intelligence.Policy.PolicyArtifactsTest do
 
   defp stop_if_running(module) do
     case Process.whereis(module) do
-      nil -> :ok
-      pid -> if Process.alive?(pid), do: GenServer.stop(pid)
+      nil ->
+        :ok
+
+      pid ->
+        # The pid can die between the alive? check and the stop —
+        # it is linked to the test process, whose exit is exactly
+        # what triggers the on_exit stops — and GenServer.stop on
+        # a just-died pid exits with :noproc, failing the test in
+        # its cleanup (observed on the PR #87 runner). Catch it:
+        # already dead is the desired end state.
+        try do
+          if Process.alive?(pid), do: GenServer.stop(pid)
+        catch
+          :exit, _ -> :ok
+        end
     end
   end
 end

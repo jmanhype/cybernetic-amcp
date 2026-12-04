@@ -1,4 +1,4 @@
 # Credo baseline - do not increase this number
 # Run `./scripts/credo_ratchet.sh` to check
-# Current as of 2025-12-20
-292
+# Current as of 2026-12-03 (fix/ci-green: locked in the 361 -> 274 reduction)
+274

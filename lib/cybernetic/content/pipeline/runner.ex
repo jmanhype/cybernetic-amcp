@@ -58,7 +58,13 @@ defmodule Cybernetic.Content.Pipeline.Runner do
   """
   @spec run(source(), String.t(), keyword(), GenServer.server()) :: pipeline_result()
   def run(source, tenant_id, opts, container_server) do
-    run_pipeline(source, tenant_id, opts, %{container_server: container_server}, generate_job_id())
+    run_pipeline(
+      source,
+      tenant_id,
+      opts,
+      %{container_server: container_server},
+      generate_job_id()
+    )
   end
 
   @doc "Run the stage chain with a caller-assigned result id."
@@ -416,6 +422,4 @@ defmodule Cybernetic.Content.Pipeline.Runner do
       metadata
     )
   end
-
-
 end

@@ -16,7 +16,7 @@ defmodule Cybernetic.Core.Security.NonceBloomTest do
         node(),
         # exchange
         "",
-        # routing_key  
+        # routing_key
         "",
         # content_type
         "application/json",

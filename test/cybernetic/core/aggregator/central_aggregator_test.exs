@@ -41,7 +41,7 @@ defmodule Cybernetic.Core.Aggregator.CentralAggregatorTest do
 
       # Verify entry in ETS
       entries = :ets.tab2list(:cyb_agg_window)
-      assert length(entries) > 0
+      assert not Enum.empty?(entries)
 
       {_timestamp, entry} = hd(entries)
       assert entry.source == [:cybernetic, :work, :finished]
@@ -59,7 +59,7 @@ defmodule Cybernetic.Core.Aggregator.CentralAggregatorTest do
       Process.sleep(10)
 
       entries = :ets.tab2list(:cyb_agg_window)
-      assert length(entries) > 0
+      assert not Enum.empty?(entries)
 
       {_ts, entry} = hd(entries)
       assert entry.severity == "warning"
@@ -144,7 +144,7 @@ defmodule Cybernetic.Core.Aggregator.CentralAggregatorTest do
       assert meta.window == "60s"
 
       # Should have aggregated our 5 events
-      assert length(measurements.facts) > 0
+      assert not Enum.empty?(measurements.facts)
 
       :telemetry.detach({__MODULE__, ref})
     end
@@ -250,13 +250,13 @@ defmodule Cybernetic.Core.Aggregator.CentralAggregatorTest do
 
       send(Process.whereis(CentralAggregator), :emit)
 
-      # Give time for emission processing  
+      # Give time for emission processing
       Process.sleep(100)
 
       assert_receive {:facts, facts}, 1_000
 
       # Should have at least 1 fact group (may be aggregated)
-      assert length(facts) >= 1
+      assert not Enum.empty?(facts)
 
       # Find the aggregated batch events
       batch_fact =

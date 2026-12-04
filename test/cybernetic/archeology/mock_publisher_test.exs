@@ -39,6 +39,7 @@ defmodule Cybernetic.Archeology.MockPublisherTest do
 
       if pid == nil do
         {:ok, pid} = MockPublisher.start_link()
+
         on_exit(fn ->
           if Process.alive?(pid), do: GenServer.stop(pid, :normal, 1000)
         end)

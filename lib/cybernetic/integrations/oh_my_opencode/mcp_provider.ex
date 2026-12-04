@@ -12,8 +12,8 @@ defmodule Cybernetic.Integrations.OhMyOpencode.MCPProvider do
     capabilities: [:tools]
 
   alias Cybernetic.MCP.Tools.{CodeAnalysisTool, DatabaseTool}
-  alias Cybernetic.VSM.System3.RateLimiter
   alias Anubis.Server.Response
+  alias Cybernetic.VSM.System3.RateLimiter
 
   @tool_specs %{
     "code_analysis.analyze" => %{

@@ -164,21 +164,43 @@ defmodule Cybernetic.Intelligence.Zombie.ShadowVerdictTest do
     # First progress event arms the reason; silence after it is evidence.
     Detector.report_progress(fixture, %{}, server: :p5_b1_arming)
 
-    assert eventually(fn ->
-             match?(
-               {:ok, %{state: :zombie}},
-               Detector.get_status(fixture, server: :p5_b1_arming)
-             )
-           end),
+    # Suspend the fixture so its heartbeats stop while the verdict
+    # state is observed. A heartbeat resurrects a zombie registrant
+    # to :healthy (the no_heartbeat recovery path), so a live
+    # heartbeating fixture oscillates :zombie <-> :healthy at the
+    # 50 ms cadence and a get_status poll can miss every zombie
+    # window when the detector processes queued casts in bursts
+    # under full-suite load (observed on the PR #87 runner: the
+    # fixture was marked — the audit verdict lands — yet no poll
+    # sample ever caught the state). Suspended, no heartbeat can
+    # resurrect it; the heartbeat horizon is 60 s, far beyond this
+    # test, so the verdict that fires is the armed no_progress
+    # reason at its 200 ms horizon. The polls keep a 15 s window
+    # for scheduler starvation under load.
+    :sys.suspend(fixture)
+
+    assert eventually(
+             fn ->
+               match?(
+                 {:ok, %{state: :zombie}},
+                 Detector.get_status(fixture, server: :p5_b1_arming)
+               )
+             end,
+             15_000
+           ),
            "armed fixture was never marked zombie on progress silence"
 
-    assert eventually(fn ->
-             Enum.any?(audit_entries_of_type("zombie_verdict"), fn e ->
-               e["payload"]["name"] == "arming_fixture" and
-                 e["payload"]["reason"] == "no_progress"
-             end)
-           end)
+    assert eventually(
+             fn ->
+               Enum.any?(audit_entries_of_type("zombie_verdict"), fn e ->
+                 e["payload"]["name"] == "arming_fixture" and
+                   e["payload"]["reason"] == "no_progress"
+               end)
+             end,
+             15_000
+           )
 
+    :sys.resume(fixture)
     GenServer.stop(fixture)
   end
 

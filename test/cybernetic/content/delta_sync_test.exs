@@ -148,6 +148,7 @@ defmodule Cybernetic.Content.DeltaSyncTest do
   # Bar (a) — token carry-over
   # ----------------------------------------------------------------
 
+  @tag :db_required
   test "bar (a): second Contentful sync sends the first run's derived token", %{
     server: server,
     stub: stub
@@ -189,6 +190,7 @@ defmodule Cybernetic.Content.DeltaSyncTest do
     refute second =~ "initial"
   end
 
+  @tag :db_required
   test "bar (a): second Drive sync starts from the first run's committed token", %{
     server: server,
     stub: stub
@@ -232,6 +234,7 @@ defmodule Cybernetic.Content.DeltaSyncTest do
   # Bar (b) — deletions purge
   # ----------------------------------------------------------------
 
+  @tag :db_required
   test "bar (b): Contentful DeletedEntry purges container, blob, and source index", %{
     server: server,
     stub: stub
@@ -272,6 +275,7 @@ defmodule Cybernetic.Content.DeltaSyncTest do
     assert {:error, _} = Storage.get(@tenant, blob_path)
   end
 
+  @tag :db_required
   test "bar (b): Drive removed change and trashed file purge their containers", %{
     server: server,
     stub: stub
@@ -355,6 +359,7 @@ defmodule Cybernetic.Content.DeltaSyncTest do
   # Bar (c) — mid-walk failure commits nothing
   # ----------------------------------------------------------------
 
+  @tag :db_required
   test "bar (c): WordPress page-2 failure commits no watermark; next run re-walks", %{
     server: server,
     stub: stub
@@ -381,8 +386,9 @@ defmodule Cybernetic.Content.DeltaSyncTest do
 
     assert nil ==
              Repo.one(
-               from s in Cybernetic.Schemas.Content.SyncState,
+               from(s in Cybernetic.Schemas.Content.SyncState,
                  where: s.tenant_id == @tenant
+               )
              )
 
     Req.Test.stub(stub, fn conn ->
@@ -404,6 +410,7 @@ defmodule Cybernetic.Content.DeltaSyncTest do
   # Bar (d) — watermark rules
   # ----------------------------------------------------------------
 
+  @tag :db_required
   test "bar (d): watermark is the applied max minus one second (WordPress boundary)", %{
     server: server,
     stub: stub
@@ -430,6 +437,7 @@ defmodule Cybernetic.Content.DeltaSyncTest do
     assert DateTime.compare(max, committed) == :gt
   end
 
+  @tag :db_required
   test "bar (d): empty delta and all-nil-updated_at delta commit the run start", %{
     server: server,
     stub: stub
@@ -466,6 +474,7 @@ defmodule Cybernetic.Content.DeltaSyncTest do
   # Bar (e) — supersede on edit
   # ----------------------------------------------------------------
 
+  @tag :db_required
   test "bar (e): an edited item supersedes — old id purged, exactly the new id remains", %{
     server: server,
     stub: stub

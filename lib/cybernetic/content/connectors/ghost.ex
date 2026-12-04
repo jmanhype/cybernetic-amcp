@@ -16,7 +16,7 @@ defmodule Cybernetic.Content.Connectors.Ghost do
   - Incremental sync via updated_at filter
   - HTML and plaintext content
   - Featured images
-  
+
   ## VSM Architecture
 
   This connector operates as part of System 1 (Operations) in the Viable

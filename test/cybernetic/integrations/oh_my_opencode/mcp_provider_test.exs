@@ -1,11 +1,11 @@
 defmodule Cybernetic.Integrations.OhMyOpencode.MCPProviderTest do
   use ExUnit.Case, async: true
 
-  alias Cybernetic.Integrations.OhMyOpencode.MCPProvider
-  alias Cybernetic.VSM.System3.RateLimiter
   alias Anubis.Server.Context
   alias Anubis.Server.Frame
   alias Anubis.Server.Response
+  alias Cybernetic.Integrations.OhMyOpencode.MCPProvider
+  alias Cybernetic.VSM.System3.RateLimiter
 
   test "registers tool definitions on init" do
     {:ok, frame} = MCPProvider.init(%{}, Frame.new())

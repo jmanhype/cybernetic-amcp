@@ -44,17 +44,17 @@ defmodule Cybernetic.Storage.BlobRegistry do
 
   @doc "Schema for the blob_registry table"
   schema "blob_registry" do
-    field :container_id, :binary_id
-    field :blob_id, :string
-    field :tier, :string
-    field :backend, :string
-    field :url, :string
-    field :size_bytes, :integer
-    field :content_type, :string
-    field :last_accessed_at, :utc_datetime
-    field :access_count, :integer, default: 0
+    field(:container_id, :binary_id)
+    field(:blob_id, :string)
+    field(:tier, :string)
+    field(:backend, :string)
+    field(:url, :string)
+    field(:size_bytes, :integer)
+    field(:content_type, :string)
+    field(:last_accessed_at, :utc_datetime)
+    field(:access_count, :integer, default: 0)
 
-    belongs_to :tenant, Tenant
+    belongs_to(:tenant, Tenant)
 
     timestamps(type: :utc_datetime)
   end

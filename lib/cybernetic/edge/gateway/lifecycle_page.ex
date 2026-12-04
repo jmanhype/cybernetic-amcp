@@ -1,4 +1,5 @@
 defmodule Cybernetic.Edge.Gateway.LifecyclePage do
+  @moduledoc "Phoenix LiveDashboard page for VSM lifecycle inspection."
   use Phoenix.LiveDashboard.PageBuilder
 
   @impl true
@@ -52,7 +53,7 @@ defmodule Cybernetic.Edge.Gateway.LifecyclePage do
 
   defp read_life_log do
     path = System.get_env("LIFE_LOG_PATH")
-    
+
     if path && File.exists?(path) do
       case File.read(path) do
         {:ok, content} ->
@@ -60,7 +61,9 @@ defmodule Cybernetic.Edge.Gateway.LifecyclePage do
           |> String.split("\n")
           |> Enum.take(-50)
           |> Enum.join("\n")
-        _ -> "Error reading log file."
+
+        _ ->
+          "Error reading log file."
       end
     else
       "Waiting for heartbeat... (Log file not found at #{path})"

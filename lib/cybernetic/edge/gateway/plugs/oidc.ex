@@ -87,6 +87,7 @@ defmodule Cybernetic.Edge.Gateway.Plugs.OIDC do
       Logger.error("Auth context missing tenant_id in production - rejecting",
         user_id: user_id
       )
+
       {:error, :missing_tenant_context}
     else
       # In dev/test, fall back to user_id for convenience

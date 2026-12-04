@@ -419,7 +419,7 @@ defmodule Cybernetic.Integration.VSMPathTest do
       {:noreply, state}
     end
 
-    # Handle S4 optimization messages  
+    # Handle S4 optimization messages
     def handle_info({:s4_optimization, optimization}, state) do
       send(state.test_pid, {:s4_optimization, optimization})
       {:noreply, state}

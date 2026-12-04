@@ -37,6 +37,7 @@ defmodule Cybernetic.Integration.VSMMessagingTest do
       {:ok, supervisor: supervisor_pid}
     end
 
+    @tag :requires_vsm_supervisor
     test "S1 MessageHandler processes operation messages", context do
       message = %{
         type: "vsm.s1.operation",
@@ -86,6 +87,7 @@ defmodule Cybernetic.Integration.VSMMessagingTest do
       :ok
     end
 
+    @tag :requires_vsm_supervisor
     test "publishes messages to exchanges", context do
       result = Publisher.publish("cyb.events", "test.event", %{test: "data"})
       assert result == :ok

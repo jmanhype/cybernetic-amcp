@@ -16,14 +16,16 @@ defmodule Cybernetic.Transport.AMQPFlowTest do
     # the broker, so this setup only runs when RabbitMQ answered.
     # If the connection still fails, fail loud with the reason
     # instead of discarding it and crashing on a MatchError.
+    # Broker URL resolution: the app config first, then the
+    # AMQP_URL env the CI job exports (ci-cd's broker only accepts
+    # its own test:test credentials; the guest default below is
+    # ci.yml's broker), then the local guest default.
+    amqp_url =
+      Application.get_env(:cybernetic, :amqp_url) || System.get_env("AMQP_URL") ||
+        "amqp://guest:guest@#{@rabbit_host}:5672"
+
     conn =
-      case AMQP.Connection.open(
-             Application.get_env(
-               :cybernetic,
-               :amqp_url,
-               "amqp://guest:guest@#{@rabbit_host}:5672"
-             )
-           ) do
+      case AMQP.Connection.open(amqp_url) do
         {:ok, conn} ->
           conn
 
@@ -33,9 +35,14 @@ defmodule Cybernetic.Transport.AMQPFlowTest do
 
     {:ok, chan} = AMQP.Channel.open(conn)
 
-    # Declare test exchange and queue
+    # Declare test exchange and queue. The queue must NOT be
+    # auto_delete: every test cancels its consumer at the end, and an
+    # auto-delete queue vanishes when its last consumer cancels —
+    # taking the queue out from under the next test's purge and the
+    # persistence test's passive declare (broker 404, which closes
+    # the channel and cascades). Cleanup is setup_all's on_exit job.
     :ok = AMQP.Exchange.declare(chan, @test_exchange, :topic, durable: false)
-    {:ok, _} = AMQP.Queue.declare(chan, @test_queue, durable: false, auto_delete: true)
+    {:ok, _} = AMQP.Queue.declare(chan, @test_queue, durable: false)
     :ok = AMQP.Queue.bind(chan, @test_queue, @test_exchange, routing_key: "#")
 
     on_exit(fn ->
@@ -46,6 +53,10 @@ defmodule Cybernetic.Transport.AMQPFlowTest do
         AMQP.Connection.close(conn)
       rescue
         _ -> :ok
+      catch
+        # AMQP calls on a dead channel exit, they do not raise;
+        # rescue alone let a teardown exit invalidate the module.
+        :exit, _ -> :ok
       end
     end)
 

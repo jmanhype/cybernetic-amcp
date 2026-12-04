@@ -160,14 +160,18 @@ defmodule Mix.Tasks.Cyb.Overlay do
     IO.puts("   └─ Cold modules: #{summary["cold_module_count"]}")
 
     # Top dead code
-    if length(result.dead_code) > 0 do
+    if not Enum.empty?(result.dead_code) do
       IO.puts("\n💀 Dead Code (Top 10):")
+
       result.dead_code
       |> Enum.take(10)
       |> Enum.with_index(1)
       |> Enum.each(fn {fn_ref, idx} ->
         marker = if idx == 10, do: "└", else: "├"
-        IO.puts("   #{marker}─ #{fn_ref["module"]}.#{fn_ref["function"]}/#{fn_ref["arity"]} (#{Path.basename(fn_ref["file"])}:#{fn_ref["line"]})")
+
+        IO.puts(
+          "   #{marker}─ #{fn_ref["module"]}.#{fn_ref["function"]}/#{fn_ref["arity"]} (#{Path.basename(fn_ref["file"])}:#{fn_ref["line"]})"
+        )
       end)
 
       if length(result.dead_code) > 10 do
@@ -176,14 +180,18 @@ defmodule Mix.Tasks.Cyb.Overlay do
     end
 
     # Ghost paths
-    if length(result.ghost_paths) > 0 do
+    if not Enum.empty?(result.ghost_paths) do
       IO.puts("\n👻 Ghost Paths:")
+
       result.ghost_paths
       |> Enum.take(10)
       |> Enum.with_index(1)
       |> Enum.each(fn {ghost, idx} ->
         marker = if idx == min(10, length(result.ghost_paths)), do: "└", else: "├"
-        IO.puts("   #{marker}─ #{ghost["module"]}.#{ghost["function"]}/#{ghost["arity"]} (#{ghost["execution_count"]} executions)")
+
+        IO.puts(
+          "   #{marker}─ #{ghost["module"]}.#{ghost["function"]}/#{ghost["arity"]} (#{ghost["execution_count"]} executions)"
+        )
       end)
 
       if length(result.ghost_paths) > 10 do
@@ -193,14 +201,19 @@ defmodule Mix.Tasks.Cyb.Overlay do
 
     # Hot modules
     hot_modules = Enum.filter(result.module_coverage, & &1["hot_path"])
-    if length(hot_modules) > 0 do
+
+    if not Enum.empty?(hot_modules) do
       IO.puts("\n🔥 Hot Modules (>=#{result[:hot_threshold] || 75}% coverage):")
+
       hot_modules
       |> Enum.take(5)
       |> Enum.with_index(1)
       |> Enum.each(fn {mod, idx} ->
         marker = if idx == min(5, length(hot_modules)), do: "└", else: "├"
-        IO.puts("   #{marker}─ #{mod["module"]} (#{mod["coverage_pct"]}% - #{mod["dynamic_function_count"]}/#{mod["static_function_count"]} functions)")
+
+        IO.puts(
+          "   #{marker}─ #{mod["module"]} (#{mod["coverage_pct"]}% - #{mod["dynamic_function_count"]}/#{mod["static_function_count"]} functions)"
+        )
       end)
 
       if length(hot_modules) > 5 do
@@ -210,14 +223,19 @@ defmodule Mix.Tasks.Cyb.Overlay do
 
     # Cold modules
     cold_modules = Enum.filter(result.module_coverage, & &1["cold_path"])
-    if length(cold_modules) > 0 do
+
+    if not Enum.empty?(cold_modules) do
       IO.puts("\n❄️  Cold Modules (<=#{result[:cold_threshold] || 25}% coverage):")
+
       cold_modules
       |> Enum.take(5)
       |> Enum.with_index(1)
       |> Enum.each(fn {mod, idx} ->
         marker = if idx == min(5, length(cold_modules)), do: "└", else: "├"
-        IO.puts("   #{marker}─ #{mod["module"]} (#{mod["coverage_pct"]}% - #{mod["dynamic_function_count"]}/#{mod["static_function_count"]} functions)")
+
+        IO.puts(
+          "   #{marker}─ #{mod["module"]} (#{mod["coverage_pct"]}% - #{mod["dynamic_function_count"]}/#{mod["static_function_count"]} functions)"
+        )
       end)
 
       if length(cold_modules) > 5 do

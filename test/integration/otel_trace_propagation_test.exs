@@ -12,8 +12,8 @@ defmodule Cybernetic.Integration.OTELTracePropagationTest do
   # in a span). The raw OpenTelemetry SDK itself works in this
   # environment.
   @moduletag :requires_otel_spans
-  alias Cybernetic.VSM.System2.Coordinator
   alias Cybernetic.Core.Security.NonceBloom
+  alias Cybernetic.VSM.System2.Coordinator
 
   @moduledoc """
   Integration test for OpenTelemetry trace propagation across system boundaries.

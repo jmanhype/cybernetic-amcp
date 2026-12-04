@@ -117,6 +117,7 @@ defmodule Cybernetic.Archeology.MockPublisher do
     case String.split(routing_key, ".", parts: 2) do
       [system_prefix, operation] ->
         system = system_prefix_to_atom(system_prefix)
+
         if system do
           {:ok, system, operation}
         else

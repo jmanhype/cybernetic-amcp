@@ -69,7 +69,9 @@ defmodule Cybernetic.Archeology.Catalog do
   def get_callers(function_ref, catalog) do
     Enum.filter(catalog.functions, fn caller_fn_ref ->
       case Map.get(catalog.call_graph, caller_fn_ref, []) do
-        nil -> false
+        nil ->
+          false
+
         callees ->
           Enum.any?(callees, fn callee ->
             callee.module == function_ref.module and
@@ -159,7 +161,12 @@ defmodule Cybernetic.Archeology.Catalog do
     catalog
   end
 
-  defp analyze_module_node({:def, meta, [{:when, _, [call | _guards]}, [do: body]]}, file, current_module, catalog) do
+  defp analyze_module_node(
+         {:def, meta, [{:when, _, [call | _guards]}, [do: body]]},
+         file,
+         current_module,
+         catalog
+       ) do
     analyze_function_def(:def, call, body, meta, file, current_module, catalog)
   end
 
@@ -167,7 +174,12 @@ defmodule Cybernetic.Archeology.Catalog do
     analyze_function_def(:def, call, body, meta, file, current_module, catalog)
   end
 
-  defp analyze_module_node({:defp, meta, [{:when, _, [call | _guards]}, [do: body]]}, file, current_module, catalog) do
+  defp analyze_module_node(
+         {:defp, meta, [{:when, _, [call | _guards]}, [do: body]]},
+         file,
+         current_module,
+         catalog
+       ) do
     analyze_function_def(:defp, call, body, meta, file, current_module, catalog)
   end
 
@@ -215,6 +227,7 @@ defmodule Cybernetic.Archeology.Catalog do
           {ast, acc}
         else
           arity = length(args)
+
           call_ref = %{
             module: current_module,
             function: name,
@@ -223,6 +236,7 @@ defmodule Cybernetic.Archeology.Catalog do
             line: get_line_from_ast(ast),
             type: :unknown
           }
+
           {ast, [call_ref | acc]}
         end
 
@@ -241,6 +255,7 @@ defmodule Cybernetic.Archeology.Catalog do
             line: get_line_from_ast(ast),
             type: :unknown
           }
+
           {ast, [call_ref | acc]}
         else
           {ast, acc}
@@ -266,14 +281,39 @@ defmodule Cybernetic.Archeology.Catalog do
 
   defp is_special_form?(name) do
     name in [
-      :def, :defp, :defmacro, :defmacrop,
-      :use, :import, :require, :alias,
-      :case, :cond, :if, :unless, :for,
-      :try, :catch, :rescue, :else, :after,
-      :receive, :send, :spawn, :spawn_link,
-      :raise, :throw, :exit,
-      :fn, :do, :end, :->,
-      :&, :quote, :unquote, :unquote_splicing,
+      :def,
+      :defp,
+      :defmacro,
+      :defmacrop,
+      :use,
+      :import,
+      :require,
+      :alias,
+      :case,
+      :cond,
+      :if,
+      :unless,
+      :for,
+      :try,
+      :catch,
+      :rescue,
+      :else,
+      :after,
+      :receive,
+      :send,
+      :spawn,
+      :spawn_link,
+      :raise,
+      :throw,
+      :exit,
+      :fn,
+      :do,
+      :end,
+      :->,
+      :&,
+      :quote,
+      :unquote,
+      :unquote_splicing,
       :with
     ]
   end
@@ -281,13 +321,30 @@ defmodule Cybernetic.Archeology.Catalog do
   defp is_operator?(name) do
     # Elixir operators
     operators = [
-      :==, :!=, :===, :!==,
-      :<, :>, :<=, :>=,
-      :&&, :||, :!, :++,
-      :--, :*, :/, :+,
-      :-, :|>, :<<>>,
-      :when, :->,
-      :|, :%, :%{}
+      :==,
+      :!=,
+      :===,
+      :!==,
+      :<,
+      :>,
+      :<=,
+      :>=,
+      :&&,
+      :||,
+      :!,
+      :++,
+      :--,
+      :*,
+      :/,
+      :+,
+      :-,
+      :|>,
+      :<<>>,
+      :when,
+      :->,
+      :|,
+      :%,
+      :%{}
     ]
 
     name in operators or

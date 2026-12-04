@@ -127,6 +127,7 @@ defmodule Cybernetic.Intelligence.CRDT.BeliefSyncTest do
     _ = b
   end
 
+  @tag :db_required
   test "bar (c): brutal kill — write-through snapshot restores the belief and the version clock" do
     # The G3 harness precondition: the Repo is started and the
     # BeliefSet processes hold sandbox access — here via the

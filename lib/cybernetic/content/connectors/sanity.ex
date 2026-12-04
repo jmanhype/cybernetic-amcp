@@ -17,7 +17,7 @@ defmodule Cybernetic.Content.Connectors.Sanity do
   - Incremental sync via _updatedAt
   - Asset references resolution
   - Draft documents (with token)
-  
+
   ## VSM Architecture
 
   This connector operates as part of System 1 (Operations) in the Viable
@@ -110,11 +110,15 @@ defmodule Cybernetic.Content.Connectors.Sanity do
 
     type_filter =
       cond do
-        document_type -> "_type == '#{sanitize_groq_input(document_type)}'"
+        document_type ->
+          "_type == '#{sanitize_groq_input(document_type)}'"
+
         state.document_types ->
           sanitized_types = Enum.map(state.document_types, &sanitize_groq_input/1)
           "_type in #{inspect(sanitized_types)}"
-        true -> "!(_type match 'system.*') && !(_type match 'sanity.*')"
+
+        true ->
+          "!(_type match 'system.*') && !(_type match 'sanity.*')"
       end
 
     query = """

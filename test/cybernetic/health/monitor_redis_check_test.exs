@@ -125,6 +125,7 @@ defmodule Cybernetic.Health.MonitorRedisCheckTest do
   alone on the pristine tree, with no command ever issued.
   """
   use ExUnit.Case, async: false
+  @moduletag :requires_free_redis_port
 
   alias Cybernetic.Health.{FakeRedis, Monitor}
 

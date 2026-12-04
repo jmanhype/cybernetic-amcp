@@ -17,6 +17,7 @@ defmodule Cybernetic.Content.Pipeline.IngestObanTest do
   exists). Bar (f) is a grep bar, verified outside ExUnit.
   """
   use ExUnit.Case, async: false
+  @moduletag :db_required
 
   alias Cybernetic.Content.Pipeline.Ingest
   alias Cybernetic.Content.SemanticContainer
@@ -47,11 +48,7 @@ defmodule Cybernetic.Content.Pipeline.IngestObanTest do
     # config sites this branch fixes (config.exs + runtime.exs).
     start_supervised!(
       {Oban,
-       name: Oban,
-       repo: Repo,
-       testing: :manual,
-       queues: [ingest: 3, telegram: 10],
-       plugins: false}
+       name: Oban, repo: Repo, testing: :manual, queues: [ingest: 3, telegram: 10], plugins: false}
     )
 
     server = :"ingest_facade_#{System.unique_integer([:positive])}"
@@ -114,7 +111,8 @@ defmodule Cybernetic.Content.Pipeline.IngestObanTest do
                server,
                %{
                  url: nil,
-                 path: "/nonexistent/definitely-missing-#{System.unique_integer([:positive])}.txt",
+                 path:
+                   "/nonexistent/definitely-missing-#{System.unique_integer([:positive])}.txt",
                  content: nil,
                  content_type: "text/plain"
                },

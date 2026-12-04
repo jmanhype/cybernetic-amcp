@@ -377,7 +377,7 @@ defmodule Cybernetic.Security.SSRFTest do
 
       case result do
         {:ok, %{pinned_uris: uris}} ->
-          assert length(uris) >= 1
+          assert not Enum.empty?(uris)
           # Each pinned URI should have an IP as host
           Enum.each(uris, fn uri ->
             assert uri.scheme == "https"

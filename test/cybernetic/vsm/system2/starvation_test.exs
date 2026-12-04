@@ -102,7 +102,7 @@ defmodule Cybernetic.VSM.System2.StarvationTest do
       # Later attempts should succeed more often due to aging boost
       successful_attempts = Enum.filter(attempts, fn {_, result, _} -> result == :ok end)
 
-      assert length(successful_attempts) > 0,
+      assert not Enum.empty?(successful_attempts),
              "Should have some successful reservations due to aging"
 
       # Cleanup

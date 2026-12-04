@@ -239,8 +239,8 @@ defmodule Cybernetic.Security.AuthConcurrencyTest do
         end)
 
       # Both should complete without crashing
-      Task.await(validation_task, 10000)
-      Task.await(cleanup_task, 10000)
+      Task.await(validation_task, 10_000)
+      Task.await(cleanup_task, 10_000)
 
       # AuthManager should still be responsive
       assert {:ok, _} = AuthManager.authenticate("viewer", "viewer123")
@@ -267,7 +267,7 @@ defmodule Cybernetic.Security.AuthConcurrencyTest do
           end)
         end
 
-      results = Enum.map(tasks, &Task.await(&1, 10000))
+      results = Enum.map(tasks, &Task.await(&1, 10_000))
 
       # All should succeed
       assert Enum.all?(results, &match?({:ok, _}, &1))

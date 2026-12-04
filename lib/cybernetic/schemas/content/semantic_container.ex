@@ -58,22 +58,22 @@ defmodule Cybernetic.Schemas.Content.SemanticContainer do
         }
 
   schema "semantic_containers" do
-    field :content_cid, :string
-    field :title, :string
-    field :content_type, :string
-    field :embedding, Pgvector.Ecto.Vector
-    field :embedding_model, :string
-    field :capabilities, {:array, :string}, default: []
-    field :policy, :string
-    field :bucket_settings, :map, default: %{}
-    field :metadata, :map, default: %{}
-    field :tags, {:array, :string}, default: []
-    field :status, :string, default: "pending"
-    field :indexed_at, :utc_datetime
-    field :content_size, :integer
-    field :source, :string
-    field :source_id, :string
-    field :tenant_id, :string
+    field(:content_cid, :string)
+    field(:title, :string)
+    field(:content_type, :string)
+    field(:embedding, Pgvector.Ecto.Vector)
+    field(:embedding_model, :string)
+    field(:capabilities, {:array, :string}, default: [])
+    field(:policy, :string)
+    field(:bucket_settings, :map, default: %{})
+    field(:metadata, :map, default: %{})
+    field(:tags, {:array, :string}, default: [])
+    field(:status, :string, default: "pending")
+    field(:indexed_at, :utc_datetime)
+    field(:content_size, :integer)
+    field(:source, :string)
+    field(:source_id, :string)
+    field(:tenant_id, :string)
 
     timestamps(type: :utc_datetime)
   end

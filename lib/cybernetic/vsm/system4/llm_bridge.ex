@@ -123,7 +123,7 @@ defmodule Cybernetic.VSM.System4.LLMBridge do
         Map.get(res, "sop_suggestions") ||
         []
 
-    if is_list(sop_suggestions) and length(sop_suggestions) > 0 do
+    if is_list(sop_suggestions) and not Enum.empty?(sop_suggestions) do
       case SOPShim.from_s4(episode, res) do
         {:ok, _sop_ids} ->
           :ok

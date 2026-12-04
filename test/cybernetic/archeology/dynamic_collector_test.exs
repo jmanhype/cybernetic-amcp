@@ -45,7 +45,7 @@ defmodule Cybernetic.Archeology.DynamicCollectorTest do
 
       traces = DynamicCollector.get_traces()
       assert is_list(traces)
-      assert length(traces) > 0
+      assert not Enum.empty?(traces)
 
       # Check trace structure
       trace = List.first(traces)
@@ -169,7 +169,7 @@ defmodule Cybernetic.Archeology.DynamicCollectorTest do
       Process.sleep(50)
 
       traces = DynamicCollector.get_traces()
-      assert length(traces) > 0
+      assert not Enum.empty?(traces)
 
       trace = List.first(traces)
       assert is_binary(trace.trace_id)
@@ -194,7 +194,7 @@ defmodule Cybernetic.Archeology.DynamicCollectorTest do
       Process.sleep(50)
 
       traces = DynamicCollector.get_traces()
-      assert length(traces) > 0
+      assert not Enum.empty?(traces)
 
       trace = List.first(traces)
       assert is_binary(trace.trace_id)
@@ -260,7 +260,7 @@ defmodule Cybernetic.Archeology.DynamicCollectorTest do
 
       Process.sleep(50)
 
-      assert length(DynamicCollector.get_traces()) > 0
+      assert not Enum.empty?(DynamicCollector.get_traces())
 
       DynamicCollector.stop()
     end

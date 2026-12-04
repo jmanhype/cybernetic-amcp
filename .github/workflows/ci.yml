@@ -64,7 +64,12 @@ jobs:
         run: MIX_ENV=test mix cyb.test.gr
       
       - name: Run System Probe
-        run: MIX_ENV=test AMQP_HOST=localhost mix cyb.probe
+        # The probe reads the AMQP URL from config (:cybernetic, :amqp),
+        # which runtime.exs fills only from AMQP_URL; without it the
+        # probe fails :amqp_url_not_configured even with a broker up.
+        # The URL names the job's own ephemeral RabbitMQ service
+        # (default guest/guest), not a deployed credential.
+        run: MIX_ENV=test AMQP_HOST=localhost AMQP_URL=amqp://guest:guest@localhost:5672 mix cyb.probe
 
   format:
     runs-on: ubuntu-latest

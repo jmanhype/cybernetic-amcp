@@ -334,8 +334,7 @@ defmodule Cybernetic.Content.Pipeline.Ingest do
        attempt: oban_job.attempt,
        created_at: oban_job.inserted_at,
        started_at: oban_job.attempted_at,
-       completed_at:
-         oban_job.completed_at || oban_job.discarded_at || oban_job.cancelled_at
+       completed_at: oban_job.completed_at || oban_job.discarded_at || oban_job.cancelled_at
      }}
   end
 

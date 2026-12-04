@@ -388,14 +388,14 @@ defmodule Cybernetic.Capabilities.Execution.Handoff do
     new_handoffs = Map.drop(handoffs_after_timeout, deletable_ids)
 
     new_stats =
-      if length(timed_out) > 0 do
+      if not Enum.empty?(timed_out) do
         Logger.warning("Handoffs timed out", count: length(timed_out))
         Map.update!(state.stats, :failed, &(&1 + length(timed_out)))
       else
         state.stats
       end
 
-    if length(deletable_ids) > 0 do
+    if not Enum.empty?(deletable_ids) do
       Logger.info("Handoff cleanup",
         deleted: length(deletable_ids),
         remaining: map_size(new_handoffs)

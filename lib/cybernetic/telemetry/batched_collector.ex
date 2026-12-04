@@ -129,7 +129,7 @@ defmodule Cybernetic.Telemetry.BatchedCollector do
   end
 
   def handle_cast(:force_flush, state) do
-    if length(state.current_batch) > 0 do
+    if not Enum.empty?(state.current_batch) do
       flush_batch(state.current_batch, state)
       new_stats = update_stats(state.stats, :forced_flushes, 1)
 
@@ -158,7 +158,7 @@ defmodule Cybernetic.Telemetry.BatchedCollector do
   end
 
   def handle_info(:flush_timer, state) do
-    if length(state.current_batch) > 0 do
+    if not Enum.empty?(state.current_batch) do
       flush_batch(state.current_batch, state)
       new_stats = update_stats(state.stats, :timer_flushes, 1)
 
@@ -335,7 +335,7 @@ defmodule Cybernetic.Telemetry.BatchedCollector do
         Map.get(event.measurements, key, 0)
       end)
 
-    if length(values) > 0 do
+    if not Enum.empty?(values) do
       Enum.sum(values) / length(values)
     else
       0
@@ -345,7 +345,7 @@ defmodule Cybernetic.Telemetry.BatchedCollector do
   defp avg_measurement(events, fun) when is_function(fun) do
     values = Enum.map(events, fun)
 
-    if length(values) > 0 do
+    if not Enum.empty?(values) do
       Enum.sum(values) / length(values)
     else
       0
@@ -364,7 +364,7 @@ defmodule Cybernetic.Telemetry.BatchedCollector do
         Map.get(event.metadata, metadata_key, false)
       end)
 
-    if length(events) > 0 do
+    if not Enum.empty?(events) do
       successes / length(events)
     else
       0

@@ -254,7 +254,7 @@ defmodule Cybernetic.VSM.System1.Agents.TelegramAgent do
     if pid == state.polling_task do
       Logger.debug("Telegram polling task exited: #{inspect(reason)}")
       failures = if reason == :normal, do: 0, else: state.polling_failures + 1
-      
+
       # Schedule retry with backoff if not normal
       delay = if reason == :normal, do: 100, else: calculate_poll_delay(failures)
       Process.send_after(self(), :poll_updates, delay)
@@ -351,7 +351,7 @@ defmodule Cybernetic.VSM.System1.Agents.TelegramAgent do
     # 2 seconds
     base_delay = 2000
     # 30 seconds
-    max_delay = 30000
+    max_delay = 30_000
 
     delay = min(base_delay * :math.pow(2, failures), max_delay)
     # 0-500ms jitter
@@ -383,7 +383,7 @@ defmodule Cybernetic.VSM.System1.Agents.TelegramAgent do
     poll_url = if offset > 0, do: "#{url}?offset=#{offset}&timeout=5", else: "#{url}?timeout=5"
 
     try do
-      case HTTPoison.get(poll_url, [], recv_timeout: 10000) do
+      case HTTPoison.get(poll_url, [], recv_timeout: 10_000) do
         {:ok, %{status_code: 200, body: body}} ->
           case Jason.decode(body) do
             {:ok, %{"result" => updates}} when updates != [] ->

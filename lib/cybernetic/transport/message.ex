@@ -111,7 +111,7 @@ defmodule Cybernetic.Transport.Message do
       get_in(message, ["headers", "security"])
       |> extract_security_keys(security_keys)
 
-    # Pattern 2: security.*  
+    # Pattern 2: security.*
     security_from_security =
       Map.get(message, "security", %{})
       |> extract_security_keys(security_keys)
@@ -131,7 +131,20 @@ defmodule Cybernetic.Transport.Message do
   defp extract_security_keys(nil, _keys), do: %{}
 
   defp extract_security_keys(source, security_keys) when is_map(source) do
-    Map.take(source, security_keys)
+    canonical = Map.take(source, security_keys)
+
+    # Producers also emit the same fields without the underscore prefix
+    # (e.g. headers.security.nonce); canonicalize those to the
+    # underscored names when the canonical key is not already present.
+    Enum.reduce(security_keys, canonical, fn key, acc ->
+      unprefixed = String.trim_leading(key, "_")
+
+      if not Map.has_key?(acc, key) and Map.has_key?(source, unprefixed) do
+        Map.put(acc, key, Map.fetch!(source, unprefixed))
+      else
+        acc
+      end
+    end)
   end
 
   defp extract_security_keys(_, _), do: %{}

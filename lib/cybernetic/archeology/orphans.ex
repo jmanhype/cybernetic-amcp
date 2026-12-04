@@ -20,7 +20,8 @@ defmodule Cybernetic.Archeology.Orphans do
   @doc """
   Detects orphan functions by comparing the catalog against traces.
   """
-  @spec detect(Cybernetic.Archeology.Catalog.catalog(), [Cybernetic.Archeology.Tracer.trace()]) :: [orphan_function()]
+  @spec detect(Cybernetic.Archeology.Catalog.catalog(), [Cybernetic.Archeology.Tracer.trace()]) ::
+          [orphan_function()]
   def detect(catalog, traces) do
     Logger.debug("Detecting orphan functions...")
 
@@ -91,13 +92,34 @@ defmodule Cybernetic.Archeology.Orphans do
   defp is_callback_function?(fn_ref) do
     # Common OTP callback functions
     callbacks = [
-      :init, :handle_call, :handle_cast, :handle_info, :terminate, :code_change,
-      :handle_continue, :format_status, :handle_debug,
-      :start_link, :child_spec, :init, :post_init,
-      :handle_events, :handle_subscription, :cancellable?,
-      :perform, :timeout, :retry_at,
-      :init, :call, :cast, :stream, :crawl,
-      :call, :handle_call, :handle_cast, :handle_info
+      :init,
+      :handle_call,
+      :handle_cast,
+      :handle_info,
+      :terminate,
+      :code_change,
+      :handle_continue,
+      :format_status,
+      :handle_debug,
+      :start_link,
+      :child_spec,
+      :init,
+      :post_init,
+      :handle_events,
+      :handle_subscription,
+      :cancellable?,
+      :perform,
+      :timeout,
+      :retry_at,
+      :init,
+      :call,
+      :cast,
+      :stream,
+      :crawl,
+      :call,
+      :handle_call,
+      :handle_cast,
+      :handle_info
     ]
 
     fn_ref.function in callbacks

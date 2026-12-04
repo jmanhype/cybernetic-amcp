@@ -180,7 +180,9 @@ defmodule Cybernetic.Edge.Gateway.TelegramController do
       |> Cybernetic.Workers.TelegramDispatcher.new()
 
     case Oban.insert(job) do
-      {:ok, _job} -> {:ok, :command_enqueued}
+      {:ok, _job} ->
+        {:ok, :command_enqueued}
+
       {:error, changeset} ->
         Logger.error("Failed to enqueue Telegram command job", error: inspect(changeset))
         {:error, :enqueue_failed}
@@ -223,7 +225,9 @@ defmodule Cybernetic.Edge.Gateway.TelegramController do
       |> Cybernetic.Workers.TelegramDispatcher.new()
 
     case Oban.insert(job) do
-      {:ok, _job} -> {:ok, :callback_enqueued}
+      {:ok, _job} ->
+        {:ok, :callback_enqueued}
+
       {:error, changeset} ->
         Logger.error("Failed to enqueue Telegram callback job", error: inspect(changeset))
         {:error, :enqueue_failed}

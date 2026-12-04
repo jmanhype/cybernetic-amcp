@@ -37,7 +37,7 @@ defmodule Cybernetic.Core.Transport.AMQP.PublisherPool do
     new_state = %{state | channels: channels}
 
     # If no channels were created, schedule retry
-    if length(channels) == 0 do
+    if Enum.empty?(channels) do
       Logger.warning("No AMQP channels available, scheduling retry in 5 seconds")
       Process.send_after(self(), :retry_setup, 5_000)
     else
@@ -220,7 +220,7 @@ defmodule Cybernetic.Core.Transport.AMQP.PublisherPool do
 
     {successes, errors} = Enum.split_with(results, &match?(:ok, &1))
 
-    if length(errors) > 0 do
+    if not Enum.empty?(errors) do
       Logger.warning("Batch publish had #{length(errors)} errors out of #{length(messages)}")
     end
 

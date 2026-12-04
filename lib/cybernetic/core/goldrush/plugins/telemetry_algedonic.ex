@@ -29,6 +29,7 @@ defmodule Cybernetic.Core.Goldrush.Plugins.TelemetryAlgedonic do
   @window_size 60_000
 
   defmodule State do
+    @moduledoc "Windowed event and metric state for the telemetry algedonic plugin."
     defstruct [
       :window_start,
       events: [],

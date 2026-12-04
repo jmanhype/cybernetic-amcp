@@ -1,7 +1,7 @@
 defmodule Cybernetic.VSM.System4.Providers.AnthropicTest do
   use ExUnit.Case, async: true
-  alias Cybernetic.VSM.System4.Providers.Anthropic
   alias Cybernetic.VSM.System4.Episode
+  alias Cybernetic.VSM.System4.Providers.Anthropic
 
   describe "new/1" do
     test "creates provider with API key from options" do

@@ -39,7 +39,7 @@ defmodule Cybernetic.Telemetry.Metrics do
         measurement: :duration,
         description: "Time to reserve slot in nanoseconds",
         tags: [:lane],
-        reporter_options: [buckets: [1000, 5000, 10000, 50000, 100_000, 500_000, 1_000_000]]
+        reporter_options: [buckets: [1000, 5000, 10_000, 50_000, 100_000, 500_000, 1_000_000]]
       ),
 
       # Rate Limiter - S3 Control
@@ -128,7 +128,9 @@ defmodule Cybernetic.Telemetry.Metrics do
       distribution("cybernetic.security.nonce_bloom.clock_skew.skew_ms",
         description: "Clock skew in milliseconds",
         unit: {:native, :millisecond},
-        reporter_options: [buckets: [10, 50, 100, 500, 1000, 5000, 10000, 30000, 60000, 90000]]
+        reporter_options: [
+          buckets: [10, 50, 100, 500, 1000, 5000, 10_000, 30_000, 60_000, 90_000]
+        ]
       ),
 
       # AMQP Transport

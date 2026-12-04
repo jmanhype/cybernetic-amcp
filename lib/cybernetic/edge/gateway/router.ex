@@ -9,12 +9,12 @@ defmodule Cybernetic.Edge.Gateway.Router do
   import Phoenix.LiveDashboard.Router
 
   pipeline :browser do
-    plug :accepts, ["html"]
-    plug :fetch_session
-    plug :fetch_live_flash
-    plug :put_root_layout, {Cybernetic.Edge.Gateway.LayoutView, :root}
-    plug :protect_from_forgery
-    plug :put_secure_browser_headers
+    plug(:accepts, ["html"])
+    plug(:fetch_session)
+    plug(:fetch_live_flash)
+    plug(:put_root_layout, {Cybernetic.Edge.Gateway.LayoutView, :root})
+    plug(:protect_from_forgery)
+    plug(:put_secure_browser_headers)
   end
 
   pipeline :api do
@@ -76,8 +76,8 @@ defmodule Cybernetic.Edge.Gateway.Router do
 
   # Visual Command Center
   scope "/", Cybernetic.Edge.Gateway do
-    pipe_through :browser
-    live "/", HomeLive, :index
+    pipe_through(:browser)
+    live("/", HomeLive, :index)
   end
 
   # Health check at root (no auth)
@@ -89,10 +89,12 @@ defmodule Cybernetic.Edge.Gateway.Router do
   end
 
   scope "/" do
-    pipe_through :browser
-    live_dashboard "/dashboard",
+    pipe_through(:browser)
+
+    live_dashboard("/dashboard",
       additional_pages: [
         lifecycle: Cybernetic.Edge.Gateway.LifecyclePage
       ]
+    )
   end
 end
