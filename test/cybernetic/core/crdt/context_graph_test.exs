@@ -8,6 +8,12 @@ defmodule Cybernetic.Core.CRDT.ContextGraphTest do
       case Process.whereis(ContextGraph) do
         nil ->
           {:ok, pid} = ContextGraph.start_link([])
+
+          # The instance must survive this test's exit: linked to the
+          # test process, it dies with it, the registration flickers,
+          # and a later test can poll a name nobody re-registers
+          # (ci.yml core-subset run 47269562226, nodedown test).
+          Process.unlink(pid)
           pid
 
         existing_pid ->
