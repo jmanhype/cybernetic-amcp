@@ -299,11 +299,15 @@ jobs:
             $SMOKE_IMAGE bin/cybernetic eval "Cybernetic.Release.migrate()"
 
       - name: Boot the image
-        run: docker run -d --name cybernetic-smoke --network host \
-          -e DATABASE_URL -e AMQP_URL -e REDIS_URL \
-          -e SECRET_KEY_BASE -e CYBERNETIC_HMAC_SECRET \
-          -e JWT_SECRET -e PASSWORD_SALT \
-          $SMOKE_IMAGE
+        # Literal block, not a folded plain scalar: folding turned the
+        # line-continuation backslashes into escaped-space arguments,
+        # and docker rejected the resulting image reference.
+        run: |
+          docker run -d --name cybernetic-smoke --network host \
+            -e DATABASE_URL -e AMQP_URL -e REDIS_URL \
+            -e SECRET_KEY_BASE -e CYBERNETIC_HMAC_SECRET \
+            -e JWT_SECRET -e PASSWORD_SALT \
+            $SMOKE_IMAGE
 
       - name: Require /health
         run: |
