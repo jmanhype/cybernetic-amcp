@@ -16,7 +16,7 @@ defmodule Cybernetic.VSM.Recursive.Supervisor do
   Naming history: children were originally unspawnable (the
   string child_id was passed as a Supervisor `name:`); Phase 5
   named them through the dedicated
-  `Cybernetic.VSM.Recursive.Registry` via
+  `Cybernetic.VSM.Registry` via
   `{:via, Registry, {registry, {child_id, role}}}` tuples, and
   that substrate survives unchanged. No atoms are minted from
   child ids. Registered roles are now exactly
@@ -154,7 +154,7 @@ defmodule Cybernetic.VSM.Recursive.Supervisor do
 
   # The dedicated registry's name (an atom, not a module —
   # Elixir's built-in Registry runs under it).
-  @registry_name Cybernetic.VSM.Recursive.Registry
+  @registry_name Cybernetic.VSM.Registry
 
   @default_quotas %{
     workers: 10,
@@ -218,12 +218,20 @@ defmodule Cybernetic.VSM.Recursive.Supervisor do
   ## Options (in `spec`)
     * `:purpose` - Operational purpose (required)
     * `:policies` - Policy ids bound to the child (list)
+    * `:id` - Caller-supplied child id (the node path,
+      `Cybernetic.VSM.Node.Supervisor.spawn_node/1`, always
+      supplies one). When absent, an id is generated. A supplied
+      id that is already live (or terminating) is refused with
+      `{:error, :already_exists}` — identity is stable on the
+      node path and a collision is a caller error, never a
+      silent takeover.
     * `:governor_check_interval_ms` - ChildS3 measurement
       cadence (default 5_000; a test seam)
 
   Returns `{:ok, pid, child_id}`,
   `{:error, :grant_refused, reason}` when the grant fails
   validation (parent-side or by the child's own S5 at start),
+  `{:error, :already_exists}` for a colliding supplied id,
   or `{:error, :max_children_reached}` when the live-child
   ceiling (10) is reached.
   """
@@ -245,39 +253,50 @@ defmodule Cybernetic.VSM.Recursive.Supervisor do
   end
 
   defp do_spawn(spec, grant) do
+    requested_id = Map.get(spec, :id)
+
+    if requested_id && Lifecycle.child_state(requested_id) in [:live, :terminating] do
+      {:error, :already_exists}
+    else
+      do_spawn_admitted(spec, grant, requested_id)
+    end
+  end
+
+  defp do_spawn_admitted(spec, grant, requested_id) do
     case Lifecycle.admit_spawn() do
-      :ok ->
-        child_id = generate_child_id()
-        child_spec = build_child_spec(child_id, spec, grant)
+      :ok -> start_child(spec, grant, requested_id)
+      {:error, :max_children_reached} = error -> error
+    end
+  end
 
-        case DynamicSupervisor.start_child(
-               Cybernetic.VSM.Recursive.DynamicSup,
-               child_spec
-             ) do
-          {:ok, pid} ->
-            :ok = Lifecycle.register(child_id, pid, grant.purpose)
+  defp start_child(spec, grant, requested_id) do
+    child_id = requested_id || generate_child_id()
+    child_spec = build_child_spec(child_id, spec, grant)
 
-            :telemetry.execute(
-              [:cybernetic, :vsm, :recursive, :spawned],
-              %{count: 1},
-              %{child_id: child_id, purpose: grant.purpose}
-            )
+    case DynamicSupervisor.start_child(
+           Cybernetic.VSM.Recursive.DynamicSup,
+           child_spec
+         ) do
+      {:ok, pid} ->
+        :ok = Lifecycle.register(child_id, pid, grant.purpose)
 
-            Logger.info("Spawned child VSM #{child_id} under grant: #{inspect(grant)}")
-            {:ok, pid, child_id}
+        :telemetry.execute(
+          [:cybernetic, :vsm, :recursive, :spawned],
+          %{count: 1},
+          %{child_id: child_id, purpose: grant.purpose}
+        )
 
-          {:error, reason} = error ->
-            Lifecycle.release()
-            Logger.error("Failed to spawn child VSM: #{inspect(reason)}")
+        Logger.info("Spawned child VSM #{child_id} under grant: #{inspect(grant)}")
+        {:ok, pid, child_id}
 
-            case extract_grant_refusal(reason) do
-              {:grant_refused, refusal} -> {:error, :grant_refused, refusal}
-              nil -> error
-            end
+      {:error, reason} = error ->
+        Lifecycle.release()
+        Logger.error("Failed to spawn child VSM: #{inspect(reason)}")
+
+        case extract_grant_refusal(reason) do
+          {:grant_refused, refusal} -> {:error, :grant_refused, refusal}
+          nil -> error
         end
-
-      {:error, :max_children_reached} = error ->
-        error
     end
   end
 

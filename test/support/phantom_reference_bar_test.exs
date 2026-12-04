@@ -45,7 +45,7 @@ defmodule Cybernetic.PhantomReferenceBarTest do
                "Cybernetic.VSM.AMQPConsumer.S3",
                "Cybernetic.VSM.AMQPConsumer.S5",
                "Cybernetic.VSM.Recursive.DynamicSup",
-               "Cybernetic.VSM.Recursive.Registry",
+               "Cybernetic.VSM.Registry",
                "Cybernetic.VSM.System1",
                "Cybernetic.VSM.System1.AgentSupervisor",
                "Cybernetic.VSM.System2",
