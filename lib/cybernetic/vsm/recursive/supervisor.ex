@@ -835,9 +835,16 @@ defmodule Cybernetic.VSM.Recursive.ChildVSM do
   the adopted recursion spec (Q-46). There is no embedded S1
   (the unit IS the operation; its operational capacity is the
   Task.Supervisor) and no embedded S2 (coordination is a
-  between-units function of the parent level). There is no
-  embedded S4: intelligence is absent, recorded as spec-unmet
-  in the parent module's ledger.
+  between-units function of the parent level).
+
+  Children spawned from a `%Cybernetic.VSM.Node.Config{}`
+  (the node foundation, step 2) additionally carry an
+  embedded S4 (`Cybernetic.VSM.Recursive.ChildS4`, per
+  `docs/CHILD-SYSTEM-4-SPEC.md` — activated for the SDLC
+  class by Jay's 2026-12-04 ruling) and, when its workload
+  module is startable, the workload process. Legacy
+  `spawn_child/2` children keep the exact Q-46 tree below:
+  no S4, no workload.
 
   Children, in start order:
 
@@ -845,7 +852,11 @@ defmodule Cybernetic.VSM.Recursive.ChildVSM do
      grant fails the whole start before anything else runs.
   2. `ChildS3` — measurement, the violation ladder and gate,
      and the admission valve.
-  3. `Task.Supervisor` — the unit's operational capacity,
+  3. `ChildS4` — node children only: scan + model + forecast
+     into ChildS3's per-cycle settlement.
+  4. The workload process — node children with a startable
+     workload module only.
+  5. `Task.Supervisor` — the unit's operational capacity,
      unnamed (reached by pid through this root), with
      `max_children` at the constitutional ceiling as a
      backstop; the operative worker bound lives in ChildS3.
@@ -873,35 +884,73 @@ defmodule Cybernetic.VSM.Recursive.ChildVSM do
   def init(opts) do
     child_id = Keyword.get(opts, :child_id)
     grant = Keyword.get(opts, :grant)
+    spec = Keyword.get(opts, :spec) || %{}
+    config = Map.get(spec, :config)
 
     Logger.info("Initializing child VSM #{child_id} under grant: #{inspect(grant)}")
 
-    children = [
-      # Embedded S5 — Policy. Validates the grant at start;
-      # holds the envelope; decides amendments and work
-      # authorization.
-      {Cybernetic.VSM.Recursive.ChildS5,
-       name: Recursive.via(child_id, :s5), child_id: child_id, grant: grant},
+    children =
+      [
+        # Embedded S5 — Policy. Validates the grant at start;
+        # holds the envelope; decides amendments and work
+        # authorization.
+        {Cybernetic.VSM.Recursive.ChildS5,
+         name: Recursive.via(child_id, :s5), child_id: child_id, grant: grant},
 
-      # Embedded S3 — Control. Measures the child's own
-      # subtree (rooted here — self() is the ChildVSM pid),
-      # runs the violation ladder and gate, and is the sole
-      # admission valve for work.
-      {Cybernetic.VSM.Recursive.ChildS3,
-       name: Recursive.via(child_id, :s3),
-       child_id: child_id,
-       quotas: grant.limits,
-       root_pid: self(),
-       check_interval_ms: Keyword.get(opts, :governor_check_interval_ms, 5_000)},
-
-      # Operational capacity — unnamed; reached by pid through
-      # this root's which_children. max_children is the
-      # constitutional ceiling as backstop only.
-      {Task.Supervisor, max_children: @worker_ceiling}
-    ]
+        # Embedded S3 — Control. Measures the child's own
+        # subtree (rooted here — self() is the ChildVSM pid),
+        # runs the violation ladder and gate, and is the sole
+        # admission valve for work.
+        {Cybernetic.VSM.Recursive.ChildS3,
+         name: Recursive.via(child_id, :s3),
+         child_id: child_id,
+         quotas: grant.limits,
+         root_pid: self(),
+         check_interval_ms: Keyword.get(opts, :governor_check_interval_ms, 5_000)}
+      ] ++
+        node_organs(config, child_id) ++
+        [
+          # Operational capacity — unnamed; reached by pid through
+          # this root's which_children. max_children is the
+          # constitutional ceiling as backstop only.
+          {Task.Supervisor, max_children: @worker_ceiling}
+        ]
 
     Supervisor.init(children, strategy: :one_for_all)
   end
+
+  # The node organs (foundation step 2): present only when the
+  # child was spawned from a %Cybernetic.VSM.Node.Config{} —
+  # legacy spawn_child/2 children keep the exact Q-46 tree
+  # (S5, S3, Task.Supervisor; no S4, no workload), which is
+  # what the Child S4 spec's kill test requires.
+  #
+  # ChildS4 starts whenever a config is present. The workload
+  # process starts only when the config's workload module can
+  # actually be started (a contract-only module — step 1's
+  # stubs — leaves the node organ-less, by design).
+  defp node_organs(nil, _child_id), do: []
+
+  defp node_organs(config, child_id) do
+    s4 =
+      {Cybernetic.VSM.Recursive.ChildS4,
+       name: Recursive.via(child_id, :s4), child_id: child_id, feed: Map.get(config.target, :feed)}
+
+    workload =
+      if startable_workload?(config.workload) do
+        [{config.workload, name: Recursive.via(child_id, :workload), config: config}]
+      else
+        []
+      end
+
+    [s4] ++ workload
+  end
+
+  defp startable_workload?(module) when is_atom(module) and not is_nil(module) do
+    Code.ensure_loaded?(module) and function_exported?(module, :start_link, 1)
+  end
+
+  defp startable_workload?(_other), do: false
 end
 
 defmodule Cybernetic.VSM.Recursive.ChildS3 do
@@ -997,6 +1046,43 @@ defmodule Cybernetic.VSM.Recursive.ChildS3 do
   end
 
   @doc """
+  Settle one work-cycle with a ChildS4 forecast as an input
+  (the §4 homeostat decision of
+  `docs/CHILD-SYSTEM-4-SPEC.md`).
+
+  ChildS3 settles: the forecast changes its information, not
+  its authority. A forecast is settled only when it is this
+  child's, for a cycle newer than the last settled cycle,
+  with a known recommendation. Returns:
+
+  - `{:settled, :hold}` — the forward trajectory stands
+  - `{:settled, {:tighten, bounds}}` — settled with a
+    narrowing the CALLER executes through
+    `ChildS5.tighten/2` (ChildS5 never calls ChildS3, and
+    ChildS3 does not push its own bounds; the orchestration
+    rule is the caller's, as with every amendment)
+  - `{:settled, :amendment_proposed}` — the settled
+    trajectory needs envelope the child does not have; the
+    forecast's amendment is recorded with the settlement and
+    the caller emits the proposal on the existing parent path
+  - `{:rejected, reason}` — `:foreign_forecast`,
+    `:stale_forecast`, `:invalid_forecast`,
+    `:invalid_tighten`, or `:child_terminating`. Rejection is
+    a settlement outcome, recorded like any other; ChildS4
+    cannot compel, bypass, or retry a refusal into acceptance.
+
+  Every call — settled or rejected — is written to the audit
+  log, so an unanswered forecast is visible as an absence
+  (the spec's homeostat-liveness bar).
+  """
+  @spec settle_cycle(GenServer.server(), map()) ::
+          {:settled, :hold | {:tighten, map()} | :amendment_proposed}
+          | {:rejected, atom()}
+  def settle_cycle(server, forecast) do
+    GenServer.call(server, {:settle_cycle, forecast})
+  end
+
+  @doc """
   Push adopted bounds into the valve (the amendment
   protocol's in-force step). Refused with
   `{:error, :child_terminating}` once this child's
@@ -1024,6 +1110,7 @@ defmodule Cybernetic.VSM.Recursive.ChildS3 do
        memory_mb: 0.0,
        gate_open: true,
        terminating: false,
+       last_settled_cycle: 0,
        submissions: [],
        started_at_ms: System.monotonic_time(:millisecond),
        last_check: System.monotonic_time(:millisecond)
@@ -1060,6 +1147,38 @@ defmodule Cybernetic.VSM.Recursive.ChildS3 do
       {:reply, {:error, :child_terminating}, state}
     else
       {:reply, :ok, %{state | bounds: bounds}}
+    end
+  end
+
+  def handle_call({:settle_cycle, forecast}, _from, state) do
+    case validate_forecast(forecast, state) do
+      :ok ->
+        action =
+          case forecast.recommendation do
+            :hold -> :hold
+            :tighten -> {:tighten, forecast.tighten_to}
+            :request_amendment -> :amendment_proposed
+          end
+
+        Log.record(:s3_settlement, %{
+          child_id: state.child_id,
+          cycle: forecast.cycle,
+          recommendation: forecast.recommendation,
+          predicted_demand: forecast.predicted_demand,
+          action: settlement_action_name(action)
+        })
+
+        {:reply, {:settled, action}, %{state | last_settled_cycle: forecast.cycle}}
+
+      {:error, reason} ->
+        Log.record(:s3_settlement_rejected, %{
+          child_id: state.child_id,
+          reason: reason,
+          forecast_child_id: json_safe(forecast_child_id(forecast)),
+          forecast_cycle: json_safe(forecast_cycle(forecast))
+        })
+
+        {:reply, {:rejected, reason}, state}
     end
   end
 
@@ -1146,6 +1265,91 @@ defmodule Cybernetic.VSM.Recursive.ChildS3 do
   end
 
   def handle_info(_other, state), do: {:noreply, state}
+
+  # The §4 settlement's gate: a forecast settles only when it
+  # is this child's, newer than the last settled cycle, and
+  # shaped as ChildS4 issues it. Anything else is rejected
+  # and recorded — ChildS4 holds no power to compel.
+  defp validate_forecast(forecast, state) do
+    if state.terminating do
+      {:error, :child_terminating}
+    else
+      check_forecast(forecast, state)
+    end
+  end
+
+  defp check_forecast(forecast, state) do
+    with :ok <- forecast_shape(forecast),
+         :ok <- forecast_owner(forecast, state),
+         :ok <- forecast_freshness(forecast, state) do
+      forecast_action(forecast, state)
+    end
+  end
+
+  defp forecast_shape(forecast) do
+    if is_map(forecast) and is_integer(Map.get(forecast, :cycle)) and
+         Map.get(forecast, :recommendation) in [:hold, :tighten, :request_amendment] do
+      :ok
+    else
+      {:error, :invalid_forecast}
+    end
+  end
+
+  defp forecast_owner(forecast, state) do
+    if Map.get(forecast, :child_id) == state.child_id do
+      :ok
+    else
+      {:error, :foreign_forecast}
+    end
+  end
+
+  defp forecast_freshness(forecast, state) do
+    if forecast.cycle > state.last_settled_cycle do
+      :ok
+    else
+      {:error, :stale_forecast}
+    end
+  end
+
+  defp forecast_action(%{recommendation: :tighten} = forecast, state) do
+    if valid_tighten?(forecast, state), do: :ok, else: {:error, :invalid_tighten}
+  end
+
+  defp forecast_action(%{recommendation: :request_amendment} = forecast, _state) do
+    if is_map(Map.get(forecast, :amendment)), do: :ok, else: {:error, :invalid_forecast}
+  end
+
+  defp forecast_action(_forecast, _state), do: :ok
+
+  # A tightening may only narrow: every proposed bound a
+  # positive integer at or below the operative bound.
+  defp valid_tighten?(forecast, state) do
+    tighten_to = Map.get(forecast, :tighten_to)
+
+    is_map(tighten_to) and map_size(tighten_to) > 0 and
+      Enum.all?(tighten_to, fn {key, value} ->
+        is_integer(value) and value > 0 and is_integer(Map.get(state.bounds, key)) and
+          value <= Map.get(state.bounds, key)
+      end)
+  end
+
+  defp settlement_action_name(:hold), do: :hold
+  defp settlement_action_name({:tighten, _bounds}), do: :tighten
+  defp settlement_action_name(:amendment_proposed), do: :amendment_proposed
+
+  defp forecast_child_id(forecast) when is_map(forecast), do: Map.get(forecast, :child_id)
+  defp forecast_child_id(_forecast), do: nil
+
+  defp forecast_cycle(forecast) when is_map(forecast), do: Map.get(forecast, :cycle)
+  defp forecast_cycle(_forecast), do: nil
+
+  # Audit payloads must be JSON-safe (the log Jason-encodes
+  # them); a rejected forecast is caller-shaped, so anything
+  # that is not already a JSON scalar is recorded inspected.
+  defp json_safe(value) when is_binary(value) or is_atom(value) or is_number(value),
+    do: value
+
+  defp json_safe(value), do: inspect(value)
 
   # Authorization via the child's own S5. The snapshot is
   # gathered here, from S3's own state, and passed in — S5
