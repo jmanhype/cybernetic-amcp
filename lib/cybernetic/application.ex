@@ -219,6 +219,12 @@ defmodule Cybernetic.Application do
                # replica; embedded 4 absent, spec-unmet,
                # recorded in Recursive.Supervisor's ledger).
                {Cybernetic.VSM.Recursive.Supervisor, []},
+               # Node-foundation step 4: Parent S4's proposal
+               # actor for the node fleet — records spawn/retire
+               # proposals against the recursive supervisor's
+               # fleet; settles nothing itself (settlement is
+               # the parent path's act, through the same seams).
+               {Cybernetic.VSM.Node.Proposals, []},
                # Central Aggregator (must be before S4 Bridge)
                {Cybernetic.Core.Aggregator.CentralAggregator, []},
                # S5 SOP Engine (must be before S4 Bridge so it can receive messages)

@@ -82,4 +82,31 @@ defmodule Cybernetic.VSM.Node.Supervisor do
   @doc "A node's real metrics, read from its own processes (nil fields when gone)."
   @spec node_metrics(String.t()) :: map()
   def node_metrics(node_id), do: Supervisor.get_child_metrics(node_id)
+
+  @doc """
+  The config a live node was spawned from, retained in the
+  fleet directory at spawn. This is descriptive only — the
+  retained copy grants no authority and executes nothing;
+  Parent S4's proposal actor reads it to describe siblings.
+  Returns `{:error, :not_found}` for an unknown node and
+  `{:error, :no_config}` for a legacy child spawned without
+  one.
+  """
+  @spec node_config(String.t()) ::
+          {:ok, Config.t()} | {:error, :not_found | :no_config}
+  def node_config(node_id) do
+    case Supervisor.retained_spec(node_id) do
+      {:ok, spec} when is_map(spec) ->
+        case Map.get(spec, :config) do
+          %Config{} = config -> {:ok, config}
+          _other -> {:error, :no_config}
+        end
+
+      {:ok, _other} ->
+        {:error, :no_config}
+
+      :error ->
+        {:error, :not_found}
+    end
+  end
 end
