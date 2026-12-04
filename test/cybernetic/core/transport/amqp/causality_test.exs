@@ -21,13 +21,25 @@ defmodule Cybernetic.Transport.AMQP.CausalityTest do
 
     on_exit(fn ->
       for pid <- [clock_pid, log_pid] do
-        if pid && Process.alive?(pid), do: GenServer.stop(pid)
+        if pid, do: stop_quietly(pid)
       end
 
       File.rm_rf!(dir)
     end)
 
     %{dir: dir}
+  end
+
+  # The processes setup starts are linked to the test process, so by
+  # the time on_exit runs they may already be mid-shutdown: alive?/1
+  # says true, then GenServer.stop/1 exits with :shutdown when the
+  # process finishes dying inside the stop handshake (run
+  # 47271260507). Teardown must be idempotent — an exit here means
+  # the process is already gone, which is the goal.
+  defp stop_quietly(pid) do
+    GenServer.stop(pid)
+  catch
+    :exit, _ -> :ok
   end
 
   defp start_if_needed(Log, opts) do
