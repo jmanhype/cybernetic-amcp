@@ -77,7 +77,7 @@ defmodule Cybernetic.Core.CRDT.ContextGraphTest do
       Process.sleep(50)
 
       # Should not crash
-      assert Process.alive?(pid)
+      assert is_pid(wait_for_registered(ContextGraph))
     end
 
     test "handles nodedown events" do
@@ -88,7 +88,7 @@ defmodule Cybernetic.Core.CRDT.ContextGraphTest do
       Process.sleep(50)
 
       # Should not crash
-      assert Process.alive?(pid)
+      assert is_pid(wait_for_registered(ContextGraph))
     end
 
     test "wires neighbors when requested" do
@@ -166,6 +166,11 @@ defmodule Cybernetic.Core.CRDT.ContextGraphTest do
 
   describe "neighbor management" do
     test "tracks neighbors correctly" do
+      # The shared registration can lapse between setup and the
+      # first call (run 47260389498 caught get_neighbors exiting
+      # with :noproc); poll for it before calling.
+      assert is_pid(wait_for_registered(ContextGraph))
+
       # Initially no neighbors
       assert ContextGraph.get_neighbors() == []
 
@@ -180,20 +185,22 @@ defmodule Cybernetic.Core.CRDT.ContextGraphTest do
 
     test "handles multiple wire_neighbors calls" do
       # Multiple wiring attempts should not cause issues
-      pid = Process.whereis(ContextGraph)
+      pid = wait_for_registered(ContextGraph)
+      assert is_pid(pid)
 
       for _ <- 1..5 do
         send(pid, :wire_neighbors)
         Process.sleep(10)
       end
 
-      assert Process.alive?(pid)
+      assert is_pid(wait_for_registered(ContextGraph))
       assert is_list(ContextGraph.get_neighbors())
     end
 
     test "survives rapid node events" do
       # Rapid node up/down events
-      pid = Process.whereis(ContextGraph)
+      pid = wait_for_registered(ContextGraph)
+      assert is_pid(pid)
 
       for i <- 1..10 do
         node = :"node#{i}@test"
@@ -204,7 +211,7 @@ defmodule Cybernetic.Core.CRDT.ContextGraphTest do
       Process.sleep(100)
 
       # Should handle gracefully
-      assert Process.alive?(pid)
+      assert is_pid(wait_for_registered(ContextGraph))
     end
   end
 
