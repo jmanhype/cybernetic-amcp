@@ -229,7 +229,12 @@ defmodule Cybernetic.Integration.VSMPathTest do
 
   describe "Error Handling" do
     test "S2 failure is handled gracefully", %{collector: collector} do
-      # Stop S2 to simulate failure
+      # Stop S2 to simulate failure. Setup's ensure is a sample,
+      # not a guarantee: the registration can lapse between setup
+      # and here (run 47260389498 caught GenServer.stop exiting
+      # with :noproc), so poll for S2 to be up before stopping it.
+      assert is_pid(wait_for_registered(System2))
+
       GenServer.stop(System2)
 
       # Send S1 event
