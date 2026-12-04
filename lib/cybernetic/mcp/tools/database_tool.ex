@@ -15,11 +15,15 @@ defmodule Cybernetic.MCP.Tools.DatabaseTool do
   alias Cybernetic.Security.AuthManager
   require Logger
 
-  # Configuration from runtime.exs
-  @query_timeout Application.compile_env(:cybernetic, :database_tool)[:query_timeout_ms] || 15_000
-  @max_result_rows Application.compile_env(:cybernetic, :database_tool)[:max_result_rows] || 1000
-  @read_only_enforced Application.compile_env(:cybernetic, :database_tool)[:read_only_enforced] !=
-                        false
+  # Configuration comes from config/runtime.exs (environment-driven), so
+  # it must be read at runtime: Application.compile_env here made every
+  # release boot abort, because the runtime value can never match the
+  # (unset) compile-time value under compile-env validation.
+  defp query_timeout,
+    do: Application.get_env(:cybernetic, :database_tool, [])[:query_timeout_ms] || 15_000
+
+  defp max_result_rows,
+    do: Application.get_env(:cybernetic, :database_tool, [])[:max_result_rows] || 1000
 
   @tool_info %{
     name: "database",
@@ -277,7 +281,7 @@ defmodule Cybernetic.MCP.Tools.DatabaseTool do
            WHERE c.oid = to_regclass($1)
            """,
            [table],
-           timeout: @query_timeout
+           timeout: query_timeout()
          ) do
       {:ok, %{rows: [[schema, name]]}} -> {:ok, {schema, name}}
       {:ok, _} -> {:error, :table_not_found}
@@ -294,7 +298,7 @@ defmodule Cybernetic.MCP.Tools.DatabaseTool do
   defp relation_row_count({schema, name}) do
     sql = "SELECT count(*) FROM #{quote_ident(schema)}.#{quote_ident(name)}"
 
-    case Repo.query(sql, [], timeout: @query_timeout) do
+    case Repo.query(sql, [], timeout: query_timeout()) do
       {:ok, %{rows: [[count]]}} -> {:ok, count}
       {:error, _} -> {:error, :query_failed}
     end
@@ -308,7 +312,7 @@ defmodule Cybernetic.MCP.Tools.DatabaseTool do
                   pg_indexes_size(to_regclass($1))
            """,
            [table],
-           timeout: @query_timeout
+           timeout: query_timeout()
          ) do
       {:ok, %{rows: [[total, table_size, indexes_size]]}} ->
         {:ok, %{total: total, table: table_size, indexes: indexes_size}}
@@ -354,7 +358,7 @@ defmodule Cybernetic.MCP.Tools.DatabaseTool do
     case Repo.query(
            "SELECT #{column} FROM pg_stat_user_tables WHERE schemaname = $1 AND relname = $2",
            [schema, name],
-           timeout: @query_timeout
+           timeout: query_timeout()
          ) do
       {:ok, %{rows: [[value]]}} -> {:ok, value || 0}
       {:ok, _} -> {:ok, 0}
@@ -401,7 +405,7 @@ defmodule Cybernetic.MCP.Tools.DatabaseTool do
            ORDER BY ordinal_position
            """,
            [schema, name],
-           timeout: @query_timeout
+           timeout: query_timeout()
          ) do
       {:ok, %{rows: rows}} ->
         {:ok,
@@ -418,7 +422,7 @@ defmodule Cybernetic.MCP.Tools.DatabaseTool do
     case Repo.query(
            "SELECT indexname FROM pg_indexes WHERE schemaname = $1 AND tablename = $2 ORDER BY indexname",
            [schema, name],
-           timeout: @query_timeout
+           timeout: query_timeout()
          ) do
       {:ok, %{rows: rows}} -> {:ok, Enum.map(rows, fn [index] -> index end)}
       {:error, _} -> {:error, :query_failed}
@@ -433,7 +437,7 @@ defmodule Cybernetic.MCP.Tools.DatabaseTool do
            ORDER BY constraint_name
            """,
            [schema, name],
-           timeout: @query_timeout
+           timeout: query_timeout()
          ) do
       {:ok, %{rows: rows}} -> {:ok, Enum.map(rows, fn [constraint] -> constraint end)}
       {:error, _} -> {:error, :query_failed}
@@ -441,7 +445,7 @@ defmodule Cybernetic.MCP.Tools.DatabaseTool do
   end
 
   defp catalog_column(sql) do
-    case Repo.query(sql, [], timeout: @query_timeout) do
+    case Repo.query(sql, [], timeout: query_timeout()) do
       {:ok, %{rows: rows}} -> {:ok, Enum.map(rows, fn [value] -> value end)}
       {:error, _} -> {:error, :query_failed}
     end
@@ -508,12 +512,13 @@ defmodule Cybernetic.MCP.Tools.DatabaseTool do
 
   defp enforce_result_limit(sql) do
     normalized = String.upcase(sql)
+    max_rows = max_result_rows()
 
     # Check if LIMIT clause already exists
     case extract_existing_limit(normalized) do
-      {:ok, existing_limit} when existing_limit > @max_result_rows ->
+      {:ok, existing_limit} when existing_limit > max_rows ->
         # LIMIT exceeds maximum, replace it
-        {:ok, replace_limit(sql, @max_result_rows)}
+        {:ok, replace_limit(sql, max_rows)}
 
       {:ok, _existing_limit} ->
         # LIMIT is within bounds, use original SQL
@@ -521,7 +526,7 @@ defmodule Cybernetic.MCP.Tools.DatabaseTool do
 
       :not_found ->
         # No LIMIT clause, append one
-        {:ok, append_limit(sql, @max_result_rows)}
+        {:ok, append_limit(sql, max_rows)}
     end
   end
 
@@ -553,11 +558,11 @@ defmodule Cybernetic.MCP.Tools.DatabaseTool do
       Logger.debug("Executing query within tenant context: #{tenant_id}")
 
       Repo.with_tenant(tenant_id, fn ->
-        Repo.query(sql, [], timeout: @query_timeout)
+        Repo.query(sql, [], timeout: query_timeout())
       end)
     else
       Logger.debug("Executing query without tenant context")
-      Repo.query(sql, [], timeout: @query_timeout)
+      Repo.query(sql, [], timeout: query_timeout())
     end
   end
 
