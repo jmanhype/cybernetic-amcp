@@ -28,7 +28,7 @@ defmodule Cybernetic.VSM.System3.RestartComponentTest do
     # Stand in a VSM.Supervisor that, like the real one, has a child
     # whose id is the Coordinator module itself. Linked to the test
     # process; dies with it.
-    ensure_coordinator()
+    ensure_coherent_supervisor()
 
     stop_control_supervisor()
 
@@ -41,24 +41,37 @@ defmodule Cybernetic.VSM.System3.RestartComponentTest do
     {:ok, cs: cs_pid}
   end
 
-  # The Coordinator registration this test depends on can be in
-  # three states when setup runs: the real tree's child is up; no
-  # VSM.Supervisor exists at all (an earlier test tore the tree
-  # down, or the app tree is not running) and the stand-in must be
-  # started; or a supervisor is mid-shutdown — its Coordinator
-  # child already unregistered while the supervisor name is still
-  # taken — in which case the name frees up within moments and
-  # the stand-in can start. The old setup only distinguished the
-  # first two by the supervisor name, so it could skip the
-  # stand-in while the child was already gone, and the test then
-  # failed instantly on a nil whereis (observed on the PR #87
-  # runner). Poll through the transition instead.
-  defp ensure_coordinator(attempts \\ 50) do
+  # This test depends on a COHERENT pair: a registered
+  # VSM.Supervisor whose Coordinator child is the process
+  # registered as Coordinator. Setup used to verify only the
+  # Coordinator name. That is not enough: several suites improvise
+  # around this one global name (empty stand-in supervisors in
+  # PolicyArtifactsTest, ControlSupervisorHealthTest and
+  # ReviewCycleTest; the real supervisor started ad hoc in
+  # VSMMessagingTest; this module's own Dummy stand-in), and a
+  # dying tree unregisters its supervisor before its children's
+  # names clear. Setup could therefore observe a still-registered
+  # Coordinator whose supervisor was already gone, and the
+  # intervene call then failed with
+  # {:error, :vsm_supervisor_not_running} (observed on the
+  # post-PR-#88 main runner, run 47255029095: 1 of 1,508).
+  #
+  # Poll until the pair is coherent: both names registered and
+  # the supervisor's child list ties them together. When neither
+  # name is registered, start this module's stand-in, which is
+  # coherent by construction. Any other combination is a
+  # transition — a foreign stand-in whose owner already finished,
+  # a child mid-restart, a tree mid-shutdown — and clears within
+  # moments.
+  defp ensure_coherent_supervisor(attempts \\ 100) do
+    sup = Process.whereis(Cybernetic.VSM.Supervisor)
+    coord = Process.whereis(Coordinator)
+
     cond do
-      is_pid(Process.whereis(Coordinator)) ->
+      coherent_pair?(sup, coord) ->
         :ok
 
-      is_nil(Process.whereis(Cybernetic.VSM.Supervisor)) ->
+      is_nil(sup) and is_nil(coord) ->
         children = [
           %{id: Coordinator, start: {Dummy, :start_link, [Coordinator]}}
         ]
@@ -70,12 +83,26 @@ defmodule Cybernetic.VSM.System3.RestartComponentTest do
 
       attempts > 0 ->
         Process.sleep(100)
-        ensure_coordinator(attempts - 1)
+        ensure_coherent_supervisor(attempts - 1)
 
       true ->
-        raise "Coordinator never registered; VSM.Supervisor is held by a tree without one"
+        raise "no coherent VSM.Supervisor/Coordinator pair after 10s " <>
+                "(supervisor: #{inspect(sup)}, coordinator: #{inspect(coord)})"
     end
   end
+
+  defp coherent_pair?(sup, coord) when is_pid(sup) and is_pid(coord) do
+    sup
+    |> Supervisor.which_children()
+    |> Enum.any?(fn
+      {Coordinator, pid, _type, _modules} -> pid == coord
+      _child -> false
+    end)
+  catch
+    :exit, _ -> false
+  end
+
+  defp coherent_pair?(_sup, _coord), do: false
 
   defp wait_for(fun, timeout_ms \\ 5_000) do
     deadline = System.monotonic_time(:millisecond) + timeout_ms
