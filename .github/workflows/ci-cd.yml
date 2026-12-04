@@ -211,43 +211,126 @@ jobs:
     runs-on: ubuntu-latest
     needs: build
     if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop'
-    
+    permissions:
+      contents: read
+      packages: read
+
+    # Boot smoke for the image the build job just produced. The previous
+    # incarnation of this job ran `docker-compose` (v1, absent from current
+    # runners) against a dev compose stack that does not exist in this
+    # repo, to run `mix test` inside a production release image that has
+    # no mix in it. What an integration gate can honestly verify here is
+    # that the shipped artifact starts: pull the image, run the release's
+    # own migrations against real services, boot it, and require /health.
+    services:
+      rabbitmq:
+        image: rabbitmq:4.1.3-alpine
+        ports:
+          - 5672:5672
+        env:
+          RABBITMQ_DEFAULT_USER: test
+          RABBITMQ_DEFAULT_PASS: test
+        options: >-
+          --health-cmd "rabbitmq-diagnostics -q ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+      postgres:
+        # pgvector: migration 20251217000008 runs CREATE EXTENSION vector,
+        # which the plain postgres image cannot satisfy.
+        image: pgvector/pgvector:pg16
+        ports:
+          - 5432:5432
+        env:
+          POSTGRES_DB: cybernetic_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      SMOKE_IMAGE: ghcr.io/jmanhype/cybernetic-amcp:${{ github.ref_name }}
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/cybernetic_test
+      AMQP_URL: amqp://test:test@localhost:5672
+      REDIS_URL: redis://localhost:6379
+      SECRET_KEY_BASE: ci-smoke-secret-key-base-that-is-at-least-sixty-four-characters-0000
+      CYBERNETIC_HMAC_SECRET: ci-smoke-hmac-secret
+      JWT_SECRET: ci-smoke-jwt-secret-0123456789abcdef
+      PASSWORD_SALT: ci-smoke-password-salt-0123456789abcdef
+
     steps:
-      - uses: actions/checkout@v4
-      
-      - name: Set up Docker Compose
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Pull the built image
+        run: docker pull $SMOKE_IMAGE
+
+      - name: Create the cybernetic role
+        # Migration 20251217000007 GRANTs to this role; it must pre-exist.
         run: |
-          docker-compose --version
-      
-      - name: Start services
+          docker run --rm --network host -e PGPASSWORD=postgres \
+            postgres:16-alpine psql -h localhost -U postgres -d cybernetic_test \
+            -c "CREATE ROLE cybernetic LOGIN PASSWORD 'cybernetic';"
+
+      - name: Run migrations with the release
         run: |
-          docker-compose up -d
-          sleep 30  # Wait for services to be ready
-      
-      - name: Run integration tests
+          docker run --rm --network host \
+            -e DATABASE_URL -e AMQP_URL -e REDIS_URL \
+            -e SECRET_KEY_BASE -e CYBERNETIC_HMAC_SECRET \
+            -e JWT_SECRET -e PASSWORD_SALT \
+            $SMOKE_IMAGE bin/cybernetic eval "Cybernetic.Release.migrate()"
+
+      - name: Boot the image
+        run: docker run -d --name cybernetic-smoke --network host \
+          -e DATABASE_URL -e AMQP_URL -e REDIS_URL \
+          -e SECRET_KEY_BASE -e CYBERNETIC_HMAC_SECRET \
+          -e JWT_SECRET -e PASSWORD_SALT \
+          $SMOKE_IMAGE
+
+      - name: Require /health
         run: |
-          docker-compose exec -T cybernetic mix test --include integration
-      
-      - name: Check service health
-        run: |
-          docker-compose ps
-          docker-compose exec -T cybernetic curl -f http://localhost:4000/health
-      
+          for i in $(seq 1 40); do
+            if curl -sf http://localhost:4000/health; then
+              echo; echo "boot smoke passed"; exit 0
+            fi
+            sleep 3
+          done
+          echo "app did not answer /health in time"
+          docker logs cybernetic-smoke
+          exit 1
+
       - name: Collect logs on failure
         if: failure()
-        run: |
-          docker-compose logs > integration-logs.txt
-      
+        run: docker logs cybernetic-smoke > integration-logs.txt 2>&1 || true
+
       - name: Upload logs
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: integration-logs
           path: integration-logs.txt
-      
+
       - name: Cleanup
         if: always()
-        run: docker-compose down -v
+        run: docker rm -f cybernetic-smoke || true
 
   deploy-staging:
     name: Deploy to Staging
