@@ -302,8 +302,13 @@ jobs:
         # Literal block, not a folded plain scalar: folding turned the
         # line-continuation backslashes into escaped-space arguments,
         # and docker rejected the resulting image reference.
+        # RELEASE_DISTRIBUTION=none mirrors docker-compose's default for
+        # this app: the image's RELEASE_NODE (cybernetic@127.0.0.1) cannot
+        # start distribution with short names, so a plain docker run dies
+        # in net_kernel ("Can't set short node name!") before the app boots.
         run: |
           docker run -d --name cybernetic-smoke --network host \
+            -e RELEASE_DISTRIBUTION=none \
             -e DATABASE_URL -e AMQP_URL -e REDIS_URL \
             -e SECRET_KEY_BASE -e CYBERNETIC_HMAC_SECRET \
             -e JWT_SECRET -e PASSWORD_SALT \
