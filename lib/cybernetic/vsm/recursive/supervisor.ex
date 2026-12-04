@@ -278,7 +278,7 @@ defmodule Cybernetic.VSM.Recursive.Supervisor do
            child_spec
          ) do
       {:ok, pid} ->
-        :ok = Lifecycle.register(child_id, pid, grant.purpose)
+        :ok = Lifecycle.register(child_id, pid, grant.purpose, spec)
 
         :telemetry.execute(
           [:cybernetic, :vsm, :recursive, :spawned],
@@ -417,16 +417,34 @@ defmodule Cybernetic.VSM.Recursive.Supervisor do
   """
   def list_children do
     :ets.tab2list(:vsm_children)
-    |> Enum.map(fn {id, pid, purpose} ->
+    |> Enum.map(fn {id, pid, purpose, spec} ->
       %{
         id: id,
         pid: pid,
         alive: Process.alive?(pid),
         purpose: purpose,
+        spec: spec,
         envelope: child_envelope(id),
         metrics: get_child_metrics(id)
       }
     end)
+  end
+
+  @doc """
+  The spawn spec retained for a live child, if any. Node
+  children carry their `%Cybernetic.VSM.Node.Config{}` in
+  `spec.config` (see `Cybernetic.VSM.Node.Supervisor.node_config/1`).
+  """
+  @spec retained_spec(String.t()) :: {:ok, term()} | :error
+  def retained_spec(child_id) do
+    if :ets.info(:vsm_children) != :undefined do
+      case :ets.lookup(:vsm_children, child_id) do
+        [{^child_id, _pid, _purpose, spec}] -> {:ok, spec}
+        [] -> :error
+      end
+    else
+      :error
+    end
   end
 
   @doc """
@@ -593,7 +611,19 @@ defmodule Cybernetic.VSM.Recursive.Lifecycle do
   @doc "Register a started child: directory row + root monitor."
   @spec register(String.t(), pid(), term()) :: :ok
   def register(child_id, root_pid, purpose) do
-    GenServer.call(__MODULE__, {:register, child_id, root_pid, purpose})
+    register(child_id, root_pid, purpose, nil)
+  end
+
+  @doc """
+  Register a started child, retaining its spawn spec in the
+  directory row. The retained spec is how the fleet can be
+  described after the fact — Parent S4's proposal actor
+  (step 4) reads a live node's config from it to propose a
+  sibling; nothing executes from the retained copy.
+  """
+  @spec register(String.t(), pid(), term(), term()) :: :ok
+  def register(child_id, root_pid, purpose, spec) do
+    GenServer.call(__MODULE__, {:register, child_id, root_pid, purpose, spec})
   end
 
   @doc "Release a reserved spawn slot (the start failed)."
@@ -641,8 +671,8 @@ defmodule Cybernetic.VSM.Recursive.Lifecycle do
     # down produces an immediate DOWN that cleans its row.
     rows =
       if :ets.info(:vsm_children) != :undefined do
-        Map.new(:ets.tab2list(:vsm_children), fn {child_id, pid, purpose} ->
-          {child_id, %{pid: pid, purpose: purpose, ref: Process.monitor(pid)}}
+        Map.new(:ets.tab2list(:vsm_children), fn {child_id, pid, purpose, spec} ->
+          {child_id, %{pid: pid, purpose: purpose, spec: spec, ref: Process.monitor(pid)}}
         end)
       else
         %{}
@@ -660,13 +690,19 @@ defmodule Cybernetic.VSM.Recursive.Lifecycle do
     end
   end
 
-  def handle_call({:register, child_id, root_pid, purpose}, _from, state) do
+  def handle_call({:register, child_id, root_pid, purpose, spec}, _from, state) do
     ref = Process.monitor(root_pid)
-    :ets.insert(:vsm_children, {child_id, root_pid, purpose})
+    :ets.insert(:vsm_children, {child_id, root_pid, purpose, spec})
 
     state = %{
       state
-      | rows: Map.put(state.rows, child_id, %{pid: root_pid, purpose: purpose, ref: ref}),
+      | rows:
+          Map.put(state.rows, child_id, %{
+            pid: root_pid,
+            purpose: purpose,
+            spec: spec,
+            ref: ref
+          }),
         pending: max(state.pending - 1, 0)
     }
 
