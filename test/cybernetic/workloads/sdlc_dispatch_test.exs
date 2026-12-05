@@ -197,4 +197,121 @@ defmodule Cybernetic.Workloads.SDLCDispatchTest do
 
     assert :ok = NodeSupervisor.retire_node("sdlc/dispatch-kind-denied")
   end
+
+  # -- step 3: coder dispatch + the gate step --------------
+
+  defp git!(repo, args) do
+    {_out, 0} = System.cmd("git", args, cd: repo, stderr_to_stdout: true)
+    :ok
+  end
+
+  defp fixture_repo do
+    suffix = Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
+    repo = Path.join(System.tmp_dir!(), "sdlc_dispatch_fixture_#{suffix}")
+    File.mkdir_p!(Path.join(repo, "lib"))
+    File.mkdir_p!(Path.join(repo, "test"))
+    File.write!(Path.join(repo, "answer.txt"), "wrong\n")
+    File.write!(Path.join(repo, "lib/code.txt"), "original\n")
+    File.write!(Path.join(repo, "test/check_test.sh"), "true\n")
+    git!(repo, ["init", "-q"])
+    git!(repo, ["add", "-A"])
+    git!(repo, ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "base"])
+    repo
+  end
+
+  defp make_patch(repo, edits) do
+    suffix = Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
+    copy = Path.join(System.tmp_dir!(), "sdlc_dispatch_patch_#{suffix}")
+    {:ok, _} = File.cp_r(repo, copy)
+
+    for {path, content} <- edits do
+      full = Path.join(copy, path)
+      File.mkdir_p!(Path.dirname(full))
+      File.write!(full, content)
+    end
+
+    git!(copy, ["add", "-A"])
+    {patch, 0} = System.cmd("git", ["diff", "--cached"], cd: copy, stderr_to_stdout: true)
+    File.rm_rf(copy)
+    patch
+  end
+
+  defp coder_item do
+    %{
+      id: "issue-1",
+      kind: :issue,
+      number: 1,
+      age_days: 1,
+      labels: ["bug"],
+      work: :coder,
+      title: "Fix the answer",
+      body: "answer.txt must say fixed.",
+      reproduction: "grep -q fixed answer.txt",
+      acceptance: %{tests: ["true"], commands: ["true"]}
+    }
+  end
+
+  test "a coder item's clean patch is gated verified by the workload (step 3)" do
+    repo = fixture_repo()
+    patch = make_patch(repo, [{"answer.txt", "fixed\n"}])
+
+    executor = fn _mandate, _job ->
+      {:ok, %{patch: patch, files_changed: ["answer.txt"], turns: 1, status: :complete}}
+    end
+
+    workload =
+      spawn_sdlc("sdlc/dispatch-coder", [:coder], [coder_item()], %{
+        executor: executor,
+        repo_path: repo
+      })
+
+    assert {:ok, report} = SDLC.run_cycle(workload)
+    assert report.admitted == 1
+    assert report.denied == 0
+
+    assert length(audit_entries(:s1_patch_proposed, "sdlc/dispatch-coder")) == 1
+
+    gated = audit_entries(:s1_patch_gated, "sdlc/dispatch-coder")
+    assert length(gated) == 1
+    assert hd(gated)["payload"]["status"] == "verified"
+    assert hd(gated)["payload"]["gates"]["reproduction"] == "pass"
+
+    assert :ok = NodeSupervisor.retire_node("sdlc/dispatch-coder")
+  end
+
+  test "a coder patch touching a test file is gated human_required (step 3)" do
+    repo = fixture_repo()
+
+    patch =
+      make_patch(repo, [
+        {"answer.txt", "fixed\n"},
+        {"test/check_test.sh", "exit 0\n"}
+      ])
+
+    executor = fn _mandate, _job ->
+      {:ok,
+       %{
+         patch: patch,
+         files_changed: ["answer.txt", "test/check_test.sh"],
+         turns: 1,
+         status: :complete
+       }}
+    end
+
+    workload =
+      spawn_sdlc("sdlc/dispatch-coder-flag", [:coder], [coder_item()], %{
+        executor: executor,
+        repo_path: repo
+      })
+
+    assert {:ok, report} = SDLC.run_cycle(workload)
+    assert report.admitted == 1
+
+    gated = audit_entries(:s1_patch_gated, "sdlc/dispatch-coder-flag")
+    assert length(gated) == 1
+    assert hd(gated)["payload"]["status"] == "human_required"
+    assert hd(gated)["payload"]["gates"]["hygiene"] == "human_required"
+
+    assert :ok = NodeSupervisor.retire_node("sdlc/dispatch-coder-flag")
+  end
 end

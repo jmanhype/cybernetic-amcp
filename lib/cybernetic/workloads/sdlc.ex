@@ -49,9 +49,16 @@ defmodule Cybernetic.Workloads.SDLC do
      and an item carrying a `:work` hint naming another
      worker kind (with its `:acceptance` / `:scope` hints)
      is dispatched to that kind instead: `:reviewer` and
-     `:tester` since step 2 of the producing-S1 build.
-     Denials are counted and recorded with the cycle, never
-     retried inside the cycle.
+     `:tester` since step 2 of the producing-S1 build, and
+     `:coder` since step 3 — whose candidate patches are
+     judged by the 5-gate stack
+     (`Cybernetic.Workloads.SDLC.Gates`) here in the
+     workload, outside the worker's control, and recorded
+     as `:s1_patch_gated`. The coder deliverable is the
+     patch plus its evidence record; the system never
+     opens a pull request. Denials are counted and
+     recorded with the cycle, never retried inside the
+     cycle.
 
   The workload holds no authority of its own: admission is
   ChildS3's, authorization is ChildS5's, the trajectory is
@@ -73,6 +80,8 @@ defmodule Cybernetic.Workloads.SDLC do
   alias Cybernetic.VSM.Recursive.ChildS4
   alias Cybernetic.VSM.Recursive.ChildS5
   alias Cybernetic.VSM.Recursive.Supervisor
+  alias Cybernetic.Workloads.SDLC.Gates
+  alias Cybernetic.Workloads.SDLC.Workers.Coder
   alias Cybernetic.Workloads.SDLC.Workers.Reviewer
   alias Cybernetic.Workloads.SDLC.Workers.Tester
   alias Cybernetic.Workloads.SDLC.Workers.Triage
@@ -396,7 +405,7 @@ defmodule Cybernetic.Workloads.SDLC do
   # seam (tests substitute scripted workers per kind).
   defp worker_modules(config) do
     Map.merge(
-      %{triage: Triage, reviewer: Reviewer, tester: Tester},
+      %{triage: Triage, reviewer: Reviewer, tester: Tester, coder: Coder},
       Map.get(config.target, :workers, %{})
     )
   end
@@ -434,15 +443,94 @@ defmodule Cybernetic.Workloads.SDLC do
         {:error, :worker_unavailable}
 
       worker ->
-        worker.run(mandate, %{
+        ctx = %{
           config: state.config,
           item: item,
           plan_id: plan_id,
           llm: Map.get(state.config.target, :llm),
           repo_path: Map.get(state.config.target, :repo_path),
           runner: Map.get(state.config.target, :runner),
+          executor: Map.get(state.config.target, :executor),
           belief_opts: Map.get(state.config.target, :belief_opts, [])
-        })
+        }
+
+        case worker.run(mandate, ctx) do
+          {:ok, %{kind: :patch} = artifact} -> gate_patch(state, mandate, item, artifact, ctx)
+          other -> other
+        end
+    end
+  end
+
+  # The gate step (producing-S1 build, step 3): a coder
+  # candidate is evaluated by the 5-gate stack here, in
+  # the workload, outside the worker's control. The
+  # verdict joins the audit record, the artifact that
+  # drains carries the gate status, and — when the node is
+  # configured with an evidence dir — the patch and its
+  # evidence record are written there. Nothing here, or
+  # anywhere in the system, opens a pull request: a human
+  # promotes a verified patch.
+  defp gate_patch(state, mandate, item, artifact, ctx) do
+    evidence =
+      Gates.evaluate(mandate, artifact, %{
+        repo_path: ctx.repo_path,
+        item: item,
+        runner: ctx.runner
+      })
+
+    Log.record(:s1_patch_gated, %{
+      node_id: state.config.node_id,
+      item_id: json_safe(mandate.item_id),
+      status: evidence.status,
+      gates: Map.new(evidence.gates, fn {gate, result} -> {gate, result.verdict} end),
+      files_changed: evidence.files_changed
+    })
+
+    write_evidence(state.config, mandate, artifact, evidence)
+
+    # The gated state is the node's settled belief about
+    # the item (step 2.5): it supersedes the coder's
+    # proposal belief on the same key, now carrying the
+    # gate verdict the worker never saw. Best-effort.
+    _ =
+      Beliefs.put(
+        state.config,
+        "code:#{mandate.item_id}",
+        %{
+          executor_status: artifact.executor_status,
+          files_changed: evidence.files_changed,
+          turns: artifact.turns,
+          gate_status: evidence.status
+        },
+        ctx[:belief_opts] || []
+      )
+
+    {:ok, Map.put(artifact, :gate_status, evidence.status)}
+  end
+
+  defp write_evidence(config, mandate, artifact, evidence) do
+    case Map.get(config.target, :evidence_dir) do
+      dir when is_binary(dir) ->
+        File.mkdir_p!(dir)
+        base = Path.join(dir, "#{mandate.item_id}")
+        File.write!(base <> ".patch", artifact.patch)
+
+        payload = %{
+          node_id: config.node_id,
+          item_id: mandate.item_id,
+          mandate: Mandate.to_audit(mandate),
+          status: evidence.status,
+          gates: evidence.gates,
+          files_changed: evidence.files_changed,
+          executor_status: artifact.executor_status,
+          turns: artifact.turns
+        }
+
+        File.write!(base <> ".evidence.json", Jason.encode!(payload, pretty: true))
+        :ok
+
+      _other ->
+        :ok
     end
   end
 
