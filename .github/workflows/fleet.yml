@@ -30,16 +30,21 @@ on:
     - cron: "0 */6 * * *"
   workflow_dispatch:
 
-permissions:
-  contents: read
-  packages: read
-  issues: read
-  pull-requests: read
-
 jobs:
   fleet-pass:
     name: Fleet Pass
     runs-on: ubuntu-latest
+    # Job-level, mirroring the CI/CD integration job's
+    # proven shape: the same block at workflow level made
+    # GHCR deny the token's login (run 47537932265,
+    # "denied: denied" on the /v2/ ping) even though the
+    # scopes read identically. issues/pull-requests are
+    # the feed's read scopes for the built-in token.
+    permissions:
+      contents: read
+      packages: read
+      issues: read
+      pull-requests: read
 
     services:
       rabbitmq:
