@@ -64,7 +64,7 @@ jobs:
         env:
           POSTGRES_DB: cybernetic_test
           POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: <redacted>
+          POSTGRES_PASSWORD: postgres
         options: >-
           --health-cmd pg_isready
           --health-interval 10s
@@ -87,8 +87,8 @@ jobs:
       AMQP_URL: amqp://test:test@localhost:5672
       REDIS_URL: redis://localhost:6379
       SECRET_KEY_BASE: fleet-run-secret-key-base-that-is-at-least-sixty-four-characters-000
-      CYBERNETIC_HMAC_SECRET: <redacted>
-      JWT_SECRET: <redacted>
+      CYBERNETIC_HMAC_SECRET: ci-smoke-hmac-secret
+      JWT_SECRET: ci-smoke-jwt-secret-0123456789abcdef
       PASSWORD_SALT: fleet-run-password-salt-0123456789abcdef
       SDLC_FLEET_REPOS: jmanhype/cybernetic-amcp
       SDLC_FLEET_INTERVAL_MS: "60000"
@@ -106,7 +106,7 @@ jobs:
 
       - name: Create the cybernetic role
         run: |
-          docker run --rm --network host -e PGPASSWORD=<redacted> \
+          docker run --rm --network host -e PGPASSWORD=postgres \
             postgres:16-alpine psql -h localhost -U postgres -d cybernetic_test \
             -c "CREATE ROLE cybernetic LOGIN PASSWORD 'cybernetic';"
 
