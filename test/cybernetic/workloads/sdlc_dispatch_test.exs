@@ -61,7 +61,17 @@ defmodule Cybernetic.Workloads.SDLCDispatchTest do
   end
 
   defp spawn_sdlc(node_id, worker_kinds) do
-    snapshot = %{demand: 2, quota_headroom: 0.9, items: items()}
+    spawn_sdlc(node_id, worker_kinds, items(), %{})
+  end
+
+  defp spawn_sdlc(node_id, worker_kinds, feed_items, target_extra) do
+    snapshot = %{demand: length(feed_items), quota_headroom: 0.9, items: feed_items}
+
+    target =
+      Map.merge(
+        %{repo: "test/sandbox", feed: fn -> {:ok, snapshot} end},
+        target_extra
+      )
 
     config = %Config{
       node_id: node_id,
@@ -69,7 +79,7 @@ defmodule Cybernetic.Workloads.SDLCDispatchTest do
       workload: SDLC,
       purpose: "sdlc:#{node_id}",
       worker_kinds: worker_kinds,
-      target: %{repo: "test/sandbox", feed: fn -> {:ok, snapshot} end}
+      target: target
     }
 
     assert {:ok, _pid, ^node_id} = NodeSupervisor.spawn_node(config)
@@ -116,5 +126,75 @@ defmodule Cybernetic.Workloads.SDLCDispatchTest do
     assert audit_entries(:sdlc_triage, "sdlc/dispatch-denied") == []
 
     assert :ok = NodeSupervisor.retire_node("sdlc/dispatch-denied")
+  end
+
+  test "an item with a :work hint is dispatched to that kind under its mandate (step 2)" do
+    feed_items = [
+      %{id: "issue-1", kind: :issue, number: 1, age_days: 5, labels: ["bug"]},
+      %{
+        id: "pr-9",
+        kind: :pr,
+        number: 9,
+        age_days: 1,
+        labels: [],
+        work: :reviewer,
+        title: "Add the thing",
+        body: "Does the thing.",
+        diff: "+thing"
+      }
+    ]
+
+    llm = fn _prompt -> {:ok, "VERDICT: approve\nLooks right."} end
+
+    workload =
+      spawn_sdlc("sdlc/dispatch-kinds", [:triage, :reviewer], feed_items, %{llm: llm})
+
+    assert {:ok, report} = SDLC.run_cycle(workload)
+    assert report.admitted == 2
+    assert report.denied == 0
+
+    reviews = audit_entries(:s1_review, "sdlc/dispatch-kinds")
+    assert length(reviews) == 1
+    assert hd(reviews)["payload"]["verdict"] == "approve"
+    assert hd(reviews)["payload"]["item_id"] == "pr-9"
+
+    accepted_kinds =
+      audit_entries(:s1_task_accepted, "sdlc/dispatch-kinds")
+      |> Enum.map(& &1["payload"]["kind"])
+      |> Enum.sort()
+
+    assert accepted_kinds == ["reviewer", "triage"]
+
+    assert :ok = NodeSupervisor.retire_node("sdlc/dispatch-kinds")
+  end
+
+  test "a :work hint for a kind outside the allowance is denied at dispatch (step 2)" do
+    feed_items = [
+      %{id: "issue-1", kind: :issue, number: 1, age_days: 5, labels: ["bug"]},
+      %{
+        id: "issue-2",
+        kind: :issue,
+        number: 2,
+        age_days: 1,
+        labels: [],
+        work: :tester,
+        acceptance: %{tests: ["true"], commands: []}
+      }
+    ]
+
+    workload = spawn_sdlc("sdlc/dispatch-kind-denied", [:triage], feed_items, %{})
+
+    assert {:ok, report} = SDLC.run_cycle(workload)
+    assert report.admitted == 1
+    assert report.denied == 1
+
+    denied = audit_entries(:s1_task_denied, "sdlc/dispatch-kind-denied")
+    assert length(denied) == 1
+    assert hd(denied)["payload"]["kind"] == "tester"
+    assert hd(denied)["payload"]["denial"] =~ "worker_kind"
+
+    assert audit_entries(:s1_test_run, "sdlc/dispatch-kind-denied") == []
+
+    assert :ok = NodeSupervisor.retire_node("sdlc/dispatch-kind-denied")
   end
 end

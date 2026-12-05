@@ -38,12 +38,15 @@ defmodule Cybernetic.Workloads.SDLC do
      including the envelope's worker-kind allowance, plus
      gate, rate, occupancy), and records the dispatch
      outcome (`:s1_task_accepted` with the mandate, or
-     `:s1_task_denied` with the refusal). Step 1 of the
-     producing-S1 build ships one kind — `:triage`, the
-     classification this node has always done, recorded as
-     `:sdlc_triage` exactly as before. Denials are counted
-     and recorded with the cycle, never retried inside the
-     cycle.
+     `:s1_task_denied` with the refusal). An item is triage
+     by default — the classification this node has always
+     done, recorded as `:sdlc_triage` exactly as before —
+     and an item carrying a `:work` hint naming another
+     worker kind (with its `:acceptance` / `:scope` hints)
+     is dispatched to that kind instead: `:reviewer` and
+     `:tester` since step 2 of the producing-S1 build.
+     Denials are counted and recorded with the cycle, never
+     retried inside the cycle.
 
   The workload holds no authority of its own: admission is
   ChildS3's, authorization is ChildS5's, the trajectory is
@@ -59,10 +62,13 @@ defmodule Cybernetic.Workloads.SDLC do
   alias Cybernetic.Goldrush.Engine
   alias Cybernetic.VSM.Node.Config
   alias Cybernetic.VSM.Node.Mandate
+  alias Cybernetic.VSM.Node.Worker
   alias Cybernetic.VSM.Recursive.ChildS3
   alias Cybernetic.VSM.Recursive.ChildS4
   alias Cybernetic.VSM.Recursive.ChildS5
   alias Cybernetic.VSM.Recursive.Supervisor
+  alias Cybernetic.Workloads.SDLC.Workers.Reviewer
+  alias Cybernetic.Workloads.SDLC.Workers.Tester
   alias Cybernetic.Workloads.SDLC.Workers.Triage
 
   # Client API
@@ -345,27 +351,38 @@ defmodule Cybernetic.Workloads.SDLC do
 
   # The worker-kind registry for this node: the built-in
   # kinds, with `config.target.workers` as the injection
-  # seam (tests substitute scripted workers; later steps
-  # register the reviewer/tester/coder kinds here).
+  # seam (tests substitute scripted workers per kind).
   defp worker_modules(config) do
-    Map.merge(%{triage: Triage}, Map.get(config.target, :workers, %{}))
+    Map.merge(
+      %{triage: Triage, reviewer: Reviewer, tester: Tester},
+      Map.get(config.target, :workers, %{})
+    )
   end
 
   # The dispatch decision: which worker kind an item gets.
-  # Step 1 ships triage only; the reviewer/tester/coder
-  # steps extend this one function.
-  defp kind_for_item(_item), do: :triage
+  # An item carrying a `:work` hint naming a known kind is
+  # dispatched to that kind; everything else is triage —
+  # the behavior every pre-seam feed already gets.
+  defp kind_for_item(item) do
+    if item[:work] in Worker.kinds(), do: item[:work], else: :triage
+  end
 
   # A feed-noticed item is inferred work (the observe rung):
-  # the node noticed it itself; no human assigned it. The
-  # mandate's budget defaults to the program caps.
+  # the node noticed it itself; no human assigned it. An
+  # item may carry its own `:acceptance` / `:scope` /
+  # `:base_ref` / `:strength` hints (operator- or
+  # feed-authored task data), which ride into the mandate.
+  # The mandate's budget defaults to the program caps.
   defp build_mandate(config, item) do
     Mandate.new(%{
       node_id: config.node_id,
       item_id: item[:id],
       kind: kind_for_item(item),
       repo: Map.get(config.target, :repo),
-      strength: :inferred
+      base_ref: item[:base_ref],
+      scope: item[:scope] || %{paths: [], max_files: nil},
+      acceptance: item[:acceptance] || %{tests: [], commands: []},
+      strength: item[:strength] || :inferred
     })
   end
 
@@ -375,7 +392,14 @@ defmodule Cybernetic.Workloads.SDLC do
         {:error, :worker_unavailable}
 
       worker ->
-        worker.run(mandate, %{config: state.config, item: item, plan_id: plan_id})
+        worker.run(mandate, %{
+          config: state.config,
+          item: item,
+          plan_id: plan_id,
+          llm: Map.get(state.config.target, :llm),
+          repo_path: Map.get(state.config.target, :repo_path),
+          runner: Map.get(state.config.target, :runner)
+        })
     end
   end
 
