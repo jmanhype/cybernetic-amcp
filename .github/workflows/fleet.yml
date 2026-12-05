@@ -1,0 +1,188 @@
+name: Standing Fleet
+
+# Stage 1 of the fleet deployment spec: GitHub Actions is
+# the host. On a cadence, this workflow boots the shipped
+# image (the same artifact the CI/CD boot smoke proves)
+# against real services with the fleet configured for this
+# repo's own queue, lets the Fleet's timer run passes
+# against the live GitHub API, and uploads the audit
+# record as an artifact for review.
+#
+# The token is the workflow's built-in GITHUB_TOKEN,
+# scoped read-only below; it can read this repo only,
+# which is exactly the Stage 1 repo list. Adding repos
+# requires the fine-grained-PAT route from the spec and
+# is a change to SDLC_FLEET_REPOS, not to this file's
+# permissions.
+#
+# Passes are driven by the Fleet's own timer
+# (SDLC_FLEET_INTERVAL_MS) rather than by rpc into the
+# node: the image boots with RELEASE_DISTRIBUTION=none
+# (see the boot smoke's comment for why), which leaves
+# rpc without a distribution channel. The evidence is the
+# same either way — :fleet_pass and :sdlc_cycle entries
+# in the audit record. Cybernetic.Release.fleet_pass/1
+# remains the entry point for attached sessions and the
+# Stage 2 daemon.
+
+on:
+  schedule:
+    - cron: "0 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: read
+  issues: read
+  pull-requests: read
+
+jobs:
+  fleet-pass:
+    name: Fleet Pass
+    runs-on: ubuntu-latest
+
+    services:
+      rabbitmq:
+        image: rabbitmq:4.1.3-alpine
+        ports:
+          - 5672:5672
+        env:
+          RABBITMQ_DEFAULT_USER: test
+          RABBITMQ_DEFAULT_PASS: test
+        options: >-
+          --health-cmd "rabbitmq-diagnostics -q ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+      postgres:
+        image: pgvector/pgvector:pg16
+        ports:
+          - 5432:5432
+        env:
+          POSTGRES_DB: cybernetic_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: <redacted>
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      FLEET_IMAGE: ghcr.io/jmanhype/cybernetic-amcp:main
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/cybernetic_test
+      AMQP_URL: amqp://test:test@localhost:5672
+      REDIS_URL: redis://localhost:6379
+      SECRET_KEY_BASE: fleet-run-secret-key-base-that-is-at-least-sixty-four-characters-000
+      CYBERNETIC_HMAC_SECRET: <redacted>
+      JWT_SECRET: <redacted>
+      PASSWORD_SALT: fleet-run-password-salt-0123456789abcdef
+      SDLC_FLEET_REPOS: jmanhype/cybernetic-amcp
+      SDLC_FLEET_INTERVAL_MS: "60000"
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      FLEET_PRIV: ${{ runner.temp }}/fleet-priv
+
+    steps:
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: <redacted>
+
+      - name: Pull the shipped image
+        run: docker pull $FLEET_IMAGE
+
+      - name: Create the cybernetic role
+        run: |
+          docker run --rm --network host -e PGPASSWORD=<redacted> \
+            postgres:16-alpine psql -h localhost -U postgres -d cybernetic_test \
+            -c "CREATE ROLE cybernetic LOGIN PASSWORD 'cybernetic';"
+
+      - name: Run migrations with the release
+        run: |
+          docker run --rm --network host \
+            -e DATABASE_URL -e AMQP_URL -e REDIS_URL \
+            -e SECRET_KEY_BASE -e CYBERNETIC_HMAC_SECRET \
+            -e JWT_SECRET -e PASSWORD_SALT \
+            $FLEET_IMAGE bin/cybernetic eval "Cybernetic.Release.migrate()"
+
+      - name: Prepare the audit directory
+        # The audit log defaults to the CWD-relative
+        # priv/audit; the app user (uid 1000) cannot create
+        # directories under the image's /app. Bind-mount a
+        # host directory owned by uid 1000 so the record
+        # lands on the runner and can be uploaded.
+        run: |
+          mkdir -p $FLEET_PRIV
+          sudo chown 1000:1000 $FLEET_PRIV
+
+      - name: Boot the image with the fleet configured
+        run: |
+          docker run -d --name cybernetic-fleet --network host \
+            -v $FLEET_PRIV:/app/priv \
+            -e RELEASE_DISTRIBUTION=none \
+            -e DATABASE_URL -e AMQP_URL -e REDIS_URL \
+            -e SECRET_KEY_BASE -e CYBERNETIC_HMAC_SECRET \
+            -e JWT_SECRET -e PASSWORD_SALT \
+            -e SDLC_FLEET_REPOS -e SDLC_FLEET_INTERVAL_MS \
+            -e GITHUB_TOKEN \
+            $FLEET_IMAGE
+
+      - name: Require /health
+        run: |
+          for i in $(seq 1 40); do
+            if curl -sf http://localhost:4000/health; then
+              echo; echo "fleet host booted"; exit 0
+            fi
+            sleep 3
+          done
+          echo "app did not answer /health in time"
+          docker logs cybernetic-fleet
+          exit 1
+
+      - name: Let the fleet run three passes
+        # One pass per interval (60 s) plus cycle time.
+        # The audit record on the host is the evidence:
+        # wait until it holds three :fleet_pass entries.
+        run: |
+          for i in $(seq 1 44); do
+            count=$(grep -r '"fleet_pass"' $FLEET_PRIV 2>/dev/null | wc -l)
+            echo "fleet_pass entries so far: $count"
+            if [ "$count" -ge 3 ]; then
+              echo "three passes recorded"; exit 0
+            fi
+            sleep 15
+          done
+          echo "fewer than three passes recorded in time"
+          docker logs cybernetic-fleet | tail -50
+          exit 1
+
+      - name: Collect container logs
+        if: always()
+        run: docker logs cybernetic-fleet > fleet-logs.txt 2>&1 || true
+
+      - name: Upload the audit record
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fleet-audit-${{ github.run_id }}
+          path: |
+            ${{ env.FLEET_PRIV }}
+            fleet-logs.txt
+          retention-days: 90
+
+      - name: Stop the container
+        if: always()
+        run: docker rm -f cybernetic-fleet || true

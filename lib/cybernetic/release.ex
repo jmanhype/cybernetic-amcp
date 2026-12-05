@@ -21,6 +21,72 @@ defmodule Cybernetic.Release do
   end
 
   @doc """
+  Run standing-fleet passes against the RUNNING
+  application — the Stage 1 deployment entry point (see
+  `docs/../FLEET-DEPLOYMENT-SPEC` in the audit record;
+  invoked in the fleet workflow via
+  `bin/cybernetic rpc "Cybernetic.Release.fleet_pass()"`,
+  and equally usable from any session attached to the
+  node, e.g. the Stage 2 daemon host).
+
+  Waits up to `:wait_timeout_ms` (default 60 s) for the
+  Fleet process, then runs `:passes` (default 3)
+  `Cybernetic.VSM.Node.Fleet.run_once/0` passes spaced by
+  `:interval_ms` (default 120 s — the spacing is what lets
+  demand move between scans so forecasts calibrate), and
+  returns the pass reports (an rpc caller sees them as
+  the call's result). A pass that fails is reported in
+  place as `%{pass_error: term}` and does not stop the
+  remaining passes.
+  """
+  @spec fleet_pass(keyword()) :: {:ok, [map()]} | {:error, :fleet_not_running}
+  def fleet_pass(opts \\ []) do
+    passes = Keyword.get(opts, :passes, 3)
+    interval_ms = Keyword.get(opts, :interval_ms, 120_000)
+    wait_timeout_ms = Keyword.get(opts, :wait_timeout_ms, 60_000)
+
+    if wait_for_fleet(wait_timeout_ms) == :ok do
+      {:ok, run_fleet_passes(passes, interval_ms)}
+    else
+      {:error, :fleet_not_running}
+    end
+  end
+
+  defp wait_for_fleet(timeout_ms) do
+    deadline = System.monotonic_time(:millisecond) + timeout_ms
+    do_wait_for_fleet(deadline)
+  end
+
+  defp do_wait_for_fleet(deadline) do
+    cond do
+      Process.whereis(Cybernetic.VSM.Node.Fleet) != nil ->
+        :ok
+
+      System.monotonic_time(:millisecond) >= deadline ->
+        :timeout
+
+      true ->
+        Process.sleep(500)
+        do_wait_for_fleet(deadline)
+    end
+  end
+
+  defp run_fleet_passes(passes, interval_ms) do
+    Enum.map(1..passes, fn index ->
+      if index > 1, do: Process.sleep(interval_ms)
+      safe_fleet_pass()
+    end)
+  end
+
+  defp safe_fleet_pass do
+    Cybernetic.VSM.Node.Fleet.run_once()
+  rescue
+    e -> %{pass_error: Exception.message(e)}
+  catch
+    :exit, reason -> %{pass_error: {:exit, reason}}
+  end
+
+  @doc """
   Rollback the last migration.
   """
   def rollback(repo, version) do
