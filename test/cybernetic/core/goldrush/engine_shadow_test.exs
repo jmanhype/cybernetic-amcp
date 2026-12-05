@@ -38,7 +38,8 @@ defmodule Cybernetic.Goldrush.EngineShadowTest do
     dir =
       Path.join(
         System.tmp_dir!(),
-        "engine-shadow-test-#{System.unique_integer([:positive])}"
+        # Random suffix: unique_integer restarts per VM, and a leftover audit dir is recovered by the next run's log.
+        "engine-shadow-test-#{Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)}"
       )
 
     File.mkdir_p!(dir)

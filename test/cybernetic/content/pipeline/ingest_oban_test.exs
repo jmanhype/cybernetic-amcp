@@ -67,7 +67,8 @@ defmodule Cybernetic.Content.Pipeline.IngestObanTest do
     path =
       Path.join(
         System.tmp_dir!(),
-        "ingest-oban-#{System.unique_integer([:positive])}-#{name}"
+        # Random suffix: unique_integer restarts per VM, and a leftover audit dir is recovered by the next run's log.
+        "ingest-oban-#{Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)}-#{name}"
       )
 
     File.write!(path, content)

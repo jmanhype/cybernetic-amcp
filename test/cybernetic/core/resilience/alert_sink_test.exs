@@ -151,8 +151,12 @@ defmodule Cybernetic.Core.Resilience.AlertSinkTest do
   end
 
   defp start_audit_log! do
+    # Random suffix: unique_integer restarts per VM, and a leftover audit dir is recovered by the next run's log.
     dir =
-      Path.join(System.tmp_dir!(), "alert-sink-audit-#{System.unique_integer([:positive])}")
+      Path.join(
+        System.tmp_dir!(),
+        "alert-sink-audit-#{Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)}"
+      )
 
     File.mkdir_p!(dir)
     start_supervised!(Supervisor.child_spec({Log, [dir: dir]}, restart: :temporary))

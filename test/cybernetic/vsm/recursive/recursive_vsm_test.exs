@@ -28,8 +28,12 @@ defmodule Cybernetic.VSM.Recursive.RecursiveVSMTest do
   @moduletag timeout: 120_000
 
   setup do
+    # Random suffix: unique_integer restarts per VM, and a leftover audit dir is recovered by the next run's log.
     dir =
-      Path.join(System.tmp_dir!(), "recursive_test_#{:erlang.unique_integer([:positive])}")
+      Path.join(
+        System.tmp_dir!(),
+        "recursive_test_#{Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)}"
+      )
 
     File.mkdir_p!(dir)
     clock_agent = start_supervised!({Agent, fn -> 0 end})

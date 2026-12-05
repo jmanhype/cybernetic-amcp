@@ -12,7 +12,13 @@ defmodule Cybernetic.Audit.AuditReportTest do
   alias Cybernetic.VSM.System3.{ControlSupervisor, RateLimiter}
 
   setup do
-    dir = Path.join(System.tmp_dir!(), "audit-report-test-#{System.unique_integer([:positive])}")
+    # Random suffix: unique_integer restarts per VM, and a leftover audit dir is recovered by the next run's log.
+    dir =
+      Path.join(
+        System.tmp_dir!(),
+        "audit-report-test-#{Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)}"
+      )
+
     File.mkdir_p!(dir)
 
     {:ok, log_pid} = Log.start_link(dir: dir)

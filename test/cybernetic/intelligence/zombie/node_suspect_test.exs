@@ -18,7 +18,8 @@ defmodule Cybernetic.Intelligence.Zombie.NodeSuspectTest do
     dir =
       Path.join(
         System.tmp_dir!(),
-        "audit_node_suspect_#{:erlang.unique_integer([:positive])}"
+        # Random suffix: unique_integer restarts per VM, and a leftover audit dir is recovered by the next run's log.
+        "audit_node_suspect_#{Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)}"
       )
 
     File.mkdir_p!(dir)
