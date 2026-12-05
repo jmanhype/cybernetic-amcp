@@ -9,6 +9,8 @@ defmodule Cybernetic.Workloads.SDLC.Workers.TesterTest do
   use ExUnit.Case, async: false
 
   alias Cybernetic.Audit.Log
+  alias Cybernetic.Intelligence.CRDT.BeliefSet
+  alias Cybernetic.VSM.Node.Beliefs
   alias Cybernetic.VSM.Node.Config
   alias Cybernetic.VSM.Node.Mandate
   alias Cybernetic.Workloads.SDLC.Workers.Tester
@@ -33,6 +35,8 @@ defmodule Cybernetic.Workloads.SDLC.Workers.TesterTest do
        end}
     )
 
+    start_supervised!({BeliefSet, [name: :tester_beliefs, node_id: "tester-test"]})
+
     config = %Config{
       node_id: "sdlc/tester-test",
       parent_id: "root",
@@ -41,7 +45,7 @@ defmodule Cybernetic.Workloads.SDLC.Workers.TesterTest do
       target: %{repo: "test/sandbox"}
     }
 
-    %{config: config, repo: repo, root: root}
+    %{config: config, repo: repo, root: root, belief_opts: [server: :tester_beliefs]}
   end
 
   defp mandate(command) do
@@ -62,8 +66,8 @@ defmodule Cybernetic.Workloads.SDLC.Workers.TesterTest do
   end
 
   test "exit 0 is a pass, recorded with the command", ctx do
-    assert {:ok, artifact} =
-             Tester.run(mandate("true"), %{config: ctx.config, repo_path: ctx.repo})
+    run_ctx = %{config: ctx.config, repo_path: ctx.repo, belief_opts: ctx.belief_opts}
+    assert {:ok, artifact} = Tester.run(mandate("true"), run_ctx)
 
     assert artifact.verdict == :pass
     assert artifact.exit_code == 0
@@ -71,6 +75,14 @@ defmodule Cybernetic.Workloads.SDLC.Workers.TesterTest do
     assert [entry] = test_runs()
     assert entry["payload"]["verdict"] == "pass"
     assert entry["payload"]["command"] == "true"
+
+    # Step 2.5: the run outcome is also a belief under
+    # the node's namespace, keyed per item.
+    assert {:ok, belief} = Beliefs.read(ctx.config, "test:issue-3", ctx.belief_opts)
+    assert belief.verdict == :pass
+    assert belief.exit_code == 0
+    assert belief.command == "true"
+    assert is_integer(belief.duration_ms)
   end
 
   test "a non-zero exit is a fail — a completed run, not a worker error", ctx do
