@@ -978,7 +978,10 @@ defmodule Cybernetic.VSM.Recursive.ChildVSM do
   defp node_organs(config, child_id) do
     s4 =
       {Cybernetic.VSM.Recursive.ChildS4,
-       name: Recursive.via(child_id, :s4), child_id: child_id, feed: Map.get(config.target, :feed)}
+       name: Recursive.via(child_id, :s4),
+       child_id: child_id,
+       feed: Map.get(config.target, :feed),
+       belief_namespace: config.belief_namespace}
 
     workload =
       if startable_workload?(config.workload) do

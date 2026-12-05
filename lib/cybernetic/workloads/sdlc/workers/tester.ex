@@ -29,6 +29,7 @@ defmodule Cybernetic.Workloads.SDLC.Workers.Tester do
 
   alias Cybernetic.Audit.Log
   alias Cybernetic.Capabilities.PlanBoard
+  alias Cybernetic.VSM.Node.Beliefs
   alias Cybernetic.VSM.Node.Config
   alias Cybernetic.VSM.Node.Mandate
 
@@ -59,7 +60,7 @@ defmodule Cybernetic.Workloads.SDLC.Workers.Tester do
           output_tail: tail(output)
         }
 
-        record(config, mandate, artifact)
+        record(config, mandate, artifact, ctx)
         contribute(ctx, mandate, verdict)
         {:ok, artifact}
       after
@@ -67,13 +68,18 @@ defmodule Cybernetic.Workloads.SDLC.Workers.Tester do
       end
     else
       {:error, reason} ->
-        record(config, mandate, %{
-          verdict: :error,
-          command: List.first(mandate.acceptance.tests),
-          exit_code: nil,
-          duration_ms: 0,
-          output_tail: nil
-        })
+        record(
+          config,
+          mandate,
+          %{
+            verdict: :error,
+            command: List.first(mandate.acceptance.tests),
+            exit_code: nil,
+            duration_ms: 0,
+            output_tail: nil
+          },
+          ctx
+        )
 
         {:error, reason}
     end
@@ -113,7 +119,7 @@ defmodule Cybernetic.Workloads.SDLC.Workers.Tester do
 
   defp tail(_other), do: nil
 
-  defp record(config, mandate, artifact) do
+  defp record(config, mandate, artifact, ctx) do
     Log.record(:s1_test_run, %{
       node_id: config.node_id,
       repo: Map.get(config.target, :repo),
@@ -124,6 +130,24 @@ defmodule Cybernetic.Workloads.SDLC.Workers.Tester do
       duration_ms: artifact.duration_ms,
       output_tail: artifact.output_tail
     })
+
+    # The run's outcome is also the node's belief about
+    # the item (step 2.5) — exit status and duration, the
+    # facts a later cycle reasons over. Best-effort.
+    _ =
+      Beliefs.put(
+        config,
+        "test:#{mandate.item_id}",
+        %{
+          verdict: artifact.verdict,
+          exit_code: artifact.exit_code,
+          duration_ms: artifact.duration_ms,
+          command: artifact.command
+        },
+        ctx[:belief_opts] || []
+      )
+
+    :ok
   end
 
   defp contribute(ctx, mandate, verdict) do

@@ -27,6 +27,7 @@ defmodule Cybernetic.Workloads.SDLC.Workers.Reviewer do
 
   alias Cybernetic.Audit.Log
   alias Cybernetic.Capabilities.PlanBoard
+  alias Cybernetic.VSM.Node.Beliefs
   alias Cybernetic.VSM.Node.Config
   alias Cybernetic.VSM.Node.Mandate
   alias Cybernetic.VSM.System4.Episode
@@ -51,7 +52,7 @@ defmodule Cybernetic.Workloads.SDLC.Workers.Reviewer do
         verdict = parse_verdict(text)
         summary = summarize(text)
 
-        record(config, mandate, verdict, summary)
+        record(config, mandate, verdict, summary, ctx)
         contribute(ctx, mandate, verdict)
 
         {:ok,
@@ -63,11 +64,11 @@ defmodule Cybernetic.Workloads.SDLC.Workers.Reviewer do
          }}
 
       {:error, reason} ->
-        record(config, mandate, :unavailable, nil)
+        record(config, mandate, :unavailable, nil, ctx)
         {:error, {:llm_unavailable, reason}}
 
       other ->
-        record(config, mandate, :unavailable, nil)
+        record(config, mandate, :unavailable, nil, ctx)
         {:error, {:llm_unavailable, other}}
     end
   end
@@ -144,7 +145,7 @@ defmodule Cybernetic.Workloads.SDLC.Workers.Reviewer do
     |> String.slice(0, 500)
   end
 
-  defp record(config, mandate, verdict, summary) do
+  defp record(config, mandate, verdict, summary, ctx) do
     Log.record(:s1_review, %{
       node_id: config.node_id,
       repo: Map.get(config.target, :repo),
@@ -152,6 +153,20 @@ defmodule Cybernetic.Workloads.SDLC.Workers.Reviewer do
       verdict: verdict,
       summary: summary
     })
+
+    # The verdict is also the node's belief about the item
+    # (step 2.5): later cycles — and the node's S4 — can
+    # read what the reviewer concluded without replaying
+    # the audit log. Best-effort, like every belief write.
+    _ =
+      Beliefs.put(
+        config,
+        "review:#{mandate.item_id}",
+        %{verdict: verdict, summary: summary},
+        ctx[:belief_opts] || []
+      )
+
+    :ok
   end
 
   defp contribute(ctx, mandate, verdict) do
