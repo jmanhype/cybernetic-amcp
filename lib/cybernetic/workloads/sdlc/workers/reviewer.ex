@@ -9,8 +9,8 @@ defmodule Cybernetic.Workloads.SDLC.Workers.Reviewer do
   injectable function so tests (and other hosts) can
   substitute their own: `ctx.llm` is
   `fun.(prompt) :: {:ok, text} | {:error, term}`; the
-  default builds a `:policy_review` episode and calls
-  `Cybernetic.VSM.System4.Service.analyze_episode/1`.
+  default is the generate-backed
+  `Cybernetic.Workloads.SDLC.DefaultLLM` (step 4.5).
 
   The prompt demands a machine-checkable first line —
   `VERDICT: approve|request_changes|comment` — and the
@@ -30,8 +30,7 @@ defmodule Cybernetic.Workloads.SDLC.Workers.Reviewer do
   alias Cybernetic.VSM.Node.Beliefs
   alias Cybernetic.VSM.Node.Config
   alias Cybernetic.VSM.Node.Mandate
-  alias Cybernetic.VSM.System4.Episode
-  alias Cybernetic.VSM.System4.Service
+  alias Cybernetic.Workloads.SDLC.DefaultLLM
 
   @verdicts %{
     "approve" => :approve,
@@ -73,37 +72,12 @@ defmodule Cybernetic.Workloads.SDLC.Workers.Reviewer do
     end
   end
 
-  # The default brain: the System 4 provider pipeline,
-  # GLM-backed in production via the OpenAI-compatible
-  # provider (config/runtime.exs). The service answers
-  # {:error, :service_unavailable} when it is not running —
-  # surfaced honestly, never masked.
-  defp default_llm(prompt) do
-    episode =
-      Episode.new(:policy_review, "SDLC worker review", prompt, source_system: :sdlc_reviewer)
-
-    case Service.analyze_episode(episode) do
-      {:ok, result} when is_map(result) -> {:ok, extract_text(result)}
-      {:ok, other} -> {:ok, inspect(other)}
-      {:error, reason} -> {:error, reason}
-    end
-  end
-
-  # Provider results are not one shape: the OpenAI-shaped
-  # provider carries the model's raw reply under `:text`
-  # (with `:summary` as its parsed fallback), others use
-  # `:content`. Prefer the raw reply — that is where the
-  # VERDICT line lives — and fall back to the summary,
-  # then to the inspected map (which parses :unparseable
-  # rather than inventing a verdict).
-  defp extract_text(result) do
-    cond do
-      is_binary(result[:text]) -> result.text
-      is_binary(result[:content]) -> result.content
-      is_binary(result[:summary]) -> result.summary
-      true -> inspect(result)
-    end
-  end
+  # The default brain: the generate-backed DefaultLLM
+  # over the System 4 provider pipeline, GLM-backed in
+  # production via the OpenAI-compatible provider
+  # (config/runtime.exs). A provider failure surfaces as
+  # {:error, _} — recorded :unavailable, never masked.
+  defp default_llm(prompt), do: DefaultLLM.generate(prompt)
 
   defp review_prompt(item) do
     """
