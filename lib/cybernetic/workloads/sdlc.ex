@@ -488,6 +488,23 @@ defmodule Cybernetic.Workloads.SDLC do
 
     write_evidence(state.config, mandate, artifact, evidence)
 
+    # The gated state is the node's settled belief about
+    # the item (step 2.5): it supersedes the coder's
+    # proposal belief on the same key, now carrying the
+    # gate verdict the worker never saw. Best-effort.
+    _ =
+      Beliefs.put(
+        state.config,
+        "code:#{mandate.item_id}",
+        %{
+          executor_status: artifact.executor_status,
+          files_changed: evidence.files_changed,
+          turns: artifact.turns,
+          gate_status: evidence.status
+        },
+        ctx[:belief_opts] || []
+      )
+
     {:ok, Map.put(artifact, :gate_status, evidence.status)}
   end
 

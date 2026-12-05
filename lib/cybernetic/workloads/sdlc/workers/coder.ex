@@ -19,12 +19,17 @@ defmodule Cybernetic.Workloads.SDLC.Workers.Coder do
 
   Outcomes are recorded as `:s1_patch_proposed` (a
   candidate exists, with its executor status — `:complete`
-  or `:incomplete`) or `:s1_patch_failed` (no candidate).
+  or `:incomplete`) or `:s1_patch_failed` (no candidate),
+  and written as the node's belief about the item through
+  the step-2.5 seam (`"code:<item_id>"`) — the workload's
+  gate step then supersedes that belief with the gated
+  state once the 5-gate verdict lands.
   """
   @behaviour Cybernetic.VSM.Node.Worker
 
   alias Cybernetic.Audit.Log
   alias Cybernetic.Capabilities.PlanBoard
+  alias Cybernetic.VSM.Node.Beliefs
   alias Cybernetic.VSM.Node.Config
   alias Cybernetic.VSM.Node.Mandate
   alias Cybernetic.Workloads.SDLC.Executors.GLMExecutor
@@ -56,6 +61,22 @@ defmodule Cybernetic.Workloads.SDLC.Workers.Coder do
         patch_bytes: byte_size(result.patch)
       })
 
+      # What the kind learned, kept as a belief under the
+      # node's namespace (step 2.5) — a candidate exists,
+      # with its completeness and scope. Best-effort: a
+      # belief write never fails the work.
+      _ =
+        Beliefs.put(
+          config,
+          "code:#{mandate.item_id}",
+          %{
+            executor_status: result.status,
+            files_changed: result.files_changed,
+            turns: result.turns
+          },
+          ctx[:belief_opts] || []
+        )
+
       contribute(ctx, mandate)
       {:ok, artifact}
     else
@@ -66,6 +87,14 @@ defmodule Cybernetic.Workloads.SDLC.Workers.Coder do
           item_id: mandate.item_id,
           reason: inspect(reason)
         })
+
+        _ =
+          Beliefs.put(
+            config,
+            "code:#{mandate.item_id}",
+            %{executor_status: :failed, reason: inspect(reason)},
+            ctx[:belief_opts] || []
+          )
 
         {:error, reason}
     end
