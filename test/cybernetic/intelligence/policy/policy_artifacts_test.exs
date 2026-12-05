@@ -36,8 +36,12 @@ defmodule Cybernetic.Intelligence.Policy.PolicyArtifactsTest do
   alias Cybernetic.VSM.System5.PolicyIntelligence
 
   setup do
+    # Random suffix: unique_integer restarts per VM, and a leftover audit dir is recovered by the next run's log.
     dir =
-      Path.join(System.tmp_dir!(), "policy-artifacts-test-#{System.unique_integer([:positive])}")
+      Path.join(
+        System.tmp_dir!(),
+        "policy-artifacts-test-#{Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)}"
+      )
 
     File.mkdir_p!(dir)
     fresh_log(dir)
