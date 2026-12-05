@@ -1,0 +1,146 @@
+defmodule Cybernetic.VSM.Node.FleetTest do
+  @moduledoc """
+  The standing fleet: configured nodes are ensured spawned,
+  cycled on each pass, and Parent S4's policy is evaluated
+  over the record the passes produce — while settlement
+  stays with the parent path (a pass full of amendment
+  pressure produces a PROPOSAL, never a spawn).
+  """
+  use ExUnit.Case, async: false
+
+  alias Cybernetic.Audit.Log
+  alias Cybernetic.Capabilities.PlanBoard
+  alias Cybernetic.Goldrush.Engine
+  alias Cybernetic.VSM.Node.Config
+  alias Cybernetic.VSM.Node.Fleet
+  alias Cybernetic.VSM.Node.Proposals
+  alias Cybernetic.VSM.Node.Supervisor, as: NodeSupervisor
+  alias Cybernetic.Workloads.SDLC
+
+  @moduletag timeout: 120_000
+
+  setup do
+    # Random-byte suffix: unique across VM invocations (a
+    # leftover dir from an earlier run would be recovered by
+    # the fresh log and poison its entries).
+    suffix = Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
+    dir = Path.join(System.tmp_dir!(), "fleet_test_#{suffix}")
+    File.mkdir_p!(dir)
+    clock_agent = start_supervised!({Agent, fn -> 0 end})
+
+    start_supervised!(
+      {Log,
+       dir: dir,
+       name: Log,
+       clock: fn ->
+         DateTime.add(DateTime.utc_now(), Agent.get(clock_agent, & &1), :second)
+       end}
+    )
+
+    start_supervised!(Cybernetic.VSM.Recursive.Supervisor)
+    start_supervised!(PlanBoard)
+    start_supervised!(Engine)
+    start_supervised!(Proposals)
+    :ok
+  end
+
+  defp scripted_feed(snapshots) do
+    {:ok, agent} = Agent.start_link(fn -> snapshots end)
+
+    fn ->
+      Agent.get_and_update(agent, fn
+        [last] -> {{:ok, last}, [last]}
+        [head | tail] -> {{:ok, head}, tail}
+      end)
+    end
+  end
+
+  defp snap(demand, items \\ []), do: %{demand: demand, quota_headroom: 0.9, items: items}
+
+  defp item(id, kind \\ :issue), do: %{id: id, kind: kind, number: 1, age_days: 1, labels: []}
+
+  defp config(node_id, feed, budgets \\ %{}) do
+    %Config{
+      node_id: node_id,
+      parent_id: "root",
+      workload: SDLC,
+      purpose: "sdlc:#{node_id}",
+      s3_budgets: budgets,
+      target: %{repo: "test/#{node_id}", feed: feed}
+    }
+  end
+
+  defp start_fleet(nodes) do
+    start_supervised!({Fleet, nodes: nodes, interval_ms: :manual})
+  end
+
+  defp eventually(fun, timeout \\ 15_000) do
+    deadline = System.monotonic_time(:millisecond) + timeout
+    do_eventually(fun, deadline)
+  end
+
+  defp do_eventually(fun, deadline) do
+    cond do
+      fun.() ->
+        true
+
+      System.monotonic_time(:millisecond) >= deadline ->
+        false
+
+      true ->
+        Process.sleep(50)
+        do_eventually(fun, deadline)
+    end
+  end
+
+  test "a pass spawns the configured nodes and cycles each of them" do
+    a = config("sdlc/fleet-a", scripted_feed([snap(2, [item("a-1"), item("a-2")])]))
+    b = config("sdlc/fleet-b", scripted_feed([snap(1, [item("b-1", :pr)])]))
+    start_fleet([a, b])
+
+    assert %{nodes: [%{live: false}, %{live: false}]} = Fleet.status()
+
+    report = Fleet.run_once()
+    assert Enum.sort(report.spawned) == ["sdlc/fleet-a", "sdlc/fleet-b"]
+    assert report.already_live == []
+    assert {:ok, %{admitted: 2}} = report.cycles["sdlc/fleet-a"]
+    assert {:ok, %{admitted: 1}} = report.cycles["sdlc/fleet-b"]
+    assert report.proposals_created == 0
+
+    assert %{nodes: [%{live: true}, %{live: true}]} = Fleet.status()
+
+    # Second pass: nodes already live, queues deduped.
+    report2 = Fleet.run_once()
+    assert report2.spawned == []
+    assert Enum.sort(report2.already_live) == ["sdlc/fleet-a", "sdlc/fleet-b"]
+    assert {:ok, %{admitted: 0, new_items: 0}} = report2.cycles["sdlc/fleet-a"]
+
+    assert eventually(fn ->
+             Log.entries_between()
+             |> Enum.count(&(&1["type"] == "fleet_pass"))
+             |> Kernel.==(2)
+           end)
+
+    assert :ok = NodeSupervisor.retire_node("sdlc/fleet-a")
+    assert :ok = NodeSupervisor.retire_node("sdlc/fleet-b")
+  end
+
+  test "passes evaluate Parent S4's policy: pressure becomes a proposal, never a spawn" do
+    feed = scripted_feed([snap(1), snap(1), snap(5), snap(5), snap(5), snap(5)])
+    start_fleet([config("sdlc/pressured", feed, %{workers: 3})])
+
+    assert %{proposals_created: 0} = Fleet.run_once()
+    assert %{proposals_created: 0} = Fleet.run_once()
+    assert %{proposals_created: 1} = Fleet.run_once()
+
+    # The fleet is still one node; the sibling exists only
+    # as an open proposal awaiting the parent path.
+    assert [%{id: "sdlc/pressured"}] = NodeSupervisor.list_nodes()
+    assert [proposal] = Proposals.list_proposals()
+    assert proposal.kind == :spawn
+    assert proposal.body.config.node_id == "sdlc/pressured/sibling"
+    assert proposal.status == :proposed
+
+    assert :ok = NodeSupervisor.retire_node("sdlc/pressured")
+  end
+end

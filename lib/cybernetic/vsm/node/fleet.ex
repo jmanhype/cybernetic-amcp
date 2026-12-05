@@ -1,0 +1,300 @@
+defmodule Cybernetic.VSM.Node.Fleet do
+  @moduledoc """
+  The standing fleet: the node foundation running on a
+  cadence instead of being driven by proof scripts.
+
+  The Fleet owns a configured set of nodes (one SDLC node
+  per repo). Each pass:
+
+  1. **ensures** every configured node is spawned —
+     a configured node that is not live is spawned through
+     `Cybernetic.VSM.Node.Supervisor.spawn_node/1` (the
+     usual grant validation and Lifecycle ceiling apply; a
+     refusal is reported, never retried inside the pass);
+  2. **cycles** every live node's workload once
+     (`Cybernetic.Workloads.SDLC.run_cycle/1`), concurrently,
+     each cycle isolated — a node whose cycle crashes or
+     whose workload died mid-pass reports an error and
+     affects nothing else;
+  3. **evaluates** Parent S4's standing policy
+     (`Cybernetic.VSM.Node.Proposals.evaluate/0`) over the
+     recorded state, so scale-out and idle-retire proposals
+     appear as the fleet's record grows. The Fleet settles
+     nothing: settlement remains the parent path's act.
+
+  Passes run on a timer (`:interval_ms`, default 60 s) and
+  on demand via `run_once/0`. A timer pass that finds the
+  previous pass still running skips its turn rather than
+  stacking cycles.
+
+  ## Configuration
+
+  Nodes come from `start_link` opts or, in the application
+  tree, from:
+
+      config :cybernetic, Cybernetic.VSM.Node.Fleet,
+        nodes: [...],
+        interval_ms: 60_000
+
+  An entry is either a full `%Cybernetic.VSM.Node.Config{}`
+  (used as-is — tests and embedders inject feeds this way)
+  or a repo spec map `%{repo: "owner/name"}` (optionally
+  with `:node_id` and `:s3_budgets`), which the Fleet turns
+  into an SDLC config fed by
+  `Cybernetic.Workloads.SDLC.GitHubFeed`. In `runtime.exs`
+  the `SDLC_FLEET_REPOS` env var (comma-separated
+  `owner/name` list) populates the repo-spec form, and
+  `SDLC_FLEET_INTERVAL_MS` overrides the cadence. The
+  shipped default is an empty fleet: the scheduler boots
+  and idles.
+  """
+
+  use GenServer
+
+  require Logger
+
+  alias Cybernetic.Audit.Log
+  alias Cybernetic.VSM.Node.Config
+  alias Cybernetic.VSM.Node.Proposals
+  alias Cybernetic.VSM.Node.Supervisor, as: NodeSupervisor
+  alias Cybernetic.Workloads.SDLC
+  alias Cybernetic.Workloads.SDLC.GitHubFeed
+
+  @default_interval_ms 60_000
+  @cycle_timeout_ms 90_000
+
+  # ------------------------------------------------------------------
+  # Client API
+  # ------------------------------------------------------------------
+
+  @doc """
+  Start the fleet. Options: `:nodes` (entries as described
+  in the moduledoc) and `:interval_ms` (pass cadence, or
+  `:manual` for no timer — passes then run only via
+  `run_once/0`). Both default to the
+  `Cybernetic.VSM.Node.Fleet` application env.
+  """
+  @spec start_link(keyword()) :: GenServer.on_start()
+  def start_link(opts \\ []) do
+    GenServer.start_link(__MODULE__, opts, name: __MODULE__)
+  end
+
+  def child_spec(opts) do
+    %{id: __MODULE__, start: {__MODULE__, :start_link, [opts]}, type: :worker}
+  end
+
+  @doc """
+  Run one fleet pass now and return its report:
+  `%{spawned: [node_id], already_live: [node_id],
+  spawn_errors: %{node_id => term},
+  cycles: %{node_id => {:ok, cycle_report} | {:error, term}},
+  proposals_created: non_neg_integer}`.
+  """
+  @spec run_once() :: map()
+  def run_once, do: GenServer.call(__MODULE__, :run_once, @cycle_timeout_ms + 30_000)
+
+  @doc "The fleet's configured nodes and their liveness."
+  @spec status() :: map()
+  def status, do: GenServer.call(__MODULE__, :status)
+
+  # ------------------------------------------------------------------
+  # Server
+  # ------------------------------------------------------------------
+
+  @impl true
+  def init(opts) do
+    env = Application.get_env(:cybernetic, __MODULE__, [])
+
+    entries =
+      (Keyword.get(opts, :nodes) || Keyword.get(env, :nodes, []))
+      |> Enum.map(&normalize_entry/1)
+
+    interval_ms =
+      Keyword.get(opts, :interval_ms) || Keyword.get(env, :interval_ms, @default_interval_ms)
+
+    state = %{entries: entries, interval_ms: interval_ms, pass_running: false}
+
+    if is_integer(interval_ms) and entries != [] do
+      Process.send_after(self(), :tick, interval_ms)
+    end
+
+    {:ok, state}
+  end
+
+  @impl true
+  def handle_call(:run_once, _from, state) do
+    {report, state} = do_pass(state)
+    {:reply, report, state}
+  end
+
+  def handle_call(:status, _from, state) do
+    nodes =
+      Enum.map(state.entries, fn config ->
+        %{node_id: config.node_id, live: NodeSupervisor.whereis(config.node_id, :root) != nil}
+      end)
+
+    {:reply, %{nodes: nodes, interval_ms: state.interval_ms, pass_running: state.pass_running},
+     state}
+  end
+
+  @impl true
+  def handle_info(:tick, state) do
+    state =
+      if state.pass_running do
+        state
+      else
+        fleet = self()
+
+        Task.start(fn ->
+          {report, _state} = do_pass(state)
+          send(fleet, {:pass_done, report})
+        end)
+
+        %{state | pass_running: true}
+      end
+
+    Process.send_after(self(), :tick, state.interval_ms)
+    {:noreply, state}
+  end
+
+  def handle_info({:pass_done, _report}, state) do
+    {:noreply, %{state | pass_running: false}}
+  end
+
+  def handle_info({:cycle_done, _node_id, _result}, state) do
+    # A cycle launched by a synchronous pass that already
+    # timed out waiting for it: its outcome is in the
+    # workload's own audit record; nothing to do here.
+    {:noreply, state}
+  end
+
+  def handle_info(_other, state), do: {:noreply, state}
+
+  # ------------------------------------------------------------------
+  # The pass
+  # ------------------------------------------------------------------
+
+  defp do_pass(state) do
+    {spawned, already_live, spawn_errors} = ensure_spawned(state.entries)
+    cycles = run_cycles(state.entries)
+    proposals_created = evaluate_proposals()
+
+    report = %{
+      spawned: spawned,
+      already_live: already_live,
+      spawn_errors: spawn_errors,
+      cycles: cycles,
+      proposals_created: proposals_created
+    }
+
+    Log.record(:fleet_pass, %{
+      spawned: spawned,
+      already_live: already_live,
+      cycles_ok: Enum.count(cycles, fn {_id, result} -> match?({:ok, _}, result) end),
+      cycles_error: Enum.count(cycles, fn {_id, result} -> match?({:error, _}, result) end),
+      proposals_created: proposals_created
+    })
+
+    {report, state}
+  end
+
+  defp ensure_spawned(entries) do
+    Enum.reduce(entries, {[], [], %{}}, fn config, acc ->
+      ensure_one(config, acc)
+    end)
+  end
+
+  defp ensure_one(config, {spawned, live, errors}) do
+    node_id = config.node_id
+
+    if NodeSupervisor.whereis(node_id, :root) != nil do
+      {spawned, [node_id | live], errors}
+    else
+      case NodeSupervisor.spawn_node(config) do
+        {:ok, _pid, ^node_id} -> {[node_id | spawned], live, errors}
+        {:error, reason} -> {spawned, live, Map.put(errors, node_id, reason)}
+      end
+    end
+  end
+
+  defp run_cycles(entries) do
+    fleet = self()
+    launched = Enum.flat_map(entries, &launch_cycle(&1, fleet))
+    collect_cycles(launched, %{}, System.monotonic_time(:millisecond) + @cycle_timeout_ms)
+  end
+
+  defp launch_cycle(config, fleet) do
+    case NodeSupervisor.whereis(config.node_id, :workload) do
+      nil ->
+        []
+
+      workload ->
+        Task.start(fn ->
+          send(fleet, {:cycle_done, config.node_id, safe_cycle(workload)})
+        end)
+
+        [config.node_id]
+    end
+  end
+
+  defp collect_cycles([], acc, _deadline), do: acc
+
+  defp collect_cycles(pending, acc, deadline) do
+    remaining = deadline - System.monotonic_time(:millisecond)
+
+    if remaining <= 0 do
+      Enum.reduce(pending, acc, fn node_id, acc ->
+        Map.put(acc, node_id, {:error, :timeout})
+      end)
+    else
+      receive do
+        {:cycle_done, node_id, result} ->
+          collect_cycles(pending -- [node_id], Map.put(acc, node_id, result), deadline)
+      after
+        remaining -> collect_cycles(pending, acc, deadline)
+      end
+    end
+  end
+
+  defp safe_cycle(workload) do
+    SDLC.run_cycle(workload)
+  rescue
+    e -> {:error, {:cycle_raised, Exception.message(e)}}
+  catch
+    :exit, reason -> {:error, {:cycle_exit, reason}}
+  end
+
+  defp evaluate_proposals do
+    if Process.whereis(Proposals) do
+      case Proposals.evaluate() do
+        {:ok, created} -> length(created)
+        _other -> 0
+      end
+    else
+      0
+    end
+  rescue
+    _ -> 0
+  catch
+    :exit, _ -> 0
+  end
+
+  # ------------------------------------------------------------------
+  # Entry normalization
+  # ------------------------------------------------------------------
+
+  defp normalize_entry(%Config{} = config), do: config
+
+  defp normalize_entry(%{repo: repo} = spec) when is_binary(repo) do
+    node_id = Map.get(spec, :node_id) || "sdlc/" <> (repo |> String.split("/") |> List.last())
+
+    %Config{
+      node_id: node_id,
+      parent_id: "root",
+      workload: SDLC,
+      purpose: "sdlc:#{repo}",
+      s3_budgets: Map.get(spec, :s3_budgets, %{}),
+      target: %{repo: repo, credential_ref: "github-token", feed: GitHubFeed.for_repo(repo)}
+    }
+  end
+end

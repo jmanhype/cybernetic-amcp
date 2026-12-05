@@ -72,6 +72,12 @@ config :libcluster,
 # per-env transport overrides live in config/{env}.exs / runtime.exs.
 config :cybernetic, :transport, Cybernetic.Transport.AMQP
 
+# The standing SDLC node fleet (Cybernetic.VSM.Node.Fleet):
+# an empty node list by default — the scheduler boots and
+# idles. runtime.exs populates :nodes from the
+# SDLC_FLEET_REPOS env var (comma-separated owner/name).
+config :cybernetic, Cybernetic.VSM.Node.Fleet, nodes: [], interval_ms: 60_000
+
 # Audit log (Phase 1, IP-27): Cybernetic.Audit.Log writes one
 # append-only, hash-chained JSONL file per day into this directory.
 # Verification (`mix cyb.audit_verify`) reads these files directly
