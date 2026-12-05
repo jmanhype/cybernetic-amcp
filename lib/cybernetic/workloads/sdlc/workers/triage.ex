@@ -18,6 +18,7 @@ defmodule Cybernetic.Workloads.SDLC.Workers.Triage do
 
   alias Cybernetic.Audit.Log
   alias Cybernetic.Capabilities.PlanBoard
+  alias Cybernetic.VSM.Node.Beliefs
   alias Cybernetic.VSM.Node.Config
   alias Cybernetic.VSM.Node.Mandate
   alias Cybernetic.Workloads.SDLC
@@ -37,6 +38,18 @@ defmodule Cybernetic.Workloads.SDLC.Workers.Triage do
       kind: result.kind,
       priority: result.priority
     })
+
+    # What the kind learned, kept as a belief under the
+    # node's namespace (step 2.5) — the node's working
+    # memory alongside the audit record. Best-effort: a
+    # belief write never fails the work.
+    _ =
+      Beliefs.put(
+        config,
+        "triage:#{result.item_id}",
+        %{priority: result.priority, kind: result.kind},
+        ctx[:belief_opts] || []
+      )
 
     if plan_id = ctx[:plan_id] do
       PlanBoard.submit_contribution(plan_id, %{

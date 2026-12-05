@@ -10,6 +10,8 @@ defmodule Cybernetic.Workloads.SDLC.Workers.ReviewerTest do
   use ExUnit.Case, async: false
 
   alias Cybernetic.Audit.Log
+  alias Cybernetic.Intelligence.CRDT.BeliefSet
+  alias Cybernetic.VSM.Node.Beliefs
   alias Cybernetic.VSM.Node.Config
   alias Cybernetic.VSM.Node.Mandate
   alias Cybernetic.Workloads.SDLC.Workers.Reviewer
@@ -28,6 +30,8 @@ defmodule Cybernetic.Workloads.SDLC.Workers.ReviewerTest do
          DateTime.add(DateTime.utc_now(), Agent.get(clock_agent, & &1), :second)
        end}
     )
+
+    start_supervised!({BeliefSet, [name: :reviewer_beliefs, node_id: "reviewer-test"]})
 
     config = %Config{
       node_id: "sdlc/reviewer-test",
@@ -48,7 +52,7 @@ defmodule Cybernetic.Workloads.SDLC.Workers.ReviewerTest do
       diff: "+thing"
     }
 
-    %{config: config, mandate: mandate, item: item}
+    %{config: config, mandate: mandate, item: item, belief_opts: [server: :reviewer_beliefs]}
   end
 
   defp reviews do
@@ -59,14 +63,20 @@ defmodule Cybernetic.Workloads.SDLC.Workers.ReviewerTest do
   test "a scripted approval is recorded as an approve verdict", ctx do
     llm = fn _prompt -> {:ok, "VERDICT: approve\nLooks right."} end
 
-    assert {:ok, artifact} =
-             Reviewer.run(ctx.mandate, %{config: ctx.config, item: ctx.item, llm: llm})
+    run_ctx = %{config: ctx.config, item: ctx.item, llm: llm, belief_opts: ctx.belief_opts}
+    assert {:ok, artifact} = Reviewer.run(ctx.mandate, run_ctx)
 
     assert artifact.verdict == :approve
     assert [entry] = reviews()
     assert entry["payload"]["verdict"] == "approve"
     assert entry["payload"]["item_id"] == "pr-7"
     assert entry["payload"]["summary"] =~ "Looks right."
+
+    # Step 2.5: the verdict is also a belief under the
+    # node's namespace, keyed per item.
+    assert {:ok, belief} = Beliefs.read(ctx.config, "review:pr-7", ctx.belief_opts)
+    assert belief.verdict == :approve
+    assert belief.summary =~ "Looks right."
   end
 
   test "request_changes parses case-insensitively and keeps the rationale", ctx do

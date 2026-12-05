@@ -26,6 +26,11 @@ defmodule Cybernetic.Workloads.SDLC do
      existing parent path. A rejected forecast is recorded
      by ChildS3 and the cycle proceeds on the standing
      trajectory: S4 informs, it never gates the work.
+     After the settlement the workload persists S4's trend
+     state as the `"s4:state"` belief under the node's
+     namespace (step 2.5), so the memory survives the
+     process: a respawned node's S4 hydrates from it,
+     pull-only — S4 itself never writes.
   4. **Plan Board.** One plan per cycle
      (`PlanBoard.request_plan/3`); each triage outcome is a
      contribution; the plan is finalized when the cycle's
@@ -60,6 +65,7 @@ defmodule Cybernetic.Workloads.SDLC do
   alias Cybernetic.Audit.Log
   alias Cybernetic.Capabilities.PlanBoard
   alias Cybernetic.Goldrush.Engine
+  alias Cybernetic.VSM.Node.Beliefs
   alias Cybernetic.VSM.Node.Config
   alias Cybernetic.VSM.Node.Mandate
   alias Cybernetic.VSM.Node.Worker
@@ -223,6 +229,24 @@ defmodule Cybernetic.Workloads.SDLC do
     with s4 when is_pid(s4) <- Supervisor.whereis(node_id, :s4),
          {:ok, forecast} <- ChildS4.forecast(s4),
          s3 when is_pid(s3) <- Supervisor.whereis(node_id, :s3) do
+      settle_and_persist(config, s4, s3, forecast)
+    else
+      _ -> :no_forecast
+    end
+  end
+
+  # Settle the forecast with ChildS3, execute the caller's
+  # half of the outcome, and persist ChildS4's trend state
+  # as a belief (step 2.5): the workload writes `"s4:state"`
+  # under the node's namespace so a respawned node's S4
+  # hydrates its demand history and calibration state from
+  # the store instead of starting empty. S4 itself never
+  # writes — persistence is the workload's hand, exactly
+  # like the ChildS5 push above.
+  defp settle_and_persist(config, s4, s3, forecast) do
+    node_id = config.node_id
+
+    result =
       case ChildS3.settle_cycle(s3, forecast) do
         {:settled, {:tighten, bounds}} ->
           execute_tighten(config, bounds)
@@ -252,9 +276,27 @@ defmodule Cybernetic.Workloads.SDLC do
         {:rejected, reason} ->
           {:rejected, reason}
       end
-    else
-      _ -> :no_forecast
-    end
+
+    persist_s4_state(config, s4)
+    result
+  end
+
+  # Best-effort, like every belief write: a store that is
+  # down or refuses the value leaves the cycle's outcome
+  # untouched — the audit log already holds the record.
+  defp persist_s4_state(config, s4) do
+    metrics = ChildS4.metrics(s4)
+
+    _ =
+      Beliefs.put(config, "s4:state", %{
+        history: metrics.history,
+        cycle: metrics.cycle,
+        pending: metrics.pending_prediction
+      })
+
+    :ok
+  catch
+    :exit, _ -> :ok
   end
 
   # The caller orchestrates the ChildS5 push (ChildS5 never
@@ -398,7 +440,8 @@ defmodule Cybernetic.Workloads.SDLC do
           plan_id: plan_id,
           llm: Map.get(state.config.target, :llm),
           repo_path: Map.get(state.config.target, :repo_path),
-          runner: Map.get(state.config.target, :runner)
+          runner: Map.get(state.config.target, :runner),
+          belief_opts: Map.get(state.config.target, :belief_opts, [])
         })
     end
   end

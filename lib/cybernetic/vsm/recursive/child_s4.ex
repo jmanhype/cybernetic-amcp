@@ -45,6 +45,17 @@ defmodule Cybernetic.VSM.Recursive.ChildS4 do
   `:s4_calibration`, so a ChildS4 that cannot beat its
   baseline is visible in the record, not in anyone's opinion.
 
+  Memory (producing-S1 step 2.5): the trend state — demand
+  history, cycle count, pending prediction — is the node's
+  working memory, persisted by the WORKLOAD as the
+  `"s4:state"` belief under the node's namespace after each
+  cycle's settlement. S4 hydrates from that belief at its
+  first forecast: a pull-only READ through
+  `Cybernetic.VSM.Node.Beliefs`, the same posture as its
+  S3/S5 self-model. S4 never writes beliefs; a store that
+  is down or holds no state for this node simply means
+  starting empty, as a first incarnation does.
+
   Boundaries held (spec §7): no S4-to-S4 channel in either
   direction — this process reads only its own child's S3/S5
   and its own feed, and delivers its forecast only to its
@@ -55,6 +66,7 @@ defmodule Cybernetic.VSM.Recursive.ChildS4 do
   require Logger
 
   alias Cybernetic.Audit.Log
+  alias Cybernetic.VSM.Node.Beliefs
   alias Cybernetic.VSM.Recursive.ChildS3
   alias Cybernetic.VSM.Recursive.ChildS5
   alias Cybernetic.VSM.Recursive.Supervisor
@@ -95,10 +107,14 @@ defmodule Cybernetic.VSM.Recursive.ChildS4 do
 
   @impl true
   def init(opts) do
+    child_id = Keyword.get(opts, :child_id)
+
     {:ok,
      %{
-       child_id: Keyword.get(opts, :child_id),
+       child_id: child_id,
        feed: Keyword.get(opts, :feed),
+       namespace: Beliefs.namespace_for(child_id, Keyword.get(opts, :belief_namespace)),
+       hydrated: false,
        cycle: 0,
        history: [],
        pending: nil,
@@ -118,6 +134,8 @@ defmodule Cybernetic.VSM.Recursive.ChildS4 do
   end
 
   def handle_call(:forecast, _from, state) do
+    state = hydrate(state)
+
     case scan(state) do
       {:ok, snapshot} ->
         state = score_pending(state, snapshot)
@@ -131,6 +149,28 @@ defmodule Cybernetic.VSM.Recursive.ChildS4 do
         })
 
         {:reply, {:error, :feed_unavailable}, %{state | feed_misses: state.feed_misses + 1}}
+    end
+  end
+
+  # Hydration: once per incarnation, before the first
+  # scan, recover the trend state a previous incarnation's
+  # workload persisted as the `"s4:state"` belief. A read
+  # and only a read — any failure (no store, no belief, a
+  # malformed value) leaves the state exactly as init made
+  # it: a first incarnation and a memory-less restart are
+  # the same forecast, honestly empty.
+  defp hydrate(%{hydrated: true} = state), do: state
+
+  defp hydrate(state) do
+    state = %{state | hydrated: true}
+
+    case Beliefs.read_ns(state.namespace, "s4:state") do
+      {:ok, %{history: history, cycle: cycle, pending: pending}}
+      when is_list(history) and is_integer(cycle) ->
+        %{state | history: history, cycle: cycle, pending: pending}
+
+      _other ->
+        state
     end
   end
 
