@@ -181,10 +181,11 @@ defmodule Cybernetic.VSM.Node.BeliefsIntegrationTest do
     # against the demand this cycle actually observed —
     # calibration state survived the restart too.
     calibration =
-      Log.entries_between()
-      |> Enum.filter(&(&1["type"] == "s4_calibration"))
-      |> Enum.filter(&(&1["payload"]["child_id"] == "sdlc/belief-restart"))
-      |> Enum.filter(&(&1["payload"]["cycle"] == 2))
+      Enum.filter(Log.entries_between(), fn entry ->
+        entry["type"] == "s4_calibration" and
+          entry["payload"]["child_id"] == "sdlc/belief-restart" and
+          entry["payload"]["cycle"] == 2
+      end)
 
     assert [entry] = calibration
     assert entry["payload"]["predicted"] == 18
