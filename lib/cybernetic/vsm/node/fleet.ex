@@ -294,6 +294,12 @@ defmodule Cybernetic.VSM.Node.Fleet do
       workload: SDLC,
       purpose: "sdlc:#{repo}",
       s3_budgets: Map.get(spec, :s3_budgets, %{}),
+      # Fleet nodes are kind-governed from the start
+      # (producing-S1 build): triage is the only kind the
+      # SDLC workload dispatches today; widening a live
+      # node's allowance is an amendment, not a config edit.
+      # An explicit `worker_kinds` in the repo spec wins.
+      worker_kinds: Map.get(spec, :worker_kinds, [:triage]),
       target: %{repo: repo, credential_ref: "github-token", feed: GitHubFeed.for_repo(repo)}
     }
   end
