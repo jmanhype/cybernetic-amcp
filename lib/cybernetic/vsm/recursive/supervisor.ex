@@ -208,16 +208,23 @@ defmodule Cybernetic.VSM.Recursive.Supervisor do
   @doc """
   Spawn a child VSM under a grant.
 
-  The grant is `%{purpose, policies, limits}` assembled from
-  `spec` and `limits`: `spec.purpose` is REQUIRED (a grant
-  with no purpose binding is refused), `spec.policies` is the
-  list of parent policy ids bound to the child, and `limits`
-  merges over the default quotas (`workers`, `rate_limit`,
-  `memory_mb`).
+  The grant is `%{purpose, policies, limits, worker_kinds}`
+  assembled from `spec` and `limits`: `spec.purpose` is
+  REQUIRED (a grant with no purpose binding is refused),
+  `spec.policies` is the list of parent policy ids bound to
+  the child, and `limits` merges over the default quotas
+  (`workers`, `rate_limit`, `memory_mb`).
 
   ## Options (in `spec`)
     * `:purpose` - Operational purpose (required)
     * `:policies` - Policy ids bound to the child (list)
+    * `:worker_kinds` - Worker-kind allowance (producing-S1
+      build): a non-empty list of `Cybernetic.VSM.Node.Worker`
+      kinds the child may run, carried in the grant and
+      folded into ChildS5's envelope at start. Absent = no
+      allowance in force (admission stays kind-blind, the
+      legacy behavior). Widening it later flows through
+      `scale_child/2`, the amendment path.
     * `:id` - Caller-supplied child id (the node path,
       `Cybernetic.VSM.Node.Supervisor.spawn_node/1`, always
       supplies one). When absent, an id is generated. A supplied
@@ -239,7 +246,8 @@ defmodule Cybernetic.VSM.Recursive.Supervisor do
     grant = %{
       purpose: Map.get(spec, :purpose),
       policies: normalize_policies(Map.get(spec, :policies)),
-      limits: Map.merge(@default_quotas, limits)
+      limits: Map.merge(@default_quotas, limits),
+      worker_kinds: Map.get(spec, :worker_kinds)
     }
 
     case ChildS5.validate_grant(grant) do
@@ -1062,6 +1070,8 @@ defmodule Cybernetic.VSM.Recursive.ChildS3 do
   - `{:error, :worker_limit}` — live occupancy is at the
     operative worker bound
   - `{:error, :invalid_work}` — `work` is not a 0-arity function
+
+  `admit/2` offers the work unkinded (`kind: nil`).
   """
   @spec admit(GenServer.server(), (-> term())) ::
           {:ok, Task.t()}
@@ -1070,10 +1080,36 @@ defmodule Cybernetic.VSM.Recursive.ChildS3 do
           | {:deny, :envelope, atom()}
           | {:error, atom()}
   def admit(server, work) when is_function(work, 0) do
-    GenServer.call(server, {:admit, work})
+    admit(server, work, nil)
   end
 
   def admit(_server, _work), do: {:error, :invalid_work}
+
+  @doc """
+  Admit work of a named worker kind (producing-S1 build).
+
+  Same valve as `admit/2`, with the offered `kind` (a
+  `Cybernetic.VSM.Node.Worker` kind, or `nil`) carried into
+  the authorization snapshot: when the child's envelope
+  carries a worker-kind allowance, ChildS5 authorizes the
+  kind as an envelope bound and an unlisted kind — or
+  unkinded work — is denied
+  `{:deny, :envelope, :worker_kind}`. With no allowance in
+  the envelope the kind is inert and admission behaves
+  exactly as `admit/2`.
+  """
+  @spec admit(GenServer.server(), (-> term()), atom() | nil) ::
+          {:ok, Task.t()}
+          | {:deny, atom()}
+          | {:deny, :policy_error, term()}
+          | {:deny, :envelope, atom()}
+          | {:error, atom()}
+  def admit(server, work, kind)
+      when is_function(work, 0) and (is_nil(kind) or is_atom(kind)) do
+    GenServer.call(server, {:admit, work, kind})
+  end
+
+  def admit(_server, _work, _kind), do: {:error, :invalid_work}
 
   @doc "ChildS3's own state: measurement, ladder, gate, valve (metrics source)."
   @spec metrics(GenServer.server()) :: map()
@@ -1218,10 +1254,10 @@ defmodule Cybernetic.VSM.Recursive.ChildS3 do
     end
   end
 
-  def handle_call({:admit, work}, _from, state) do
+  def handle_call({:admit, work, kind}, _from, state) do
     # Order per §3.5: authorization first, then the valve —
     # gate, rate window, live worker occupancy.
-    case authorize(state) do
+    case authorize(state, kind) do
       :allow ->
         if state.gate_open do
           valve_and_start(work, state)
@@ -1410,11 +1446,12 @@ defmodule Cybernetic.VSM.Recursive.ChildS3 do
   # Authorization via the child's own S5. The snapshot is
   # gathered here, from S3's own state, and passed in — S5
   # never calls back into S3 (no synchronous cycle).
-  defp authorize(state) do
+  defp authorize(state, kind) do
     snapshot = %{
       active: active_count(state),
       window_count: length(prune(state.submissions, System.monotonic_time(:millisecond))),
-      memory_mb: state.memory_mb
+      memory_mb: state.memory_mb,
+      kind: kind
     }
 
     case Supervisor.whereis(state.child_id, :s5) do
@@ -1563,16 +1600,19 @@ defmodule Cybernetic.VSM.Recursive.ChildS5 do
     tighten its own envelope unilaterally (`tighten/2`); it
     may only narrow, never widen past its grant.
   - **Authorization.** `authorize/2` decides whether this unit
-    may admit work, joining two legs: the parent leg
+    may admit work, joining three legs: the parent leg
     (`Pipeline.evaluate/3` over the child's bound policies —
     a single ETS-resident evaluation of each policy's ACTIVE
     version, default-deny; `:deny` denies as
     `:parent_policy`, an evaluation error — including a bound
     policy with no active version — denies as `:policy_error`,
-    fail-closed) and the envelope leg (the unit must not
+    fail-closed), the kind leg (producing-S1: when the
+    envelope carries a worker-kind allowance, the offered
+    kind must be in it, else `:envelope` / `:worker_kind`),
+    and the envelope leg (the unit must not
     already stand outside its envelope: live occupancy or
     window count beyond the bound denies as `:envelope`).
-    Both legs must allow. With no bound policy, the decision
+    All legs must allow. With no bound policy, the decision
     is the envelope leg's alone and is recorded with
     `basis: :envelope_only`. The eval context is filled
     honestly: an internal, unauthenticated principal naming
@@ -1590,6 +1630,7 @@ defmodule Cybernetic.VSM.Recursive.ChildS5 do
 
   alias Cybernetic.Audit.Log
   alias Cybernetic.Intelligence.Policy.Pipeline
+  alias Cybernetic.VSM.Node.Worker
   alias Cybernetic.VSM.Recursive.ChildS3
   alias Cybernetic.VSM.Recursive.Supervisor, as: Recursive
 
@@ -1607,9 +1648,11 @@ defmodule Cybernetic.VSM.Recursive.ChildS5 do
   @doc """
   Validate a grant: purpose required; every limit a positive
   integer; no limit above its constitutional ceiling;
-  policies a list of policy ids. Used by the parent before
-  the spawn and by ChildS5 itself at start — a grant that
-  passes one layer and fails the other is still refused.
+  policies a list of policy ids; `worker_kinds`, when
+  present, a non-empty list of known worker kinds
+  (producing-S1 build). Used by the parent before the spawn
+  and by ChildS5 itself at start — a grant that passes one
+  layer and fails the other is still refused.
   """
   @spec validate_grant(map()) :: :ok | {:error, atom()}
   def validate_grant(grant) do
@@ -1623,6 +1666,13 @@ defmodule Cybernetic.VSM.Recursive.ChildS5 do
       not valid_purpose?(Map.get(grant, :purpose)) ->
         {:error, :purpose_required}
 
+      true ->
+        grant_terms_error(grant, limits, policies)
+    end
+  end
+
+  defp grant_terms_error(grant, limits, policies) do
+    cond do
       not valid_limits?(limits) ->
         {:error, :invalid_limits}
 
@@ -1632,10 +1682,21 @@ defmodule Cybernetic.VSM.Recursive.ChildS5 do
       not valid_policies?(policies) ->
         {:error, :invalid_policies}
 
+      not valid_worker_kinds?(Map.get(grant, :worker_kinds)) ->
+        {:error, :invalid_worker_kinds}
+
       true ->
         :ok
     end
   end
+
+  defp valid_worker_kinds?(nil), do: true
+
+  defp valid_worker_kinds?(kinds) when is_list(kinds) do
+    kinds != [] and Enum.all?(kinds, &(&1 in Worker.kinds()))
+  end
+
+  defp valid_worker_kinds?(_other), do: false
 
   @doc """
   Decide an amendment proposal (called by
@@ -1759,7 +1820,7 @@ defmodule Cybernetic.VSM.Recursive.ChildS5 do
            child_id: Keyword.get(opts, :child_id),
            purpose: grant.purpose,
            policies: Map.get(grant, :policies) || [],
-           envelope: grant.limits,
+           envelope: envelope_for(grant),
            last_decision: nil,
            last_usage_mb: 0.0
          }}
@@ -1808,7 +1869,8 @@ defmodule Cybernetic.VSM.Recursive.ChildS5 do
       :ok ->
         merged = Map.merge(state.envelope, bounds)
 
-        if Enum.any?(@bound_keys, fn k -> merged[k] > state.envelope[k] end) do
+        if Enum.any?(@bound_keys, fn k -> merged[k] > state.envelope[k] end) or
+             kinds_widen?(state.envelope, bounds) do
           refuse_amendment(state, bounds, :would_widen)
         else
           adopt_local(state, merged, :envelope_tightened, %{proposed: bounds})
@@ -1863,18 +1925,33 @@ defmodule Cybernetic.VSM.Recursive.ChildS5 do
     {:noreply, %{state | last_usage_mb: memory_mb}}
   end
 
-  # The two-leg join. Parent leg first (any deny denies);
-  # envelope leg second (the unit must not already stand
+  # The envelope a child is founded with: its grant limits,
+  # plus the worker-kind allowance when the grant carries
+  # one (producing-S1 build). Folding the allowance into the
+  # envelope means every existing envelope mechanism —
+  # amendment, tightening, restore, metrics — carries it
+  # unchanged, and a grant with no allowance produces the
+  # exact pre-seam envelope.
+  defp envelope_for(grant) do
+    case Map.get(grant, :worker_kinds) do
+      nil -> grant.limits
+      kinds -> Map.put(grant.limits, :worker_kinds, kinds)
+    end
+  end
+
+  # The three-leg join. Parent leg first (any deny denies);
+  # kind leg second (producing-S1: when the envelope carries
+  # a worker-kind allowance, the offered kind must be in
+  # it); envelope leg last (the unit must not already stand
   # outside its envelope — occupancy or window count beyond
   # the bound; the valve in ChildS3 refuses the admission
   # that would itself cross the bound).
   defp decide(state, snapshot) do
     case parent_leg(state) do
       :allow ->
-        cond do
-          snapshot.active > state.envelope.workers -> {:deny, :envelope, :workers}
-          snapshot.window_count > state.envelope.rate_limit -> {:deny, :envelope, :rate_limit}
-          true -> :allow
+        case kind_leg(state, snapshot) do
+          :allow -> envelope_leg(state, snapshot)
+          denial -> denial
         end
 
       {:deny, _} = denial ->
@@ -1882,6 +1959,33 @@ defmodule Cybernetic.VSM.Recursive.ChildS5 do
 
       {:deny, _, _} = denial ->
         denial
+    end
+  end
+
+  defp envelope_leg(state, snapshot) do
+    cond do
+      snapshot.active > state.envelope.workers -> {:deny, :envelope, :workers}
+      snapshot.window_count > state.envelope.rate_limit -> {:deny, :envelope, :rate_limit}
+      true -> :allow
+    end
+  end
+
+  # The kind leg. An envelope with no `:worker_kinds` key —
+  # every legacy grant — leaves admission kind-blind. With
+  # an allowance in force the offered kind must be a member;
+  # unkinded work (kind nil) is denied too, fail-closed:
+  # the allowance is not a bypass around itself.
+  defp kind_leg(state, snapshot) do
+    case Map.get(state.envelope, :worker_kinds) do
+      nil ->
+        :allow
+
+      kinds ->
+        if Map.get(snapshot, :kind) in kinds do
+          :allow
+        else
+          {:deny, :envelope, :worker_kind}
+        end
     end
   end
 
@@ -1949,17 +2053,37 @@ defmodule Cybernetic.VSM.Recursive.ChildS5 do
     {:reply, {:error, :amendment_refused, reason}, state}
   end
 
+  # Widening, for the kind allowance, is set growth: a
+  # tightening may only drop kinds (or add the first
+  # allowance where none was in force — narrowing from
+  # unrestricted), never add a kind the current envelope
+  # does not already allow.
+  defp kinds_widen?(envelope, bounds) do
+    case {Map.get(envelope, :worker_kinds), Map.fetch(bounds, :worker_kinds)} do
+      {_current, :error} -> false
+      {nil, {:ok, _proposed}} -> false
+      {current, {:ok, proposed}} -> not Enum.all?(proposed, &(&1 in current))
+    end
+  end
+
   defp validate_amendment(bounds) when is_map(bounds) do
     keys = Map.keys(bounds)
+    limit_keys = Enum.filter(keys, &(&1 in @bound_keys))
 
     cond do
       keys == [] ->
         {:error, :invalid_bounds}
 
-      not Enum.all?(keys, &(&1 in @bound_keys)) ->
+      not Enum.all?(keys, &(&1 in @bound_keys or &1 == :worker_kinds)) ->
         {:error, :invalid_bounds}
 
-      not Enum.all?(bounds, fn {_k, v} -> is_integer(v) and v > 0 end) ->
+      not Enum.all?(limit_keys, fn k ->
+        v = Map.fetch!(bounds, k)
+        is_integer(v) and v > 0
+      end) ->
+        {:error, :invalid_bounds}
+
+      not valid_amendment_kinds?(bounds) ->
         {:error, :invalid_bounds}
 
       true ->
@@ -1968,6 +2092,16 @@ defmodule Cybernetic.VSM.Recursive.ChildS5 do
   end
 
   defp validate_amendment(_bounds), do: {:error, :invalid_bounds}
+
+  # An amendment's kind allowance may be any list of known
+  # kinds — including the empty list (a full stop on kinded
+  # work) — but never an unknown kind.
+  defp valid_amendment_kinds?(bounds) do
+    case Map.fetch(bounds, :worker_kinds) do
+      :error -> true
+      {:ok, kinds} -> is_list(kinds) and Enum.all?(kinds, &(&1 in Worker.kinds()))
+    end
+  end
 
   defp valid_purpose?(purpose) when is_binary(purpose), do: purpose != ""
   defp valid_purpose?(nil), do: false

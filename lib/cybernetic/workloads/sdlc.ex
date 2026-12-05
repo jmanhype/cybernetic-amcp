@@ -30,11 +30,18 @@ defmodule Cybernetic.Workloads.SDLC do
      (`PlanBoard.request_plan/3`); each triage outcome is a
      contribution; the plan is finalized when the cycle's
      tasks drain.
-  5. **S1.** The work itself — a triage classification per
-     new queue item — admitted item by item through
-     ChildS3's valve (`ChildS3.admit/2`: ChildS5
-     authorization, gate, rate, occupancy) and recorded to
-     the audit log as `:sdlc_triage`. Denials are counted
+  5. **S1.** The work itself, dispatched per new queue
+     item as a worker kind under a per-task mandate
+     (`Cybernetic.VSM.Node.Mandate`): the workload builds
+     the mandate, offers the worker to ChildS3's valve with
+     its kind (`ChildS3.admit/3` — ChildS5 authorization,
+     including the envelope's worker-kind allowance, plus
+     gate, rate, occupancy), and records the dispatch
+     outcome (`:s1_task_accepted` with the mandate, or
+     `:s1_task_denied` with the refusal). Step 1 of the
+     producing-S1 build ships one kind — `:triage`, the
+     classification this node has always done, recorded as
+     `:sdlc_triage` exactly as before. Denials are counted
      and recorded with the cycle, never retried inside the
      cycle.
 
@@ -51,10 +58,12 @@ defmodule Cybernetic.Workloads.SDLC do
   alias Cybernetic.Capabilities.PlanBoard
   alias Cybernetic.Goldrush.Engine
   alias Cybernetic.VSM.Node.Config
+  alias Cybernetic.VSM.Node.Mandate
   alias Cybernetic.VSM.Recursive.ChildS3
   alias Cybernetic.VSM.Recursive.ChildS4
   alias Cybernetic.VSM.Recursive.ChildS5
   alias Cybernetic.VSM.Recursive.Supervisor
+  alias Cybernetic.Workloads.SDLC.Workers.Triage
 
   # Client API
 
@@ -100,13 +109,24 @@ defmodule Cybernetic.Workloads.SDLC do
      %{
        config: config,
        cycle: 0,
-       seen: MapSet.new()
+       seen: MapSet.new(),
+       workers: worker_modules(config)
      }}
   end
 
   @impl Cybernetic.VSM.Node.Workload
   def handle_trigger({:item, item}, state) do
-    {:admit, fn -> record_triage(state.config, item, nil) end, state}
+    # The trigger contract returns the work function only;
+    # the driver that admits it on a kind-governed node
+    # offers it with the mandate's kind (ChildS3.admit/3),
+    # as run_cycle/1 does.
+    case build_mandate(state.config, item) do
+      {:ok, mandate} ->
+        {:admit, fn -> run_worker(state, mandate, item, nil) end, state}
+
+      {:error, _reason} ->
+        {:ignore, state}
+    end
   end
 
   def handle_trigger(_trigger, state), do: {:ignore, state}
@@ -125,7 +145,7 @@ defmodule Cybernetic.Workloads.SDLC do
 
         settlement = run_forecast_and_settlement(config)
         plan_id = open_plan(config, cycle)
-        {admitted, denied} = admit_items(config, new_items, plan_id)
+        {admitted, denied} = admit_items(state, new_items, plan_id)
         wait_for_drain(config.node_id)
         close_plan(plan_id)
         evaluate_goldrush()
@@ -259,63 +279,104 @@ defmodule Cybernetic.Workloads.SDLC do
     :ok
   end
 
-  defp admit_items(config, items, plan_id) do
-    s3 = Supervisor.whereis(config.node_id, :s3)
+  defp admit_items(state, items, plan_id) do
+    s3 = Supervisor.whereis(state.config.node_id, :s3)
 
     Enum.reduce(items, {0, 0}, fn item, counts ->
-      admit_one(config, s3, item, plan_id, counts)
+      admit_one(state, s3, item, plan_id, counts)
     end)
   end
 
-  defp admit_one(config, s3, item, plan_id, {admitted, denied}) do
+  # One item's dispatch: build its mandate, offer the
+  # worker kind to the valve with the kind named, and
+  # record the outcome either way — the mandate on
+  # acceptance (what the node was asked to do, under what
+  # limits), the refusal on denial.
+  defp admit_one(state, s3, item, plan_id, {admitted, denied}) do
+    config = state.config
+
     :telemetry.execute([:cybernetic, :work, :started], %{count: 1}, %{
       node_id: config.node_id,
       kind: :sdlc_trigger,
       item_id: item[:id]
     })
 
-    case ChildS3.admit(s3, fn -> record_triage(config, item, plan_id) end) do
-      {:ok, _task} -> {admitted + 1, denied}
-      _denied_or_error -> {admitted, denied + 1}
+    case build_mandate(config, item) do
+      {:ok, mandate} ->
+        dispatch(state, s3, mandate, item, plan_id, {admitted, denied})
+
+      {:error, reason} ->
+        Log.record(:s1_task_denied, %{
+          node_id: config.node_id,
+          item_id: json_safe(item[:id]),
+          denial: json_safe({:invalid_mandate, reason})
+        })
+
+        {admitted, denied + 1}
     end
   end
 
-  defp record_triage(config, item, plan_id) do
-    result = triage(item)
+  defp dispatch(state, s3, mandate, item, plan_id, {admitted, denied}) do
+    config = state.config
+    work = fn -> run_worker(state, mandate, item, plan_id) end
 
-    Log.record(:sdlc_triage, %{
-      node_id: config.node_id,
-      repo: Map.get(config.target, :repo),
-      item_id: result.item_id,
-      kind: result.kind,
-      priority: result.priority
-    })
+    case ChildS3.admit(s3, work, mandate.kind) do
+      {:ok, _task} ->
+        Log.record(:s1_task_accepted, %{
+          node_id: config.node_id,
+          item_id: json_safe(item[:id]),
+          kind: mandate.kind,
+          mandate: Mandate.to_audit(mandate)
+        })
 
-    if plan_id do
-      PlanBoard.submit_contribution(plan_id, %{
-        system: :sdlc,
-        steps: [
-          %{
-            id: "triage-#{result.item_id}",
-            action: "triage",
-            system: :sdlc,
-            inputs: %{item_id: result.item_id, node_id: config.node_id},
-            outputs: [:triage_record],
-            dependencies: []
-          }
-        ],
-        resources: [],
-        priority: board_priority(result.priority)
-      })
+        {admitted + 1, denied}
+
+      denial ->
+        Log.record(:s1_task_denied, %{
+          node_id: config.node_id,
+          item_id: json_safe(item[:id]),
+          kind: mandate.kind,
+          denial: json_safe(denial)
+        })
+
+        {admitted, denied + 1}
     end
+  end
 
-    :telemetry.execute([:cybernetic, :work, :finished], %{count: 1}, %{
+  # The worker-kind registry for this node: the built-in
+  # kinds, with `config.target.workers` as the injection
+  # seam (tests substitute scripted workers; later steps
+  # register the reviewer/tester/coder kinds here).
+  defp worker_modules(config) do
+    Map.merge(%{triage: Triage}, Map.get(config.target, :workers, %{}))
+  end
+
+  # The dispatch decision: which worker kind an item gets.
+  # Step 1 ships triage only; the reviewer/tester/coder
+  # steps extend this one function.
+  defp kind_for_item(_item), do: :triage
+
+  # A feed-noticed item is inferred work (the observe rung):
+  # the node noticed it itself; no human assigned it. The
+  # mandate's budget defaults to the program caps.
+  defp build_mandate(config, item) do
+    Mandate.new(%{
       node_id: config.node_id,
-      kind: :sdlc_triage,
-      item_id: result.item_id
+      item_id: item[:id],
+      kind: kind_for_item(item),
+      repo: Map.get(config.target, :repo),
+      strength: :inferred
     })
+  end
 
-    result
+  defp run_worker(state, mandate, item, plan_id) do
+    case Map.get(state.workers, mandate.kind) do
+      nil ->
+        {:error, :worker_unavailable}
+
+      worker ->
+        worker.run(mandate, %{config: state.config, item: item, plan_id: plan_id})
+    end
   end
 
   # Admitted tasks are owned by ChildS3; the cycle is done
@@ -373,11 +434,6 @@ defmodule Cybernetic.Workloads.SDLC do
   defp settlement_label({:settled, action}), do: action
   defp settlement_label({:rejected, _reason}), do: :rejected
   defp settlement_label(:no_forecast), do: :no_forecast
-
-  # The Plan Board orders contributions by integer priority.
-  defp board_priority(:high), do: 3
-  defp board_priority(:medium), do: 2
-  defp board_priority(:normal), do: 1
 
   # Audit payloads must be JSON-safe (the log Jason-encodes
   # them); a feed's error term is feed-shaped, so anything

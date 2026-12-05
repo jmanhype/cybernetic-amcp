@@ -21,7 +21,18 @@ defmodule Cybernetic.VSM.Node.Config do
   `credential_ref` naming where the secret lives (vault /
   connector); the workload resolves it at use time. A secret
   value never enters this struct, a grant, or the audit log.
+
+  `worker_kinds` (producing-S1 build, step 1) is grant-side:
+  the set of `Cybernetic.VSM.Node.Worker` kinds this node
+  may run. `nil` (the default) leaves the child
+  unrestricted — the pre-seam behavior. A list makes
+  ChildS5 authorize every admission's kind against the
+  allowance carried in its envelope; widening the allowance
+  afterwards flows through the amendment path
+  (`scale_child/2`), never an edit to a live config.
   """
+
+  alias Cybernetic.VSM.Node.Worker
 
   @enforce_keys [:node_id, :parent_id, :workload, :purpose]
   defstruct [
@@ -33,6 +44,7 @@ defmodule Cybernetic.VSM.Node.Config do
     amqp_prefix: nil,
     belief_namespace: nil,
     s3_budgets: %{},
+    worker_kinds: nil,
     target: %{},
     governor_check_interval_ms: 5_000
   ]
@@ -50,6 +62,7 @@ defmodule Cybernetic.VSM.Node.Config do
             optional(:rate_limit) => pos_integer(),
             optional(:memory_mb) => pos_integer()
           },
+          worker_kinds: [atom()] | nil,
           target: map(),
           governor_check_interval_ms: pos_integer()
         }
@@ -81,10 +94,21 @@ defmodule Cybernetic.VSM.Node.Config do
       not non_empty_string?(config.purpose) ->
         {:error, {:invalid_config, :purpose_required}}
 
+      not valid_worker_kinds?(config.worker_kinds) ->
+        {:error, {:invalid_config, :invalid_worker_kinds}}
+
       true ->
         {:ok, config}
     end
   end
+
+  defp valid_worker_kinds?(nil), do: true
+
+  defp valid_worker_kinds?(kinds) when is_list(kinds) do
+    kinds != [] and Enum.all?(kinds, &(&1 in Worker.kinds()))
+  end
+
+  defp valid_worker_kinds?(_other), do: false
 
   @doc """
   Translate a config into the spawn spec the existing spawner
@@ -100,6 +124,7 @@ defmodule Cybernetic.VSM.Node.Config do
       id: config.node_id,
       purpose: config.purpose,
       policies: config.policies,
+      worker_kinds: config.worker_kinds,
       governor_check_interval_ms: config.governor_check_interval_ms,
       config: config
     }
