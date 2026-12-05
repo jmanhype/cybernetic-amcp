@@ -34,15 +34,12 @@ jobs:
   fleet-pass:
     name: Fleet Pass
     runs-on: ubuntu-latest
-    # Job-level, mirroring the CI/CD integration job's
-    # proven shape: the same block at workflow level made
-    # GHCR deny the token's login (run 47537932265,
-    # "denied: denied" on the /v2/ ping) even though the
-    # scopes read identically. issues/pull-requests are
-    # the feed's read scopes for the built-in token.
+    # Job-level permissions. issues/pull-requests are the
+    # feed's read scopes for the built-in token. (No
+    # packages scope: the image is public and pulled
+    # anonymously — see the pull step.)
     permissions:
       contents: read
-      packages: read
       issues: read
       pull-requests: read
 
@@ -98,13 +95,12 @@ jobs:
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
     steps:
-      - name: Log in to GHCR
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: <redacted>
-
+      # No GHCR login: the package is public (verified
+      # 2026-12-05 — an anonymous pull token is issued and
+      # the :main manifest answers 200), and the workflow
+      # token's login was denied at the registry in runs
+      # 47537932265 / 47538161392 despite correct scopes.
+      # Anonymous pull is the simpler, working route.
       - name: Pull the shipped image
         run: docker pull $FLEET_IMAGE
 
