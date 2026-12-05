@@ -38,8 +38,7 @@ defmodule Cybernetic.Workloads.SDLC.Executors.GLMExecutor do
   @behaviour Cybernetic.VSM.Node.Executor
 
   alias Cybernetic.VSM.Node.Mandate
-  alias Cybernetic.VSM.System4.Episode
-  alias Cybernetic.VSM.System4.Service
+  alias Cybernetic.Workloads.SDLC.DefaultLLM
 
   @impl true
   @spec execute(Mandate.t(), Cybernetic.VSM.Node.Executor.job()) ::
@@ -220,16 +219,13 @@ defmodule Cybernetic.Workloads.SDLC.Executors.GLMExecutor do
     end
   end
 
-  defp default_llm(prompt) do
-    episode =
-      Episode.new(:code_gen, "SDLC coder task", prompt, source_system: :sdlc_coder)
-
-    case Service.analyze_episode(episode) do
-      {:ok, %{content: content}} when is_binary(content) -> {:ok, content}
-      {:ok, other} -> {:ok, inspect(other)}
-      {:error, reason} -> {:error, reason}
-    end
-  end
+  # The default brain: the generate-backed DefaultLLM
+  # over the System 4 provider pipeline (step 4.5). The
+  # analysis path it replaces forced a JSON payload the
+  # FILE-block protocol cannot survive, and its result
+  # never carried the `:content` key the old default
+  # matched on — both proven live in step 4.
+  defp default_llm(prompt), do: DefaultLLM.generate(prompt)
 
   defp build_prompt(mandate, item, workdir, notes) do
     feedback =
