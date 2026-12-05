@@ -225,6 +225,13 @@ defmodule Cybernetic.Application do
                # fleet; settles nothing itself (settlement is
                # the parent path's act, through the same seams).
                {Cybernetic.VSM.Node.Proposals, []},
+               # The standing fleet: ensures the configured
+               # SDLC nodes are spawned and cycles them on a
+               # cadence, evaluating Parent S4's policy each
+               # pass. Ships with an empty node list (see
+               # config/runtime.exs, SDLC_FLEET_REPOS) and
+               # idles until nodes are configured.
+               {Cybernetic.VSM.Node.Fleet, []},
                # Central Aggregator (must be before S4 Bridge)
                {Cybernetic.Core.Aggregator.CentralAggregator, []},
                # S5 SOP Engine (must be before S4 Bridge so it can receive messages)

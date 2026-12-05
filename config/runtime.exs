@@ -358,3 +358,24 @@ config :telemetry_metrics_prometheus_core,
 config :cybernetic,
   environment: config_env(),
   node_name: node()
+
+# The standing SDLC node fleet: SDLC_FLEET_REPOS is a
+# comma-separated list of owner/name repos; each becomes an
+# SDLC node fed by the GitHub API (GITHUB_TOKEN). Unset —
+# the fleet boots empty and idles. SDLC_FLEET_INTERVAL_MS
+# overrides the pass cadence.
+fleet_repos =
+  (System.get_env("SDLC_FLEET_REPOS") || "")
+  |> String.split(",", trim: true)
+  |> Enum.map(&String.trim/1)
+  |> Enum.reject(&(&1 == ""))
+
+fleet_config = [nodes: Enum.map(fleet_repos, &%{repo: &1})]
+
+fleet_config =
+  case System.get_env("SDLC_FLEET_INTERVAL_MS") do
+    nil -> fleet_config
+    ms -> Keyword.put(fleet_config, :interval_ms, String.to_integer(ms))
+  end
+
+config :cybernetic, Cybernetic.VSM.Node.Fleet, fleet_config
