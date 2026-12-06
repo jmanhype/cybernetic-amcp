@@ -1897,6 +1897,18 @@ defmodule Cybernetic.VSM.Recursive.ChildS5 do
       not valid_worker_kinds?(Map.get(grant, :worker_kinds)) ->
         {:error, :invalid_worker_kinds}
 
+      true ->
+        frame_terms_error(grant, limits)
+    end
+  end
+
+  # The frame terms of a grant: the cohesion ceiling and
+  # kinds (Pedram-route step 1) and the tool-acquisition
+  # allowance (Track B) — the parts of the grant that
+  # bound what the node may become, checked after the
+  # base terms.
+  defp frame_terms_error(grant, limits) do
+    cond do
       not valid_cohesion_ceiling?(Map.get(grant, :cohesion_ceiling), limits) ->
         {:error, :invalid_cohesion_ceiling}
 
@@ -2425,11 +2437,25 @@ defmodule Cybernetic.VSM.Recursive.ChildS5 do
   # (amend/2) never consults it.
   defp cohesion_check(state, merged, proposed) do
     if Enum.any?(@bound_keys, fn k -> merged[k] > state.cohesion_ceiling[k] end) or
-         kinds_beyond_cohesion?(state, proposed) do
+         kinds_beyond_cohesion?(state, proposed) or
+         tool_acquisition_beyond_cohesion?(state, proposed) do
       {:error, :exceeds_cohesion_ceiling}
     else
       :ok
     end
+  end
+
+  # The cohesion frame budgets no tool dimension: the
+  # ceiling's vocabulary is the numeric bounds and the
+  # cohesion kinds, and neither denominates Magg-mediated
+  # tool acquisition (Track B). A self-amendment flipping
+  # the tool-acquisition allowance on is therefore always
+  # beyond the frame — acquisition is granted by the level
+  # above (founding grant or the amendment path), never
+  # self-granted. Turning it off is the tightening
+  # direction and needs no room.
+  defp tool_acquisition_beyond_cohesion?(state, proposed) do
+    tool_acquisition_widens?(state.envelope, proposed)
   end
 
   # Only a widening is framed. Narrowing the allowance —
@@ -2533,7 +2559,7 @@ defmodule Cybernetic.VSM.Recursive.ChildS5 do
       keys == [] ->
         {:error, :invalid_bounds}
 
-      not Enum.all?(keys, &(&1 in @bound_keys or &1 == :worker_kinds or &1 == :tool_acquisition)) ->
+      not valid_amendment_keys?(keys) ->
         {:error, :invalid_bounds}
 
       not Enum.all?(limit_keys, fn k ->
@@ -2542,10 +2568,7 @@ defmodule Cybernetic.VSM.Recursive.ChildS5 do
       end) ->
         {:error, :invalid_bounds}
 
-      not valid_amendment_kinds?(bounds) ->
-        {:error, :invalid_bounds}
-
-      not valid_amendment_tool_acquisition?(bounds) ->
+      not valid_amendment_allowances?(bounds) ->
         {:error, :invalid_bounds}
 
       true ->
@@ -2554,6 +2577,20 @@ defmodule Cybernetic.VSM.Recursive.ChildS5 do
   end
 
   defp validate_amendment(_bounds), do: {:error, :invalid_bounds}
+
+  # An amendment may name only the numeric bounds, the
+  # worker-kind allowance, and the tool-acquisition
+  # allowance (Track B) — anything else is not an
+  # amendment this seam decides.
+  defp valid_amendment_keys?(keys) do
+    Enum.all?(keys, &(&1 in @bound_keys or &1 == :worker_kinds or &1 == :tool_acquisition))
+  end
+
+  # The amendment's allowances: the kind list and the
+  # tool-acquisition flag, each valid in its own terms.
+  defp valid_amendment_allowances?(bounds) do
+    valid_amendment_kinds?(bounds) and valid_amendment_tool_acquisition?(bounds)
+  end
 
   # An amendment's kind allowance may be any list of known
   # kinds — including the empty list (a full stop on kinded

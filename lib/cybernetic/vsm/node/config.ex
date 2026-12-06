@@ -139,6 +139,16 @@ defmodule Cybernetic.VSM.Node.Config do
       not valid_worker_kinds?(config.worker_kinds) ->
         {:error, {:invalid_config, :invalid_worker_kinds}}
 
+      true ->
+        validate_allowances(config)
+    end
+  end
+
+  # The grant-side allowances (the cohesion kinds and the
+  # tool-acquisition flag) validate after the identity
+  # fields, each with its own refusal reason.
+  defp validate_allowances(config) do
+    cond do
       not valid_worker_kinds?(config.cohesion_kinds) ->
         {:error, {:invalid_config, :invalid_cohesion_kinds}}
 
