@@ -233,18 +233,23 @@ defmodule Cybernetic.Application do
                # replica; embedded 4 absent, spec-unmet,
                # recorded in Recursive.Supervisor's ledger).
                {Cybernetic.VSM.Recursive.Supervisor, []},
-               # Node-foundation step 4: Parent S4's proposal
-               # actor for the node fleet — records spawn/retire
-               # proposals against the recursive supervisor's
-               # fleet; settles nothing itself (settlement is
-               # the parent path's act, through the same seams).
-               {Cybernetic.VSM.Node.Proposals, []},
+               # Pedram-route step 4: the algedonic
+               # intervention ladder — the parent's only
+               # coercive instrument over the node fleet.
+               # Fleet passes drive its evaluations; it
+               # witnesses cohesion signals and, on
+               # persistence, attenuates, suspends, or
+               # retires a unit. (The settlement actor it
+               # replaces was removed at this step: routine
+               # settlement is over.)
+               {Cybernetic.VSM.Node.Intervention, []},
                # The standing fleet: ensures the configured
                # SDLC nodes are spawned and cycles them on a
-               # cadence, evaluating Parent S4's policy each
-               # pass. Ships with an empty node list (see
-               # config/runtime.exs, SDLC_FLEET_REPOS) and
-               # idles until nodes are configured.
+               # cadence, driving the intervention ladder's
+               # evaluation each pass. Ships with an empty
+               # node list (see config/runtime.exs,
+               # SDLC_FLEET_REPOS) and idles until nodes are
+               # configured.
                {Cybernetic.VSM.Node.Fleet, []},
                # Central Aggregator (must be before S4 Bridge)
                {Cybernetic.Core.Aggregator.CentralAggregator, []},

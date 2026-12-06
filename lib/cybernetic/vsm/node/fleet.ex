@@ -16,11 +16,14 @@ defmodule Cybernetic.VSM.Node.Fleet do
      each cycle isolated — a node whose cycle crashes or
      whose workload died mid-pass reports an error and
      affects nothing else;
-  3. **evaluates** Parent S4's standing policy
-     (`Cybernetic.VSM.Node.Proposals.evaluate/0`) over the
-     recorded state, so scale-out and idle-retire proposals
-     appear as the fleet's record grows. The Fleet settles
-     nothing: settlement remains the parent path's act.
+  3. **evaluates** the parent's algedonic intervention
+     ladder (`Cybernetic.VSM.Node.Intervention.evaluate/0`)
+     over the recorded state: cohesion signals the passes
+     produced are witnessed, and a unit in genuine distress
+     is attenuated, suspended, or — on persistence —
+     retired. The Fleet settles nothing: routine
+     settlement ended at Pedram-route step 4, and what a
+     unit does inside its own governance is its own.
 
   Passes run on a timer (`:interval_ms`, default 60 s) and
   on demand via `run_once/0`. A timer pass that finds the
@@ -64,7 +67,7 @@ defmodule Cybernetic.VSM.Node.Fleet do
 
   alias Cybernetic.Audit.Log
   alias Cybernetic.VSM.Node.Config
-  alias Cybernetic.VSM.Node.Proposals
+  alias Cybernetic.VSM.Node.Intervention
   alias Cybernetic.VSM.Node.Supervisor, as: NodeSupervisor
   alias Cybernetic.Workloads.SDLC
   alias Cybernetic.Workloads.SDLC.GitHubFeed
@@ -102,7 +105,9 @@ defmodule Cybernetic.VSM.Node.Fleet do
   `%{spawned: [node_id], already_live: [node_id],
   spawn_errors: %{node_id => term},
   cycles: %{node_id => {:ok, cycle_report} | {:error, term}},
-  proposals_created: non_neg_integer}`.
+  interventions: non_neg_integer}` — the count of
+  `:algedonic_intervention` records the pass's ladder
+  evaluation wrote (zero on a healthy fleet).
   """
   @spec run_once() :: map()
   def run_once, do: GenServer.call(__MODULE__, :run_once, @cycle_timeout_ms + 30_000)
@@ -191,14 +196,14 @@ defmodule Cybernetic.VSM.Node.Fleet do
   defp do_pass(state) do
     {spawned, already_live, spawn_errors} = ensure_spawned(state.entries)
     cycles = run_cycles(state.entries)
-    proposals_created = evaluate_proposals()
+    interventions = evaluate_interventions()
 
     report = %{
       spawned: spawned,
       already_live: already_live,
       spawn_errors: spawn_errors,
       cycles: cycles,
-      proposals_created: proposals_created
+      interventions: interventions
     }
 
     Log.record(:fleet_pass, %{
@@ -206,7 +211,7 @@ defmodule Cybernetic.VSM.Node.Fleet do
       already_live: already_live,
       cycles_ok: Enum.count(cycles, fn {_id, result} -> match?({:ok, _}, result) end),
       cycles_error: Enum.count(cycles, fn {_id, result} -> match?({:error, _}, result) end),
-      proposals_created: proposals_created
+      interventions: interventions
     })
 
     {report, state}
@@ -278,10 +283,15 @@ defmodule Cybernetic.VSM.Node.Fleet do
     :exit, reason -> {:error, {:cycle_exit, reason}}
   end
 
-  defp evaluate_proposals do
-    if Process.whereis(Proposals) do
-      case Proposals.evaluate() do
-        {:ok, created} -> length(created)
+  # The pass's ladder evaluation. A tree without the
+  # ladder booted (minimal test trees) evaluates nothing —
+  # the same whereis discipline the settlement evaluation
+  # had, kept because the Fleet must never fail a pass on
+  # an absent parent organ.
+  defp evaluate_interventions do
+    if Process.whereis(Intervention) do
+      case Intervention.evaluate() do
+        {:ok, report} -> length(report.interventions)
         _other -> 0
       end
     else

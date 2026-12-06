@@ -11,7 +11,7 @@ defmodule Cybernetic.ReleaseFleetPassTest do
   alias Cybernetic.Goldrush.Engine
   alias Cybernetic.VSM.Node.Config
   alias Cybernetic.VSM.Node.Fleet
-  alias Cybernetic.VSM.Node.Proposals
+  alias Cybernetic.VSM.Node.Intervention
   alias Cybernetic.VSM.Node.Supervisor, as: NodeSupervisor
   alias Cybernetic.Workloads.SDLC
 
@@ -25,7 +25,7 @@ defmodule Cybernetic.ReleaseFleetPassTest do
     start_supervised!(Cybernetic.VSM.Recursive.Supervisor)
     start_supervised!(PlanBoard)
     start_supervised!(Engine)
-    start_supervised!(Proposals)
+    start_supervised!(Intervention)
 
     feed = fn ->
       {:ok,
