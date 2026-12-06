@@ -148,6 +148,7 @@ defmodule Cybernetic.VSM.Recursive.Supervisor do
   # phantom-reference bar regex-reads a brace prefix as a
   # referenced name, and the bare namespace prefix is not
   # a module.
+  alias Cybernetic.Audit.Log
   alias Cybernetic.VSM.Recursive.ChildS3
   alias Cybernetic.VSM.Recursive.ChildS5
   alias Cybernetic.VSM.Recursive.Lifecycle
@@ -315,14 +316,45 @@ defmodule Cybernetic.VSM.Recursive.Supervisor do
   override causes that exist; there is no quota-driven parent
   kill path).
 
+  A deliberate retirement never lands on in-flight work: if
+  the child's ChildS3 still has active workers at decision
+  time, the retirement is refused with
+  `{:error, {:workers_in_flight, count}}` and the refusal is
+  audit-recorded (`:node_retire_refused`) — the caller waits
+  for the work to drain and retries. (Lifecycle's own
+  terminations for cause do not pass through here and are
+  not guarded: a child being stopped for cause is stopped.)
+
   Returns `:ok`, `{:error, :not_found}` for an unknown child,
-  or `{:error, :termination_conflict}` when a termination for
+  `{:error, {:workers_in_flight, count}}` as above, or
+  `{:error, :termination_conflict}` when a termination for
   this child already won (the conflict is recorded by
   Lifecycle, with winner and loser named).
   """
   def kill_child(child_id), do: kill_child(child_id, :operator_kill)
 
   def kill_child(child_id, cause) when cause in [:operator_kill, :policy_directive] do
+    case workers_in_flight(child_id) do
+      0 ->
+        request_stop(child_id, cause)
+
+      active ->
+        Log.record(:node_retire_refused, %{
+          child_id: child_id,
+          cause: cause,
+          workers_active: active,
+          reason: "workers_in_flight"
+        })
+
+        Logger.warning(
+          "Refused to retire child VSM #{child_id} (#{cause}): #{active} worker(s) in flight"
+        )
+
+        {:error, {:workers_in_flight, active}}
+    end
+  end
+
+  defp request_stop(child_id, cause) do
     case Lifecycle.request_stop(child_id, cause) do
       :ok ->
         :telemetry.execute(
@@ -336,6 +368,22 @@ defmodule Cybernetic.VSM.Recursive.Supervisor do
 
       {:error, _reason} = error ->
         error
+    end
+  end
+
+  # The child's own ChildS3 count at decision time. A child
+  # with no live S3 has no work in flight by construction.
+  defp workers_in_flight(child_id) do
+    case whereis(child_id, :s3) do
+      nil ->
+        0
+
+      s3 ->
+        try do
+          ChildS3.metrics(s3).workers_active
+        catch
+          :exit, _ -> 0
+        end
     end
   end
 
