@@ -74,13 +74,17 @@ defmodule Cybernetic.VSM.Node.Supervisor do
   unknown node, `{:error, {:workers_in_flight, count}}` when
   the node's ChildS3 still has active workers (a deliberate
   retirement never lands on in-flight work; the refusal is
-  audit-recorded), or `{:error, :termination_conflict}` when a
-  termination for this node already won.
+  audit-recorded), `{:error, {:subnodes_live, ids}}` when the
+  node still has live sub-nodes (Pedram-route step 2: leaves
+  retire before roots; the refusal is audit-recorded), or
+  `{:error, :termination_conflict}` when a termination for
+  this node already won.
   """
   @spec retire_node(String.t()) ::
           :ok
           | {:error, :not_found}
           | {:error, {:workers_in_flight, non_neg_integer()}}
+          | {:error, {:subnodes_live, [String.t()]}}
           | {:error, :termination_conflict}
   def retire_node(node_id), do: Supervisor.kill_child(node_id)
 

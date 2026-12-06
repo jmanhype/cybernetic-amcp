@@ -1,8 +1,17 @@
 defmodule Cybernetic.VSM.Recursive.Supervisor do
   @moduledoc """
-  Recursive VSM — spawns and manages child VSM instances at
-  depth 1 (structural, not a roadmap item: a child exposes no
-  spawn API of its own).
+  Recursive VSM — spawns and manages child VSM instances.
+
+  Depth was structural at Q-46: a child exposed no spawn
+  API of its own. Pedram-route step 2 (spec
+  `docs/PEDRAM-ROUTE-SPEC.md` §5) adds the second level: a
+  node may spawn sub-nodes through
+  `Cybernetic.VSM.Node.Spawner` — its own ChildS5 deciding,
+  Lifecycle's serialized admission constraining (three
+  population counts plus budget subdivision) — hosted flat
+  under this same DynamicSupervisor, depth expressed by
+  `parent_id` and the path-shaped id, never by nested
+  supervisors. Depth is capped at 2.
 
   Reshaped by Q-46 (2026-12-03) to the adopted recursion spec —
   Jay's ruling, in his own words: *"System one embeds its own
@@ -264,11 +273,70 @@ defmodule Cybernetic.VSM.Recursive.Supervisor do
   `{:error, :grant_refused, reason}` when the grant fails
   validation (parent-side or by the child's own S5 at start),
   `{:error, :already_exists}` for a colliding supplied id,
-  or `{:error, :max_children_reached}` when the live-child
-  ceiling (10) is reached.
+  or `{:error, :max_children_reached}` when the global
+  population count (40 — the three-count accounting of
+  Pedram-route step 2, spec §5.3) is reached.
   """
   def spawn_child(spec, limits \\ %{}) do
-    grant = %{
+    grant = build_grant(spec, limits)
+
+    case ChildS5.validate_grant(grant) do
+      :ok ->
+        do_spawn(spec, grant, &Lifecycle.admit_spawn/0, &Lifecycle.release/0)
+
+      {:error, reason} ->
+        Logger.warning("Grant refused: #{inspect(reason)}")
+        {:error, :grant_refused, reason}
+    end
+  end
+
+  @doc """
+  Spawn a child under a live parent node (Pedram-route
+  redesign, step 2; the seam
+  `Cybernetic.VSM.Node.Spawner` orchestrates).
+
+  The grant is assembled and validated exactly as
+  `spawn_child/2`'s — the sub-node's own S5 re-validates
+  it at start on the identical bar — but admission is
+  Lifecycle's sub-node admission: the three population
+  counts and the §5.3 subdivision check against the
+  parent's operative envelope, serialized in Lifecycle so
+  concurrent spawns cannot race the sum. Returns
+  `{:ok, pid, child_id}`, `{:error, :grant_refused, reason}`
+  (grant validation, or the parent's operative state
+  unreadable), `{:error, :already_exists}`,
+  `{:error, :max_subnodes_reached}`,
+  `{:error, :population_ceiling}`, or
+  `{:error, {:subdivision_exceeded, dimension}}`.
+  """
+  @spec spawn_child_under(map(), map(), String.t()) ::
+          {:ok, pid(), String.t()}
+          | {:error, :grant_refused, term()}
+          | {:error, :already_exists}
+          | {:error, :max_subnodes_reached}
+          | {:error, :population_ceiling}
+          | {:error, {:subdivision_exceeded, atom()}}
+  def spawn_child_under(spec, limits, parent_id) do
+    grant = build_grant(spec, limits)
+
+    case ChildS5.validate_grant(grant) do
+      :ok ->
+        admit = fn -> Lifecycle.admit_subnode(parent_id, grant.limits) end
+        release = fn -> Lifecycle.release(parent_id) end
+
+        case do_spawn(spec, grant, admit, release) do
+          {:error, :parent_not_live} -> {:error, :grant_refused, :parent_not_live}
+          other -> other
+        end
+
+      {:error, reason} ->
+        Logger.warning("Grant refused: #{inspect(reason)}")
+        {:error, :grant_refused, reason}
+    end
+  end
+
+  defp build_grant(spec, limits) do
+    %{
       purpose: Map.get(spec, :purpose),
       policies: normalize_policies(Map.get(spec, :policies)),
       limits: Map.merge(@default_quotas, limits),
@@ -277,35 +345,22 @@ defmodule Cybernetic.VSM.Recursive.Supervisor do
       cohesion_kinds: Map.get(spec, :cohesion_kinds),
       tool_acquisition: Map.get(spec, :tool_acquisition)
     }
-
-    case ChildS5.validate_grant(grant) do
-      :ok ->
-        do_spawn(spec, grant)
-
-      {:error, reason} ->
-        Logger.warning("Grant refused: #{inspect(reason)}")
-        {:error, :grant_refused, reason}
-    end
   end
 
-  defp do_spawn(spec, grant) do
+  defp do_spawn(spec, grant, admit, release) do
     requested_id = Map.get(spec, :id)
 
     if requested_id && Lifecycle.child_state(requested_id) in [:live, :terminating] do
       {:error, :already_exists}
     else
-      do_spawn_admitted(spec, grant, requested_id)
+      case admit.() do
+        :ok -> start_child(spec, grant, requested_id, release)
+        {:error, _reason} = error -> error
+      end
     end
   end
 
-  defp do_spawn_admitted(spec, grant, requested_id) do
-    case Lifecycle.admit_spawn() do
-      :ok -> start_child(spec, grant, requested_id)
-      {:error, :max_children_reached} = error -> error
-    end
-  end
-
-  defp start_child(spec, grant, requested_id) do
+  defp start_child(spec, grant, requested_id, release) do
     child_id = requested_id || generate_child_id()
     child_spec = build_child_spec(child_id, spec, grant)
 
@@ -326,7 +381,7 @@ defmodule Cybernetic.VSM.Recursive.Supervisor do
         {:ok, pid, child_id}
 
       {:error, reason} = error ->
-        Lifecycle.release()
+        release.()
         Logger.error("Failed to spawn child VSM: #{inspect(reason)}")
 
         case extract_grant_refusal(reason) do
@@ -348,7 +403,16 @@ defmodule Cybernetic.VSM.Recursive.Supervisor do
   retire is decided, the retirement is refused with
   `{:error, {:workers_in_flight, count}}` and the refusal is
   audit-recorded (`:node_retire_refused`) — the caller waits
-  for the work to drain and retries. The decision first
+  for the work to drain and retries.
+
+  Nor does a deliberate retirement land on live sub-nodes
+  (Pedram-route redesign, step 2; spec §5.5): a child with
+  live sub-nodes is refused with
+  `{:error, {:subnodes_live, ids}}` — sub-nodes are retired
+  first, leaves before roots. The refusal is checked before
+  the drain and is audit-recorded the same way. Death paths
+  that do not pass through here (self-stop, crash) cascade
+  instead — see `Cybernetic.VSM.Recursive.Lifecycle`. The decision first
   gives the count a short grace to settle: ChildS3 reaps a
   finished task when it processes the completion, so a task
   that has already landed can still read as active for a
@@ -359,7 +423,8 @@ defmodule Cybernetic.VSM.Recursive.Supervisor do
   not guarded: a child being stopped for cause is stopped.)
 
   Returns `:ok`, `{:error, :not_found}` for an unknown child,
-  `{:error, {:workers_in_flight, count}}` as above, or
+  `{:error, {:workers_in_flight, count}}` or
+  `{:error, {:subnodes_live, ids}}` as above, or
   `{:error, :termination_conflict}` when a termination for
   this child already won (the conflict is recorded by
   Lifecycle, with winner and loser named).
@@ -367,6 +432,28 @@ defmodule Cybernetic.VSM.Recursive.Supervisor do
   def kill_child(child_id), do: kill_child(child_id, :operator_kill)
 
   def kill_child(child_id, cause) when cause in [:operator_kill, :policy_directive] do
+    case Lifecycle.children_of(child_id) do
+      [] ->
+        retire_drained(child_id, cause)
+
+      subnodes ->
+        Log.record(:node_retire_refused, %{
+          child_id: child_id,
+          cause: cause,
+          subnode_ids: subnodes,
+          reason: "subnodes_live"
+        })
+
+        Logger.warning(
+          "Refused to retire child VSM #{child_id} (#{cause}): " <>
+            "#{length(subnodes)} sub-node(s) still live"
+        )
+
+        {:error, {:subnodes_live, subnodes}}
+    end
+  end
+
+  defp retire_drained(child_id, cause) do
     case await_drain(child_id) do
       0 ->
         request_stop(child_id, cause)
@@ -731,12 +818,23 @@ defmodule Cybernetic.VSM.Recursive.Lifecycle do
   Lifecycle is the single writer of the `:vsm_children`
   directory and the only process that terminates children:
 
-  - **Spawn admission.** `admit_spawn/0` counts live
-    registrations plus reserved slots inside this one process,
-    so the live-child ceiling (10) cannot be raced by
-    concurrent spawns. A caller that crashes between
-    `admit_spawn/0` and `register/3` can leak one reserved
-    slot until Lifecycle restarts — bounded and disclosed.
+  - **Spawn admission.** Admission counts live registrations
+    plus reserved slots inside this one process, so the
+    population ceilings cannot be raced by concurrent spawns.
+    A caller that crashes between admission and `register/3`
+    can leak one reserved slot until Lifecycle restarts —
+    bounded and disclosed. Depth-1 admission (`admit_spawn/0`)
+    consults the global count only. Sub-node admission
+    (`admit_subnode/2`, Pedram-route redesign step 2 — spec
+    `docs/PEDRAM-ROUTE-SPEC.md` §5.3) replaces the old flat
+    live-child ceiling (10) with three counts — per-parent
+    (4), per-subtree (16), global (40) — and adds the budget
+    subdivision check to the same serialized step: the
+    parent's own measured usage is reserved first, then the
+    sum of its live sub-nodes' envelope bounds plus any
+    reserved candidates plus the candidate must fit the
+    parent's operative envelope, per dimension. No level
+    mints budget.
   - **Registration.** `register/3` inserts the directory row
     and monitors the child's root pid.
   - **Termination.** Self-stop (a cast from the child's S3)
@@ -753,6 +851,18 @@ defmodule Cybernetic.VSM.Recursive.Lifecycle do
     initiate removes the row and records `:child_died`. Every
     death path — self-stop, override, operator kill, crash —
     ends with the directory row gone.
+  - **Orphan cascade (step 2).** Rows carry their parentage
+    (derived from the retained spawn spec; the parent level
+    itself is `"root"`). When a node with live sub-nodes dies
+    on any path — termination executed here, self-stop, or
+    crash — its orphans are retired by cascade with cause
+    `:parent_died`, each recorded (`:subnode_cascade` plus
+    the survivor-written `:child_terminated_confirmed`). An
+    orphan never silently becomes a root. Deliberate
+    retirement is the opposite shape: it refuses while
+    sub-nodes live (see `Recursive.Supervisor.kill_child/2`),
+    so the cascade is only ever reached by death, never by
+    a retire request.
   - **Own restart.** If Lifecycle itself restarts, `init/1`
     rebuilds its rows from the `:vsm_children` table (owned
     by the parent supervisor, which outlives it) and
@@ -763,9 +873,20 @@ defmodule Cybernetic.VSM.Recursive.Lifecycle do
   require Logger
 
   alias Cybernetic.Audit.Log
+  alias Cybernetic.VSM.Node.Config
+  alias Cybernetic.VSM.Recursive.ChildS3
+  alias Cybernetic.VSM.Recursive.ChildS5
+  alias Cybernetic.VSM.Recursive.Supervisor, as: Recursive
 
-  @max_children 10
+  # The population counts of the Pedram-route spec §5.3,
+  # replacing the pre-step-2 flat live-child ceiling (10).
+  # They are code constants, not grant terms: no unit can
+  # amend them.
+  @max_subnodes_per_parent 4
+  @max_subtree 16
+  @max_population 40
   @recent_cap 64
+  @bound_keys [:workers, :memory_mb, :rate_limit]
 
   # Client API
 
@@ -773,10 +894,61 @@ defmodule Cybernetic.VSM.Recursive.Lifecycle do
     GenServer.start_link(__MODULE__, opts, name: __MODULE__)
   end
 
-  @doc "Reserve a spawn slot against the live-child ceiling."
+  @doc """
+  Reserve a depth-1 spawn slot against the global
+  population count (40). The refusal keeps its legacy atom
+  — the depth-1 surface is unchanged.
+  """
   @spec admit_spawn() :: :ok | {:error, :max_children_reached}
   def admit_spawn do
     GenServer.call(__MODULE__, :admit_spawn)
+  end
+
+  @doc """
+  Reserve a sub-node spawn slot under a live parent node
+  (Pedram-route redesign, step 2), checking — inside this
+  process's serialization, so concurrent attempts cannot
+  race it — the three population counts and the §5.3
+  budget subdivision against the parent's operative
+  envelope. `candidate_limits` is the candidate's full
+  grant limits (`workers` / `memory_mb` / `rate_limit`).
+  The reservation is held until `register/4` converts it
+  to a directory row or `release/1` frees it, and reserved
+  candidates count toward every check below, so two
+  in-flight spawns cannot each pass against the same room.
+  """
+  @spec admit_subnode(String.t(), map()) ::
+          :ok
+          | {:error, :max_subnodes_reached}
+          | {:error, :population_ceiling}
+          | {:error, {:subdivision_exceeded, atom()}}
+          | {:error, :parent_not_live}
+  def admit_subnode(parent_id, candidate_limits) do
+    # The handler reads the parent's live organs; under
+    # load that can outlast the default 5 s call timeout.
+    GenServer.call(__MODULE__, {:admit_subnode, parent_id, candidate_limits}, 30_000)
+  end
+
+  @doc "The live child ids whose parent is `parent_id`, sorted."
+  @spec children_of(String.t()) :: [String.t()]
+  def children_of(parent_id) do
+    GenServer.call(__MODULE__, {:children_of, parent_id})
+  end
+
+  @doc """
+  The summed envelope bounds of a node's live sub-nodes,
+  per dimension — the commitments a shrink of the node's
+  own envelope may not cross (`:subnode_commitments`,
+  spec §5.3). Dimensions with no commitments read 0.
+  """
+  @spec subnode_commitments(String.t()) ::
+          %{
+            workers: non_neg_integer(),
+            memory_mb: non_neg_integer(),
+            rate_limit: non_neg_integer()
+          }
+  def subnode_commitments(parent_id) do
+    GenServer.call(__MODULE__, {:subnode_commitments, parent_id})
   end
 
   @doc "Register a started child: directory row + root monitor."
@@ -801,6 +973,18 @@ defmodule Cybernetic.VSM.Recursive.Lifecycle do
   @spec release() :: :ok
   def release do
     GenServer.call(__MODULE__, :release)
+  end
+
+  @doc """
+  Release the reservation held for a sub-node spawn under
+  `parent_id` (the start failed). Reservations are fungible
+  within a parent except for their candidate limits, which
+  the subdivision check accounts — the most recent matching
+  reservation is the one freed.
+  """
+  @spec release(String.t()) :: :ok
+  def release(parent_id) when is_binary(parent_id) do
+    GenServer.call(__MODULE__, {:release, parent_id})
   end
 
   @doc """
@@ -843,27 +1027,70 @@ defmodule Cybernetic.VSM.Recursive.Lifecycle do
     rows =
       if :ets.info(:vsm_children) != :undefined do
         Map.new(:ets.tab2list(:vsm_children), fn {child_id, pid, purpose, spec} ->
-          {child_id, %{pid: pid, purpose: purpose, spec: spec, ref: Process.monitor(pid)}}
+          {child_id,
+           %{
+             pid: pid,
+             purpose: purpose,
+             spec: spec,
+             parent_id: parent_id_of(spec),
+             ref: Process.monitor(pid)
+           }}
         end)
       else
         %{}
       end
 
-    {:ok, %{rows: rows, pending: 0, recent: []}}
+    {:ok, %{rows: rows, pending: [], recent: []}}
   end
 
   @impl true
   def handle_call(:admit_spawn, _from, state) do
-    if map_size(state.rows) + state.pending >= @max_children do
+    if population(state) >= @max_population do
       {:reply, {:error, :max_children_reached}, state}
     else
-      {:reply, :ok, %{state | pending: state.pending + 1}}
+      reservation = %{parent_id: "root", limits: nil}
+      {:reply, :ok, %{state | pending: [reservation | state.pending]}}
     end
+  end
+
+  def handle_call({:admit_subnode, parent_id, candidate}, _from, state) do
+    cond do
+      not Map.has_key?(state.rows, parent_id) ->
+        {:reply, {:error, :parent_not_live}, state}
+
+      population(state) >= @max_population ->
+        {:reply, {:error, :population_ceiling}, state}
+
+      subnode_count(state, parent_id) >= @max_subnodes_per_parent ->
+        {:reply, {:error, :max_subnodes_reached}, state}
+
+      subtree_count(state, parent_id) >= @max_subtree ->
+        {:reply, {:error, :population_ceiling}, state}
+
+      true ->
+        case subdivision_check(state, parent_id, candidate) do
+          :ok ->
+            reservation = %{parent_id: parent_id, limits: candidate}
+            {:reply, :ok, %{state | pending: [reservation | state.pending]}}
+
+          {:error, _reason} = error ->
+            {:reply, error, state}
+        end
+    end
+  end
+
+  def handle_call({:children_of, parent_id}, _from, state) do
+    {:reply, children_in_rows(state, parent_id), state}
+  end
+
+  def handle_call({:subnode_commitments, parent_id}, _from, state) do
+    {:reply, commitments_in_rows(state, parent_id), state}
   end
 
   def handle_call({:register, child_id, root_pid, purpose, spec}, _from, state) do
     ref = Process.monitor(root_pid)
     :ets.insert(:vsm_children, {child_id, root_pid, purpose, spec})
+    parent_id = parent_id_of(spec)
 
     state = %{
       state
@@ -872,22 +1099,32 @@ defmodule Cybernetic.VSM.Recursive.Lifecycle do
             pid: root_pid,
             purpose: purpose,
             spec: spec,
+            parent_id: parent_id,
             ref: ref
           }),
-        pending: max(state.pending - 1, 0)
+        pending: drop_reservation(state.pending, parent_id)
     }
 
     {:reply, :ok, state}
   end
 
   def handle_call(:release, _from, state) do
-    {:reply, :ok, %{state | pending: max(state.pending - 1, 0)}}
+    {:reply, :ok, %{state | pending: drop_reservation(state.pending, nil)}}
+  end
+
+  def handle_call({:release, parent_id}, _from, state) do
+    {:reply, :ok, %{state | pending: drop_reservation(state.pending, parent_id)}}
   end
 
   def handle_call({:request_stop, child_id, cause}, _from, state) do
     cond do
       Map.has_key?(state.rows, child_id) ->
-        {:reply, :ok, execute_termination(state, child_id, cause, nil)}
+        state =
+          state
+          |> execute_termination(child_id, cause, nil)
+          |> cascade_orphans([child_id])
+
+        {:reply, :ok, state}
 
       recent_outcome(state, child_id) != nil ->
         case recent_outcome(state, child_id) do
@@ -926,7 +1163,12 @@ defmodule Cybernetic.VSM.Recursive.Lifecycle do
   def handle_cast({:self_stop, child_id, reason}, state) do
     cond do
       Map.has_key?(state.rows, child_id) ->
-        {:noreply, execute_termination(state, child_id, :self_stop, reason)}
+        state =
+          state
+          |> execute_termination(child_id, :self_stop, reason)
+          |> cascade_orphans([child_id])
+
+        {:noreply, state}
 
       match?({_winner, :termination}, recent_outcome(state, child_id)) ->
         {winner, :termination} = recent_outcome(state, child_id)
@@ -961,7 +1203,7 @@ defmodule Cybernetic.VSM.Recursive.Lifecycle do
             recent: remember(state.recent, child_id, :child_died, :crash)
         }
 
-        {:noreply, state}
+        {:noreply, cascade_orphans(state, [child_id])}
 
       nil ->
         {:noreply, state}
@@ -1017,6 +1259,226 @@ defmodule Cybernetic.VSM.Recursive.Lifecycle do
       end
 
     %{state | rows: Map.delete(state.rows, child_id), recent: recent}
+  end
+
+  # Retire every live sub-node of a dead node, leaves
+  # first, each with cause `:parent_died` and its own
+  # records — the step-2 cascade rule (spec §5.5). The
+  # recursion covers depth below the orphans (structurally
+  # impossible past depth 2, but the rule is stated
+  # generally: a cascade never leaves a live descendant of
+  # a dead node behind, and never promotes one to root —
+  # the orphan's row is deleted by its termination, not
+  # re-parented).
+  defp cascade_orphans(state, dead_ids) do
+    orphans =
+      state.rows
+      |> Enum.filter(fn {_id, row} -> row.parent_id in dead_ids end)
+      |> Enum.map(&elem(&1, 0))
+      |> Enum.sort()
+
+    Enum.reduce(orphans, state, fn orphan_id, state ->
+      case Map.fetch(state.rows, orphan_id) do
+        {:ok, row} ->
+          Log.record(:subnode_cascade, %{
+            child_id: orphan_id,
+            parent_id: row.parent_id,
+            cause: :parent_died
+          })
+
+          state
+          |> execute_termination(orphan_id, :parent_died, nil)
+          |> cascade_orphans([orphan_id])
+
+        :error ->
+          state
+      end
+    end)
+  end
+
+  # The parentage a spawn spec declares: node children
+  # carry their `%Config{}` in the spec, and the config's
+  # `parent_id` is the parent node's id (or `"root"` at
+  # depth 1). Legacy `spawn_child/2` children carry no
+  # config — the parent level itself is their parent.
+  defp parent_id_of(spec) when is_map(spec) do
+    case Map.get(spec, :config) do
+      %Config{parent_id: parent_id} -> parent_id
+      _other -> "root"
+    end
+  end
+
+  defp parent_id_of(_spec), do: "root"
+
+  # Live rows plus reserved slots: the population every
+  # ceiling counts.
+  defp population(state), do: map_size(state.rows) + length(state.pending)
+
+  # Live sub-nodes of a parent plus its reserved candidates.
+  defp subnode_count(state, parent_id) do
+    live = state.rows |> Enum.count(fn {_id, row} -> row.parent_id == parent_id end)
+    reserved = Enum.count(state.pending, &(&1.parent_id == parent_id))
+    live + reserved
+  end
+
+  # The size of the subtree rooted at the depth-1 ancestor
+  # of `parent_id`, counting live rows and reserved
+  # candidates alike.
+  defp subtree_count(state, parent_id) do
+    root = subtree_root(state, parent_id)
+
+    live =
+      Enum.count(state.rows, fn {id, _row} -> subtree_root(state, id) == root end)
+
+    reserved =
+      Enum.count(state.pending, fn reservation ->
+        subtree_root(state, reservation.parent_id) == root
+      end)
+
+    live + reserved
+  end
+
+  # The depth-1 ancestor of a node: walk parentage until
+  # the parent is the root level itself. A node whose
+  # parent is "root" is its own subtree root.
+  defp subtree_root(state, node_id) do
+    case Map.get(state.rows, node_id) do
+      %{parent_id: "root"} -> node_id
+      %{parent_id: parent_id} -> subtree_root(state, parent_id)
+      nil -> node_id
+    end
+  end
+
+  defp children_in_rows(state, parent_id) do
+    state.rows
+    |> Enum.filter(fn {_id, row} -> row.parent_id == parent_id end)
+    |> Enum.map(&elem(&1, 0))
+    |> Enum.sort()
+  end
+
+  # The §5.3 subdivision check, run inside admission's
+  # serialization: the parent's own measured usage is
+  # reserved first, then its live sub-nodes' envelope
+  # bounds, then its reserved candidates' limits, then
+  # the candidate — the sum must fit the parent's
+  # operative envelope on every dimension. The parent's
+  # organs are read live; a parent whose envelope or
+  # measurement cannot be read is going down, and the
+  # spawn is refused `:parent_not_live` rather than
+  # admitted against a guess.
+  defp subdivision_check(state, parent_id, candidate) do
+    with {:ok, envelope} <- read_envelope(parent_id),
+         {:ok, usage} <- read_usage(parent_id) do
+      committed = commitments_in_rows(state, parent_id)
+      reserved = reserved_in_pending(state, parent_id)
+
+      exceeded =
+        Enum.find(@bound_keys, fn key ->
+          usage[key] + committed[key] + reserved[key] + candidate[key] > envelope[key]
+        end)
+
+      case exceeded do
+        nil -> :ok
+        key -> {:error, {:subdivision_exceeded, key}}
+      end
+    end
+  end
+
+  defp read_envelope(node_id) do
+    case Recursive.whereis(node_id, :s5) do
+      nil ->
+        {:error, :parent_not_live}
+
+      s5 ->
+        try do
+          {:ok, ChildS5.metrics(s5).envelope}
+        catch
+          :exit, _ -> {:error, :parent_not_live}
+        end
+    end
+  end
+
+  defp read_usage(node_id) do
+    case Recursive.whereis(node_id, :s3) do
+      nil ->
+        {:error, :parent_not_live}
+
+      s3 ->
+        try do
+          metrics = ChildS3.metrics(s3)
+
+          {:ok,
+           %{
+             workers: metrics.workers_active,
+             memory_mb: metrics.memory_mb,
+             rate_limit: metrics.submissions_in_window
+           }}
+        catch
+          :exit, _ -> {:error, :parent_not_live}
+        end
+    end
+  end
+
+  # The summed envelope bounds of a parent's live
+  # sub-nodes, per dimension (0 where a dimension is
+  # absent). A sub-node whose S5 cannot be read — it is
+  # restarting as a unit or dying — is counted at its
+  # founding limits from the retained config, never at
+  # zero: commitments fail closed.
+  defp commitments_in_rows(state, parent_id) do
+    zero = Map.new(@bound_keys, &{&1, 0})
+
+    state.rows
+    |> Enum.filter(fn {_id, row} -> row.parent_id == parent_id end)
+    |> Enum.reduce(zero, fn {child_id, row}, acc ->
+      bounds = row_bounds(state, child_id, row)
+      Map.new(@bound_keys, fn key -> {key, acc[key] + Map.get(bounds, key, 0)} end)
+    end)
+  end
+
+  defp row_bounds(_state, child_id, row) do
+    case read_envelope(child_id) do
+      {:ok, envelope} ->
+        envelope
+
+      {:error, :parent_not_live} ->
+        case row.spec do
+          %{config: %Config{} = config} ->
+            Map.merge(%{workers: 10, rate_limit: 100, memory_mb: 256}, config.s3_budgets)
+
+          _other ->
+            %{}
+        end
+    end
+  end
+
+  # The summed candidate limits of a parent's reserved
+  # (admitted, not yet registered) spawns.
+  defp reserved_in_pending(state, parent_id) do
+    zero = Map.new(@bound_keys, &{&1, 0})
+
+    state.pending
+    |> Enum.filter(&(&1.parent_id == parent_id and is_map(&1.limits)))
+    |> Enum.reduce(zero, fn reservation, acc ->
+      Map.new(@bound_keys, fn key -> {key, acc[key] + Map.get(reservation.limits, key, 0)} end)
+    end)
+  end
+
+  # Free one reservation: the most recent for `parent_id`,
+  # or the most recent overall when `parent_id` is nil
+  # (the depth-1 release). No matching reservation is a
+  # no-op — the pre-step-2 counter clamped at zero the
+  # same way.
+  defp drop_reservation(pending, parent_id) do
+    index =
+      Enum.find_index(pending, fn reservation ->
+        parent_id == nil or reservation.parent_id == parent_id
+      end)
+
+    case index do
+      nil -> pending
+      i -> List.delete_at(pending, i)
+    end
   end
 
   # The remembered outcome for a child: {cause, kind} with
@@ -1075,7 +1537,12 @@ defmodule Cybernetic.VSM.Recursive.ChildVSM do
   Strategy `:one_for_all`: a child's organs live and die
   together — the death of any of them restarts the whole
   unit, which under the spec is the unit failing as a unit.
-  Depth 1 is structural: a ChildVSM exposes no spawn API.
+  A ChildVSM still exposes no spawn API of its own: the
+  depth-2 spawn seam is `Cybernetic.VSM.Node.Spawner`,
+  orchestrated by the unit's workload (the parent's S5
+  decides, its S3's subdivision state constrains — spec
+  §5.4), and sub-nodes are hosted flat by Lifecycle beside
+  their parent, not nested under this supervisor.
   """
   use Supervisor
   require Logger
@@ -1805,6 +2272,15 @@ defmodule Cybernetic.VSM.Recursive.ChildS5 do
     without the field defaults to zero room — the founding
     envelope IS the ceiling — so a legacy child's widening
     asks stay on the bargain path above, exactly as before.
+  - **Subdivision commitments (Pedram-route step 2).** A
+    unit with live sub-nodes holds budget it has carved
+    out for them (§5.3 of the spec): no envelope path —
+    amendment, self-amendment, or tightening — may shrink
+    a bound below the summed bounds of its live sub-nodes.
+    The refusal is `:subnode_commitments`. The sums are
+    computed by the calling client from Lifecycle's
+    directory and presented with the ask; this process
+    only compares, so the no-return-call discipline holds.
   - **Authorization.** `authorize/2` decides whether this unit
     may admit work, joining three legs: the parent leg
     (`Pipeline.evaluate/3` over the child's bound policies —
@@ -1996,8 +2472,34 @@ defmodule Cybernetic.VSM.Recursive.ChildS5 do
           | {:error, :amendment_refused, atom()}
           | {:error, :child_terminating}
   def amend(server, new_bounds) do
-    GenServer.call(server, {:amend, new_bounds})
+    GenServer.call(server, {:amend, new_bounds, commitments_for(server)})
   end
+
+  # The live sub-node commitments a shrink of this child's
+  # envelope may not cross (Pedram-route step 2, spec
+  # §5.3/§4.2(d)). Computed by the CLIENT, in the caller's
+  # process, from Lifecycle's directory — ChildS5's handler
+  # never calls out (the same discipline as the usage
+  # figure: decided from state presented to it, so the
+  # S5→S3 deadlock cycle cannot form). A child with no
+  # Lifecycle directory to consult (a standalone test
+  # organ) has no sub-nodes by construction and answers
+  # zero commitments.
+  defp commitments_for(server) do
+    case metrics(server) do
+      %{child_id: child_id} when is_binary(child_id) ->
+        Cybernetic.VSM.Recursive.Lifecycle.subnode_commitments(child_id)
+
+      _other ->
+        zero_commitments()
+    end
+  rescue
+    _ -> zero_commitments()
+  catch
+    :exit, _ -> zero_commitments()
+  end
+
+  defp zero_commitments, do: %{workers: 0, memory_mb: 0, rate_limit: 0}
 
   @doc """
   Decide a self-amendment (Pedram-route redesign, step 1):
@@ -2016,7 +2518,7 @@ defmodule Cybernetic.VSM.Recursive.ChildS5 do
   @spec self_amend(GenServer.server(), map(), map()) ::
           {:ok, map(), map(), String.t()} | {:error, :amendment_refused, atom()}
   def self_amend(server, new_bounds, context \\ %{}) do
-    GenServer.call(server, {:self_amend, new_bounds, context})
+    GenServer.call(server, {:self_amend, new_bounds, context, commitments_for(server)})
   end
 
   @doc """
@@ -2029,7 +2531,7 @@ defmodule Cybernetic.VSM.Recursive.ChildS5 do
   """
   @spec self_amendment_room(GenServer.server(), map()) :: :ok | {:error, atom()}
   def self_amendment_room(server, proposed) do
-    GenServer.call(server, {:self_amendment_room, proposed})
+    GenServer.call(server, {:self_amendment_room, proposed, commitments_for(server)})
   end
 
   @doc """
@@ -2043,7 +2545,7 @@ defmodule Cybernetic.VSM.Recursive.ChildS5 do
   @spec tighten(GenServer.server(), map()) ::
           {:ok, map()} | {:error, :amendment_refused, atom()} | {:error, :child_terminating}
   def tighten(server, bounds) do
-    case GenServer.call(server, {:tighten, bounds}) do
+    case GenServer.call(server, {:tighten, bounds, commitments_for(server)}) do
       {:ok, envelope, previous, child_id} ->
         case Recursive.whereis(child_id, :s3) do
           nil ->
@@ -2156,6 +2658,7 @@ defmodule Cybernetic.VSM.Recursive.ChildS5 do
   def handle_call(:metrics, _from, state) do
     {:reply,
      %{
+       child_id: state.child_id,
        envelope: state.envelope,
        purpose: state.purpose,
        policies: state.policies,
@@ -2165,7 +2668,7 @@ defmodule Cybernetic.VSM.Recursive.ChildS5 do
      }, state}
   end
 
-  def handle_call({:amend, new_bounds}, _from, state) do
+  def handle_call({:amend, new_bounds, commitments}, _from, state) do
     case validate_amendment(new_bounds) do
       :ok ->
         merged = Map.merge(state.envelope, new_bounds)
@@ -2173,6 +2676,9 @@ defmodule Cybernetic.VSM.Recursive.ChildS5 do
         cond do
           merged.workers > @ceilings.workers or merged.memory_mb > @ceilings.memory_mb ->
             refuse_amendment(state, new_bounds, :exceeds_ceiling)
+
+          commitments_exceeded?(merged, commitments) ->
+            refuse_amendment(state, new_bounds, :subnode_commitments)
 
           merged.memory_mb < state.last_usage_mb ->
             refuse_amendment(state, new_bounds, :below_current_usage)
@@ -2186,11 +2692,12 @@ defmodule Cybernetic.VSM.Recursive.ChildS5 do
     end
   end
 
-  def handle_call({:self_amend, new_bounds, context}, _from, state) do
+  def handle_call({:self_amend, new_bounds, context, commitments}, _from, state) do
     with :ok <- validate_amendment(new_bounds),
          merged = Map.merge(state.envelope, new_bounds),
          :ok <- cohesion_check(state, merged, new_bounds),
          :ok <- constitutional_check(merged),
+         :ok <- commitments_check(merged, commitments),
          :ok <- usage_check(state, merged) do
       adopt_self(state, merged, new_bounds, context)
     else
@@ -2198,12 +2705,16 @@ defmodule Cybernetic.VSM.Recursive.ChildS5 do
     end
   end
 
-  def handle_call({:self_amendment_room, proposed}, _from, state) do
+  def handle_call({:self_amendment_room, proposed, commitments}, _from, state) do
     reply =
       case validate_amendment(proposed) do
         :ok ->
           merged = Map.merge(state.envelope, proposed)
-          cohesion_check(state, merged, proposed)
+
+          case cohesion_check(state, merged, proposed) do
+            :ok -> commitments_check(merged, commitments)
+            {:error, _reason} = error -> error
+          end
 
         {:error, _reason} = error ->
           error
@@ -2212,17 +2723,22 @@ defmodule Cybernetic.VSM.Recursive.ChildS5 do
     {:reply, reply, state}
   end
 
-  def handle_call({:tighten, bounds}, _from, state) do
+  def handle_call({:tighten, bounds, commitments}, _from, state) do
     case validate_amendment(bounds) do
       :ok ->
         merged = Map.merge(state.envelope, bounds)
 
-        if Enum.any?(@bound_keys, fn k -> merged[k] > state.envelope[k] end) or
-             kinds_widen?(state.envelope, bounds) or
-             tool_acquisition_widens?(state.envelope, bounds) do
-          refuse_amendment(state, bounds, :would_widen)
-        else
-          adopt_local(state, merged, :envelope_tightened, %{proposed: bounds})
+        cond do
+          Enum.any?(@bound_keys, fn k -> merged[k] > state.envelope[k] end) or
+            kinds_widen?(state.envelope, bounds) or
+              tool_acquisition_widens?(state.envelope, bounds) ->
+            refuse_amendment(state, bounds, :would_widen)
+
+          commitments_exceeded?(merged, commitments) ->
+            refuse_amendment(state, bounds, :subnode_commitments)
+
+          true ->
+            adopt_local(state, merged, :envelope_tightened, %{proposed: bounds})
         end
 
       {:error, reason} ->
@@ -2492,6 +3008,27 @@ defmodule Cybernetic.VSM.Recursive.ChildS5 do
   defp usage_check(state, merged) do
     if merged.memory_mb < state.last_usage_mb do
       {:error, :below_current_usage}
+    else
+      :ok
+    end
+  end
+
+  # The subdivision-commitments check (Pedram-route
+  # step 2, spec §5.3 + §4.2(d)): a candidate envelope —
+  # on the amendment, self-amendment, and tightening
+  # paths alike — may not fall below the summed bounds of
+  # the unit's live sub-nodes on any dimension. The
+  # commitments are computed by the client from
+  # Lifecycle's directory and presented with the ask,
+  # exactly as the usage figure is pushed rather than
+  # pulled; the handler only compares.
+  defp commitments_exceeded?(merged, commitments) do
+    Enum.any?(@bound_keys, fn k -> merged[k] < Map.get(commitments, k, 0) end)
+  end
+
+  defp commitments_check(merged, commitments) do
+    if commitments_exceeded?(merged, commitments) do
+      {:error, :subnode_commitments}
     else
       :ok
     end

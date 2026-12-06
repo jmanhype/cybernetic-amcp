@@ -937,9 +937,14 @@ defmodule Cybernetic.VSM.Recursive.RecursiveVSMTest do
            "no :child_died record for the crashed child"
   end
 
-  test "bar (h)(2)(3): the live-child ceiling refuses the 11th spawn, frees on death, and the amendment path does not consult it" do
+  test "bar (h)(2)(3): the population ceiling refuses the 41st spawn, frees on death, and the amendment path does not consult it" do
+    # Pedram-route step 2 (spec §5.3) replaced the flat
+    # live-child ceiling (10) with three counts; the count
+    # this depth-1 path consults is the global one (40).
+    # The bar's shape is unchanged: refusal at the ceiling,
+    # a death frees a slot, amendments never consult it.
     children =
-      for i <- 1..10 do
+      for i <- 1..40 do
         assert {:ok, _pid, child_id} = Supervisor.spawn_child(%{purpose: "bulk_#{i}"})
         child_id
       end
@@ -947,7 +952,7 @@ defmodule Cybernetic.VSM.Recursive.RecursiveVSMTest do
     assert {:error, :max_children_reached} =
              Supervisor.spawn_child(%{purpose: "one_too_many"})
 
-    # The C12 regression pin: with 10 children live, scaling
+    # The C12 regression pin: with the ceiling full, scaling
     # one of them succeeds — amendments do not consult the
     # spawn ceiling.
     assert {:ok, envelope} = Supervisor.scale_child(hd(children), %{rate_limit: 55})
