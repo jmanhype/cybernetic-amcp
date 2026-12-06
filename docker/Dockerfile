@@ -43,14 +43,22 @@ RUN mix release
 # Stage 2: Runtime
 FROM alpine:3.19
 
-# Install runtime dependencies
+# Install runtime dependencies. git + elixir are the
+# producing SDLC kinds' hands, not the app's: the coder
+# executor diffs its working copy with git, and the
+# tester/gates run the target repo's own test command
+# (mix test) inside throwaway copies — the fleet host
+# image must carry the toolchain the work needs
+# (RESEARCH-SIX-QUESTIONS.md Q4: the job is the session).
 RUN apk add --no-cache \
     openssl \
     ncurses-libs \
     libstdc++ \
     bash \
     curl \
-    jq
+    jq \
+    git \
+    elixir
 
 # Create app user
 RUN addgroup -g 1000 cybernetic && \

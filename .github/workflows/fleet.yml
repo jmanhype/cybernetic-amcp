@@ -3,17 +3,28 @@ name: Standing Fleet
 # Stage 1 of the fleet deployment spec: GitHub Actions is
 # the host. On a cadence, this workflow boots the shipped
 # image (the same artifact the CI/CD boot smoke proves)
-# against real services with the fleet configured for this
-# repo's own queue, lets the Fleet's timer run passes
-# against the live GitHub API, and uploads the audit
-# record as an artifact for review.
+# against real services with the fleet configured, lets
+# the Fleet's timer run passes against the live GitHub
+# API, and uploads the audit record as an artifact for
+# review.
 #
-# The token is the workflow's built-in GITHUB_TOKEN,
-# scoped read-only below; it can read this repo only,
-# which is exactly the Stage 1 repo list. Adding repos
-# requires the fine-grained-PAT route from the spec and
-# is a change to SDLC_FLEET_REPOS, not to this file's
-# permissions.
+# Two nodes ride the cadence: this repo's own queue
+# (triage only, as Stage 1 shipped) and the producing-S1
+# sandbox repo, whose node is granted the producing kinds
+# (reviewer/tester/coder) and works a host-prepared
+# checkout of it. The deliverable stays patch + evidence;
+# nothing here opens a pull request.
+#
+# The token is the FLEET_GITHUB_TOKEN secret — a token
+# under the repo owner's own account that can read both
+# fleet repos. (The workflow's built-in GITHUB_TOKEN can
+# read this repo only, which was exactly the original
+# Stage 1 list; the sandbox repo made the PAT route from
+# the spec necessary.) The GLM key rides as the
+# ZAI_API_KEY secret into the OpenAI-shaped provider's
+# env (base URL + path name z.ai's coding endpoint, the
+# wiring the step-4.5 re-proof verified). Neither secret
+# is ever printed or committed.
 #
 # Passes are driven by the Fleet's own timer
 # (SDLC_FLEET_INTERVAL_MS) rather than by rpc into the
@@ -35,9 +46,8 @@ jobs:
     name: Fleet Pass
     runs-on: ubuntu-latest
     # Job-level permissions. issues/pull-requests are the
-    # feed's read scopes for the built-in token. (No
-    # packages scope: the image is public and pulled
-    # anonymously — see the pull step.)
+    # feed's read scopes. (No packages scope: the image is
+    # public and pulled anonymously — see the pull step.)
     permissions:
       contents: read
       issues: read
@@ -90,9 +100,16 @@ jobs:
       CYBERNETIC_HMAC_SECRET: ci-smoke-hmac-secret
       JWT_SECRET: ci-smoke-jwt-secret-0123456789abcdef
       PASSWORD_SALT: fleet-run-password-salt-0123456789abcdef
-      SDLC_FLEET_REPOS: jmanhype/cybernetic-amcp
+      SDLC_FLEET_REPOS: jmanhype/cybernetic-amcp,jmanhype/amcp-s1-proof-sandbox
+      SDLC_FLEET_PRODUCING_REPOS: jmanhype/amcp-s1-proof-sandbox
+      SDLC_FLEET_CHECKOUT_DIR: /fleet/checkouts
+      SDLC_FLEET_EVIDENCE_DIR: /fleet/evidence
+      OPENAI_API_KEY: ${{ secrets.ZAI_API_KEY }}
+      OPENAI_BASE_URL: https://api.z.ai/api/coding/paas/v4
+      OPENAI_CHAT_COMPLETIONS_PATH: /chat/completions
+      OPENAI_MODEL: glm-4.7
       SDLC_FLEET_INTERVAL_MS: "60000"
-      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GITHUB_TOKEN: ${{ secrets.FLEET_GITHUB_TOKEN }}
 
     steps:
       # No GHCR login: the package is public (verified
@@ -129,15 +146,46 @@ jobs:
           mkdir -p $RUNNER_TEMP/fleet-priv
           sudo chown 1000:1000 $RUNNER_TEMP/fleet-priv
 
+      - name: Prepare the checkout and evidence directories
+        # The producing node works a local tree and writes
+        # gated patch + evidence records; both live under
+        # the workspace so the checkout action can place
+        # the repo and the artifact upload can reach the
+        # evidence. The evidence dir is handed to the app
+        # user (uid 1000); the checkout is mounted
+        # read-only into the container — the kinds copy
+        # it, never write it.
+        run: |
+          echo "FLEET_CHECKOUTS=$GITHUB_WORKSPACE/fleet-checkouts" >> "$GITHUB_ENV"
+          echo "FLEET_EVIDENCE=$GITHUB_WORKSPACE/fleet-evidence" >> "$GITHUB_ENV"
+          mkdir -p $GITHUB_WORKSPACE/fleet-checkouts $GITHUB_WORKSPACE/fleet-evidence
+          sudo chown 1000:1000 $GITHUB_WORKSPACE/fleet-evidence
+
+      - name: Check out the sandbox repo (the producing node's tree)
+        uses: actions/checkout@v4
+        with:
+          repository: jmanhype/amcp-s1-proof-sandbox
+          token: ${{ secrets.FLEET_GITHUB_TOKEN }}
+          path: fleet-checkouts/amcp-s1-proof-sandbox
+
+      - name: Hand the checkout to the app user
+        run: sudo chown -R 1000:1000 $FLEET_CHECKOUTS
+
       - name: Boot the image with the fleet configured
         run: |
           docker run -d --name cybernetic-fleet --network host \
             -v $FLEET_PRIV:/app/priv \
+            -v $FLEET_CHECKOUTS:/fleet/checkouts:ro \
+            -v $FLEET_EVIDENCE:/fleet/evidence \
             -e RELEASE_DISTRIBUTION=none \
             -e DATABASE_URL -e AMQP_URL -e REDIS_URL \
             -e SECRET_KEY_BASE -e CYBERNETIC_HMAC_SECRET \
             -e JWT_SECRET -e PASSWORD_SALT \
             -e SDLC_FLEET_REPOS -e SDLC_FLEET_INTERVAL_MS \
+            -e SDLC_FLEET_PRODUCING_REPOS \
+            -e SDLC_FLEET_CHECKOUT_DIR -e SDLC_FLEET_EVIDENCE_DIR \
+            -e OPENAI_API_KEY -e OPENAI_BASE_URL \
+            -e OPENAI_CHAT_COMPLETIONS_PATH -e OPENAI_MODEL \
             -e GITHUB_TOKEN \
             $FLEET_IMAGE
 
@@ -154,11 +202,15 @@ jobs:
           exit 1
 
       - name: Let the fleet run three passes
-        # One pass per interval (60 s) plus cycle time.
-        # The audit record on the host is the evidence:
-        # wait until it holds three :fleet_pass entries.
+        # One pass per interval (60 s) plus cycle time —
+        # and a producing cycle runs minutes (LLM calls,
+        # test runs, a gated coder task), so the wait is
+        # sized for three producing passes, not three
+        # triage ones. The audit record on the host is the
+        # evidence: wait until it holds three :fleet_pass
+        # entries.
         run: |
-          for i in $(seq 1 44); do
+          for i in $(seq 1 80); do
             count=$(grep -r '"fleet_pass"' $FLEET_PRIV 2>/dev/null | wc -l)
             echo "fleet_pass entries so far: $count"
             if [ "$count" -ge 3 ]; then
@@ -181,6 +233,7 @@ jobs:
           name: fleet-audit-${{ github.run_id }}
           path: |
             ${{ env.FLEET_PRIV }}
+            ${{ env.FLEET_EVIDENCE }}
             fleet-logs.txt
           retention-days: 90
 

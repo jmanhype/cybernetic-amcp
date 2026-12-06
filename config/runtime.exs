@@ -364,13 +364,59 @@ config :cybernetic,
 # SDLC node fed by the GitHub API (GITHUB_TOKEN). Unset —
 # the fleet boots empty and idles. SDLC_FLEET_INTERVAL_MS
 # overrides the pass cadence.
-fleet_repos =
-  (System.get_env("SDLC_FLEET_REPOS") || "")
+#
+# SDLC_FLEET_PRODUCING_REPOS (a comma-separated subset of
+# SDLC_FLEET_REPOS) names the repos whose nodes are granted
+# the producing worker kinds — reviewer, tester, coder —
+# on top of triage. The grant is the node's founding
+# ChildS5 envelope; every other node stays triage-only,
+# and widening a live node remains the amendment path.
+# Producing nodes work a local tree, prepared by the host:
+# SDLC_FLEET_CHECKOUT_DIR names a directory holding one
+# checkout per producing repo (named by the repo's last
+# segment), and SDLC_FLEET_EVIDENCE_DIR a directory where
+# each producing node's gated patch + evidence records
+# land (same per-repo layout).
+split_repos = fn value ->
+  (value || "")
   |> String.split(",", trim: true)
   |> Enum.map(&String.trim/1)
   |> Enum.reject(&(&1 == ""))
+end
 
-fleet_config = [nodes: Enum.map(fleet_repos, &%{repo: &1})]
+fleet_repos = split_repos.(System.get_env("SDLC_FLEET_REPOS"))
+producing_repos = split_repos.(System.get_env("SDLC_FLEET_PRODUCING_REPOS"))
+checkout_dir = System.get_env("SDLC_FLEET_CHECKOUT_DIR")
+evidence_dir = System.get_env("SDLC_FLEET_EVIDENCE_DIR")
+
+fleet_nodes =
+  Enum.map(fleet_repos, fn repo ->
+    spec = %{repo: repo}
+
+    spec =
+      if repo in producing_repos do
+        name = repo |> String.split("/") |> List.last()
+        spec = Map.put(spec, :worker_kinds, [:triage, :reviewer, :tester, :coder])
+
+        spec =
+          if checkout_dir,
+            do: Map.put(spec, :repo_path, Path.join(checkout_dir, name)),
+            else: spec
+
+        spec =
+          if evidence_dir,
+            do: Map.put(spec, :evidence_dir, Path.join(evidence_dir, name)),
+            else: spec
+
+        spec
+      else
+        spec
+      end
+
+    spec
+  end)
+
+fleet_config = [nodes: fleet_nodes]
 
 fleet_config =
   case System.get_env("SDLC_FLEET_INTERVAL_MS") do
