@@ -22,15 +22,14 @@ defmodule Cybernetic.VSM.Node.Spawner do
   and the parent's current operative state, and the
   sub-node's own ChildS5 validates that grant at start on
   the identical bar as any child. There is no parent
-  settlement and no `Node.Proposals` involvement — the
-  level above learns of a spawn through the audit record,
-  not through a request.
+  settlement — the level above learns of a spawn through
+  the audit record, not through a request.
 
   ## Identity and depth
 
   A sub-node's id is path-shaped: `"<parent_id>/<segment>"`,
-  extending the precedent already in the tree (Proposals
-  R1's sibling ids are `"<node_id>/sibling"`). Depth is
+  extending the precedent already in the tree (the retired
+  settlement layer's sibling ids were `"<node_id>/sibling"`). Depth is
   counted through `parent_id`, not parsed out of the id —
   depth-1 ids already contain slashes (`"sdlc/<repo>"`).
   A node parented to `"root"` is depth 1; its sub-nodes

@@ -1,10 +1,12 @@
 defmodule Cybernetic.VSM.Node.FleetTest do
   @moduledoc """
-  The standing fleet: configured nodes are ensured spawned,
-  cycled on each pass, and Parent S4's policy is evaluated
-  over the record the passes produce — while settlement
-  stays with the parent path (a pass full of amendment
-  pressure produces a PROPOSAL, never a spawn).
+  The standing fleet: configured nodes are ensured spawned
+  and cycled on each pass, and each pass closes with the
+  intervention ladder's evaluation over the record the
+  passes produce (Pedram-route step 4 — settlement is
+  gone: a pass full of amendment pressure produces no
+  proposal and no spawn; the ask is decided inside the
+  unit, and a healthy fleet draws zero interventions).
   """
   use ExUnit.Case, async: false
 
@@ -13,7 +15,7 @@ defmodule Cybernetic.VSM.Node.FleetTest do
   alias Cybernetic.Goldrush.Engine
   alias Cybernetic.VSM.Node.Config
   alias Cybernetic.VSM.Node.Fleet
-  alias Cybernetic.VSM.Node.Proposals
+  alias Cybernetic.VSM.Node.Intervention
   alias Cybernetic.VSM.Node.Supervisor, as: NodeSupervisor
   alias Cybernetic.Workloads.SDLC
 
@@ -40,7 +42,7 @@ defmodule Cybernetic.VSM.Node.FleetTest do
     start_supervised!(Cybernetic.VSM.Recursive.Supervisor)
     start_supervised!(PlanBoard)
     start_supervised!(Engine)
-    start_supervised!(Proposals)
+    start_supervised!(Intervention)
     :ok
   end
 
@@ -105,7 +107,7 @@ defmodule Cybernetic.VSM.Node.FleetTest do
     assert report.already_live == []
     assert {:ok, %{admitted: 2}} = report.cycles["sdlc/fleet-a"]
     assert {:ok, %{admitted: 1}} = report.cycles["sdlc/fleet-b"]
-    assert report.proposals_created == 0
+    assert report.interventions == 0
 
     assert %{nodes: [%{live: true}, %{live: true}]} = Fleet.status()
 
@@ -125,21 +127,31 @@ defmodule Cybernetic.VSM.Node.FleetTest do
     assert :ok = NodeSupervisor.retire_node("sdlc/fleet-b")
   end
 
-  test "passes evaluate Parent S4's policy: pressure becomes a proposal, never a spawn" do
+  test "passes settle nothing: amendment pressure is decided inside the unit, never above it" do
     feed = scripted_feed([snap(1), snap(1), snap(5), snap(5), snap(5), snap(5)])
     start_fleet([config("sdlc/pressured", feed, %{workers: 3})])
 
-    assert %{proposals_created: 0} = Fleet.run_once()
-    assert %{proposals_created: 0} = Fleet.run_once()
-    assert %{proposals_created: 1} = Fleet.run_once()
+    assert %{interventions: 0} = Fleet.run_once()
+    assert %{interventions: 0} = Fleet.run_once()
+    assert %{interventions: 0} = Fleet.run_once()
 
-    # The fleet is still one node; the sibling exists only
-    # as an open proposal awaiting the parent path.
+    # The fleet is still one node. Under the retired
+    # settlement layer the third pass would have created a
+    # sibling spawn proposal from this record; the proposal
+    # queue is abolished, so the record carries none — the
+    # pressure is real (the unit's amendment asks are in
+    # the record, decided inside the unit or escalated as
+    # cohesion data), and nothing above the unit acted.
     assert [%{id: "sdlc/pressured"}] = NodeSupervisor.list_nodes()
-    assert [proposal] = Proposals.list_proposals()
-    assert proposal.kind == :spawn
-    assert proposal.body.config.node_id == "sdlc/pressured/sibling"
-    assert proposal.status == :proposed
+
+    assert eventually(fn ->
+             Log.entries_between()
+             |> Enum.any?(&(&1["type"] == "s4_amendment_proposal"))
+           end)
+
+    entries = Log.entries_between()
+    refute Enum.any?(entries, &(&1["type"] == "s4_spawn_proposal"))
+    refute Enum.any?(entries, &(&1["type"] == "s4_proposal_settled"))
 
     assert :ok = NodeSupervisor.retire_node("sdlc/pressured")
   end
