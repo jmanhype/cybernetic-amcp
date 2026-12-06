@@ -17,9 +17,11 @@ defmodule Cybernetic.VSM.Node.Supervisor do
   in a node is named
   `{:via, Registry, {Cybernetic.VSM.Registry, {node_id, role}}}`
   with `role` one of the fixed atoms
-  `:root | :s5 | :s3 | :s4 | :workload | :bus` (`:bus` is the
-  node's AMQP bus consumer, Track E — present only on
-  bus-enabled nodes).
+  `:root | :s5 | :s3 | :s4 | :workload | :bus | :improvement`
+  (`:bus` is the node's AMQP bus consumer, Track E — present
+  only on bus-enabled nodes; `:improvement` is the node's
+  improvement organ, Pedram-route step 3 — present on every
+  node child).
   No process name is ever a generated atom.
   """
 

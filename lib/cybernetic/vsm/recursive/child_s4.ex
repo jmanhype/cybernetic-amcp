@@ -58,6 +58,21 @@ defmodule Cybernetic.VSM.Recursive.ChildS4 do
   is down or holds no state for this node simply means
   starting empty, as a first incarnation does.
 
+  Forecast parameters (Pedram-route step 3): the history
+  window and the low-headroom threshold (with its tighten
+  bias) are no longer compile-time constants — they are
+  the node's improvement parameters, read pull-only from
+  the `"improvement:params"` belief at every forecast
+  through `Cybernetic.VSM.Node.Improvement.read_params_ns/1`.
+  The shipped defaults (window 8, threshold 0.2, bias 0)
+  are the exact constants this module ran with before the
+  improvement engine existed, so a node whose parameters
+  were never improved forecasts bit-for-bit as it always
+  did. S4's posture is unchanged: it reads, it never
+  writes, and the parameters reach it only as data — the
+  engine that may change them applies through ChildS5,
+  never through S4.
+
   Boundaries held (spec §7): no S4-to-S4 channel in either
   direction — this process reads only its own child's S3/S5
   and its own feed, and delivers its forecast only to its
@@ -69,12 +84,10 @@ defmodule Cybernetic.VSM.Recursive.ChildS4 do
 
   alias Cybernetic.Audit.Log
   alias Cybernetic.VSM.Node.Beliefs
+  alias Cybernetic.VSM.Node.Improvement
   alias Cybernetic.VSM.Recursive.ChildS3
   alias Cybernetic.VSM.Recursive.ChildS5
   alias Cybernetic.VSM.Recursive.Supervisor
-
-  @history_cap 8
-  @low_headroom 0.2
 
   # Client API
 
@@ -227,12 +240,13 @@ defmodule Cybernetic.VSM.Recursive.ChildS4 do
   defp build_forecast(state, snapshot) do
     case self_model(state.child_id) do
       {:ok, s3_metrics, envelope} ->
-        history = Enum.take(state.history ++ [snapshot.demand], -@history_cap)
+        params = Improvement.read_params_ns(state.namespace)
+        history = Enum.take(state.history ++ [snapshot.demand], -params.history_window)
         predicted = trend(history)
         cycle = state.cycle + 1
 
         {recommendation, extra} =
-          recommend(predicted, snapshot, s3_metrics, envelope)
+          recommend(predicted, snapshot, s3_metrics, envelope, params)
 
         forecast =
           Map.merge(
@@ -301,14 +315,15 @@ defmodule Cybernetic.VSM.Recursive.ChildS4 do
     max(0, round(last + slope))
   end
 
-  defp recommend(predicted, snapshot, s3_metrics, envelope) do
+  defp recommend(predicted, snapshot, s3_metrics, envelope, params) do
     envelope_workers = Map.get(envelope, :workers) || s3_metrics.bounds.workers
+    tighten_threshold = min(1.0, max(0.0, params.low_headroom + params.tighten_bias))
 
     cond do
       predicted > envelope_workers ->
         {:request_amendment, %{amendment: %{workers: predicted}}}
 
-      snapshot.quota_headroom < @low_headroom ->
+      snapshot.quota_headroom < tighten_threshold ->
         halved = max(1, div(s3_metrics.bounds.rate_limit, 2))
 
         if halved < s3_metrics.bounds.rate_limit do

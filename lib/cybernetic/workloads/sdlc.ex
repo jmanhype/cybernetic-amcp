@@ -110,6 +110,23 @@ defmodule Cybernetic.Workloads.SDLC do
   ChildS3's, authorization is ChildS5's, the trajectory is
   settled by ChildS3 with ChildS4's forecast as an input.
 
+  **The improvement engine (Pedram-route step 3).** A
+  completed cycle closes by invoking the node's
+  improvement organ (`Cybernetic.VSM.Node.Improvement`)
+  with the cycle number: the organ scores any due
+  improvement windows against the record this cycle
+  extended, analyzes the node's three scores, and applies
+  any generated improvement through the node's own
+  ChildS5. The invocation is best-effort — the organ's
+  absence or failure never changes the cycle's report —
+  and the dispatch above reads the organ's one workload-
+  facing parameter, the kind mix, from the
+  `"improvement:params"` belief at each cycle: an item
+  with no hint is dispatched to the mix's kind for its
+  class (`:issue` / `:pr`), which at the shipped defaults
+  is `:triage` for both, exactly as before the seam
+  existed.
+
   **The repo's own board (post-build directive 2).** When
   the target repo carries an EOS board, the feed
   composition (`Cybernetic.Workloads.SDLC.EOSFeed`) folds
@@ -153,6 +170,7 @@ defmodule Cybernetic.Workloads.SDLC do
   alias Cybernetic.VSM.Node.Beliefs
   alias Cybernetic.VSM.Node.Bus
   alias Cybernetic.VSM.Node.Config
+  alias Cybernetic.VSM.Node.Improvement
   alias Cybernetic.VSM.Node.Mandate
   alias Cybernetic.VSM.Node.Worker
   alias Cybernetic.VSM.Recursive.ChildS3
@@ -287,6 +305,8 @@ defmodule Cybernetic.Workloads.SDLC do
               settlement: settlement_label(settlement),
               eos: snapshot[:eos]
             })
+
+            run_improvement_cycle(config, cycle)
 
             report = %{
               cycle: cycle,
@@ -440,6 +460,32 @@ defmodule Cybernetic.Workloads.SDLC do
       settle_and_persist(config, s4, s3, forecast)
     else
       _ -> :no_forecast
+    end
+  end
+
+  # The improvement engine's per-cycle invocation
+  # (Pedram-route step 3): after the cycle's record is
+  # written, the node's improvement organ analyzes the
+  # record, scores any due windows, and applies any
+  # generated improvement through the node's own ChildS5.
+  # Best-effort by design: the organ's absence (a node
+  # tree without one) or failure never changes the
+  # cycle's outcome — the engine's own records are its
+  # account of itself. A drain-timeout cycle does not
+  # invoke it: windows count completed cycles only.
+  defp run_improvement_cycle(config, cycle) do
+    case Supervisor.whereis(config.node_id, :improvement) do
+      nil ->
+        :ok
+
+      organ ->
+        try do
+          Improvement.run_cycle(organ, cycle)
+        catch
+          :exit, _ -> :ok
+        end
+
+        :ok
     end
   end
 
@@ -616,9 +662,10 @@ defmodule Cybernetic.Workloads.SDLC do
 
   defp admit_items(state, items, plan_id) do
     s3 = Supervisor.whereis(state.config.node_id, :s3)
+    mix = Improvement.read_params(state.config).kind_mix
 
     Enum.reduce(items, {0, 0}, fn item, counts ->
-      admit_one(state, s3, item, plan_id, counts)
+      admit_one(state, s3, item, plan_id, counts, mix)
     end)
   end
 
@@ -627,7 +674,7 @@ defmodule Cybernetic.Workloads.SDLC do
   # record the outcome either way — the mandate on
   # acceptance (what the node was asked to do, under what
   # limits), the refusal on denial.
-  defp admit_one(state, s3, item, plan_id, {admitted, denied}) do
+  defp admit_one(state, s3, item, plan_id, {admitted, denied}, mix) do
     config = state.config
 
     :telemetry.execute([:cybernetic, :work, :started], %{count: 1}, %{
@@ -636,7 +683,7 @@ defmodule Cybernetic.Workloads.SDLC do
       item_id: item[:id]
     })
 
-    case build_mandate(config, item) do
+    case build_mandate(config, item, mix) do
       {:ok, mandate} ->
         dispatch(state, s3, mandate, item, plan_id, {admitted, denied})
 
@@ -693,13 +740,18 @@ defmodule Cybernetic.Workloads.SDLC do
   # (the `:tool` kind, Track B) — the more specific
   # instruction wins over a `:work` hint. An item carrying
   # a `:work` hint naming a known kind is dispatched to
-  # that kind; everything else is triage — the behavior
-  # every pre-seam feed already gets.
-  defp kind_for_item(item) do
+  # that kind. Everything else falls to the node's
+  # dispatch kind mix (Pedram-route step 3, §6.3.3): the
+  # `"improvement:params"` block's per-class default,
+  # which the improvement engine may move inside the
+  # envelope's existing allowance. The shipped mix is
+  # `:triage` for every class — the behavior every
+  # pre-seam feed already gets.
+  defp kind_for_item(item, mix) do
     cond do
       tool_hint?(item) -> :tool
       item[:work] in Worker.kinds() -> item[:work]
-      true -> :triage
+      true -> Map.get(mix, item[:kind], :triage)
     end
   end
 
@@ -715,11 +767,13 @@ defmodule Cybernetic.Workloads.SDLC do
   # or feed-authored task data), which ride into the
   # mandate. The mandate's budget defaults to the program
   # caps; its executor defaults to `:glm`.
-  defp build_mandate(config, item) do
+  defp build_mandate(config, item, mix \\ nil) do
+    mix = mix || Improvement.read_params(config).kind_mix
+
     Mandate.new(%{
       node_id: config.node_id,
       item_id: item[:id],
-      kind: kind_for_item(item),
+      kind: kind_for_item(item, mix),
       repo: Map.get(config.target, :repo),
       base_ref: item[:base_ref],
       scope: item[:scope] || %{paths: [], max_files: nil},
