@@ -6,7 +6,9 @@ defmodule Cybernetic.VSM.Node.Worker do
 
   The node's S1 is not one hardcoded job. It is a set of
   worker kinds — `:triage`, `:reviewer`, `:tester`,
-  `:coder` — each implemented by a module following this
+  `:coder`, and (Track B, the Magg factory hookup)
+  `:tool`, a governed registry-tool invocation — each
+  implemented by a module following this
   behaviour, each run under a per-task
   `Cybernetic.VSM.Node.Mandate`. The workload classifies an
   item, builds the mandate, and offers
@@ -30,7 +32,7 @@ defmodule Cybernetic.VSM.Node.Worker do
 
   alias Cybernetic.VSM.Node.Mandate
 
-  @kinds [:triage, :reviewer, :tester, :coder]
+  @kinds [:triage, :reviewer, :tester, :coder, :tool]
 
   @doc "The closed set of worker kinds a mandate or an envelope allowance may name."
   @spec kinds() :: [atom()]
