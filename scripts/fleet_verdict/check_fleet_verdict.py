@@ -500,8 +500,24 @@ def main(argv: Iterable[str] | None = None) -> int:
 
     if args.output:
         output_path = Path(args.output)
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        output_path.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+        try:
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            output_path.write_text(
+                json.dumps(summary, indent=2) + "\n", encoding="utf-8"
+            )
+        except OSError as exc:
+            # Recording the verdict is best-effort; grading the run
+            # is the job.  A summary location that turns out to be
+            # unwritable (the fleet's audit dir is owned by the app
+            # user, not the runner) must not mask the grade itself
+            # behind a traceback -- the first live dispatch
+            # (run 47667183651) failed exactly that way, on a run
+            # whose legs all passed.
+            print(
+                f"WARNING: could not write verdict summary to "
+                f"{output_path}: {exc}",
+                file=sys.stderr,
+            )
 
     print(f"Fleet verdict: {summary['verdict'].upper()}")
     for entry in legs:
