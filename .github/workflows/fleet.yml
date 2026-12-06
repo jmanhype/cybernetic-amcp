@@ -114,6 +114,18 @@ jobs:
       OPENAI_CHAT_COMPLETIONS_PATH: /chat/completions
       OPENAI_MODEL: glm-4.7
       SDLC_FLEET_INTERVAL_MS: "60000"
+      # The Magg sidecar (Track B) is baked into the image
+      # at /opt/magg (docker/Dockerfile); these name its
+      # paths for the bridge (config/runtime.exs reads
+      # them), replacing the config's dev-machine defaults
+      # that used to leave the bridge idling on
+      # :command_not_found in this environment. No fleet
+      # repo is granted tool acquisition by default
+      # (SDLC_FLEET_TOOL_ACQUISITION_REPOS stays unset):
+      # the sidecar is carried, the governance is armed,
+      # the grant is a separate, named decision.
+      MAGG_COMMAND: /opt/magg/bin/magg
+      MAGG_CD: /opt/magg/workdir
       GITHUB_TOKEN: ${{ secrets.FLEET_GITHUB_TOKEN }}
       # The Craft Anything CLI's path INSIDE the fleet
       # container: the install step below downloads the
@@ -247,6 +259,7 @@ jobs:
             -e JWT_SECRET -e PASSWORD_SALT \
             -e SDLC_FLEET_REPOS -e SDLC_FLEET_INTERVAL_MS \
             -e SDLC_FLEET_PRODUCING_REPOS \
+            -e MAGG_COMMAND -e MAGG_CD \
             -e SDLC_FLEET_CHECKOUT_DIR -e SDLC_FLEET_EVIDENCE_DIR \
             -e OPENAI_API_KEY -e OPENAI_BASE_URL \
             -e OPENAI_CHAT_COMPLETIONS_PATH -e OPENAI_MODEL \

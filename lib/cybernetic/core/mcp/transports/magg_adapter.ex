@@ -45,6 +45,16 @@ defmodule Cybernetic.MCP.MAGGAdapter do
   `magg_echo_echo`). Dynamic server management is the point of
   Magg, so nothing is filtered out.
 
+  Registration is discovery, not permission (Track B): a
+  *node's* invocations of these tools are governed by
+  `Cybernetic.VSM.Node.ToolAccess` against the node's
+  ChildS5 envelope — aggregated backend tools are any
+  node's default ceiling, while the management tools (a
+  node acquiring capability) require the grant's
+  tool-acquisition allowance, with every acquisition
+  audit-recorded. This bridge registers; the gate
+  decides.
+
   Invocations through the registry are dispatched by the registry's
   forward clause to `forward/3` here, which calls the tool on the
   Magg server and returns its result. Errors follow the registry's
@@ -87,6 +97,12 @@ defmodule Cybernetic.MCP.MAGGAdapter do
   this application. If the Magg binary is missing or fails to
   start, the bridge logs the failure and idles: Magg tools are
   unavailable, but boot is never blocked or crashed.
+
+  The `:command` / `:cd` pair in `config/config.exs` names
+  this repo's dev machine; `config/runtime.exs` overrides
+  both from the `MAGG_COMMAND` / `MAGG_CD` env vars, which
+  is how the fleet image (sidecar baked at `/opt/magg`)
+  points the bridge at its own copy.
   """
 
   use GenServer

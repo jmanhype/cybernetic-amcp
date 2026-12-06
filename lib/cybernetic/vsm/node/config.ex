@@ -43,6 +43,23 @@ defmodule Cybernetic.VSM.Node.Config do
   (`:invalid_cohesion_ceiling`); `cohesion_kinds` is
   shape-checked here and superset-checked against
   `worker_kinds` by ChildS5.
+
+  `tool_acquisition` (Track B, the Magg factory hookup) is
+  the same shape of grant-side allowance for a different
+  surface: whether the node may invoke Magg's management
+  tools — adding or enabling an MCP server is the node
+  acquiring new capability, so it is granted, never
+  assumed. `false` (the default) leaves the node at the
+  default ceiling (read-only use of the backend tools
+  Magg already aggregates); `true` founds the allowance
+  in ChildS5's envelope, and widening a live node onto it
+  flows through the amendment path. The gate itself is
+  `Cybernetic.VSM.Node.ToolAccess`. The cohesion frame
+  budgets no tool dimension, so the allowance can never
+  be self-granted through `self_scale_child/2` — a
+  self-amendment asking for it is refused
+  `:exceeds_cohesion_ceiling`; only the level above can
+  grant it, at founding or by amendment.
   """
 
   alias Cybernetic.VSM.Node.Worker
@@ -60,6 +77,7 @@ defmodule Cybernetic.VSM.Node.Config do
     worker_kinds: nil,
     cohesion_ceiling: nil,
     cohesion_kinds: nil,
+    tool_acquisition: false,
     target: %{},
     governor_check_interval_ms: 5_000
   ]
@@ -86,6 +104,7 @@ defmodule Cybernetic.VSM.Node.Config do
             }
             | nil,
           cohesion_kinds: [atom()] | nil,
+          tool_acquisition: boolean(),
           target: map(),
           governor_check_interval_ms: pos_integer()
         }
@@ -120,8 +139,21 @@ defmodule Cybernetic.VSM.Node.Config do
       not valid_worker_kinds?(config.worker_kinds) ->
         {:error, {:invalid_config, :invalid_worker_kinds}}
 
+      true ->
+        validate_allowances(config)
+    end
+  end
+
+  # The grant-side allowances (the cohesion kinds and the
+  # tool-acquisition flag) validate after the identity
+  # fields, each with its own refusal reason.
+  defp validate_allowances(config) do
+    cond do
       not valid_worker_kinds?(config.cohesion_kinds) ->
         {:error, {:invalid_config, :invalid_cohesion_kinds}}
+
+      not is_boolean(config.tool_acquisition) ->
+        {:error, {:invalid_config, :invalid_tool_acquisition}}
 
       true ->
         {:ok, config}
@@ -153,6 +185,7 @@ defmodule Cybernetic.VSM.Node.Config do
       worker_kinds: config.worker_kinds,
       cohesion_ceiling: config.cohesion_ceiling,
       cohesion_kinds: config.cohesion_kinds,
+      tool_acquisition: config.tool_acquisition,
       governor_check_interval_ms: config.governor_check_interval_ms,
       config: config
     }

@@ -71,6 +71,17 @@ defmodule Cybernetic.Workloads.SDLC do
      recorded with the cycle, never retried inside the
      cycle.
 
+     An item carrying a `:tool` hint instead (Track B, the
+     Magg factory hookup) is dispatched to the `:tool`
+     kind: one registry-tool invocation through the node's
+     governance gate (`Cybernetic.VSM.Node.ToolAccess`),
+     which decides against the node's live ChildS5
+     envelope — aggregated backend tools are the default
+     ceiling, Magg's management tools (a node acquiring
+     capability) require the grant's tool-acquisition
+     allowance, and every decision is audit-recorded by
+     the gate alongside the worker's `:s1_tool_call`.
+
   **The drain rule.** A cycle is done only when the
   node's admitted workers have actually drained
   (ChildS3's live worker count reaches zero). The wait
@@ -143,6 +154,7 @@ defmodule Cybernetic.Workloads.SDLC do
   alias Cybernetic.Workloads.SDLC.Workers.Coder
   alias Cybernetic.Workloads.SDLC.Workers.Reviewer
   alias Cybernetic.Workloads.SDLC.Workers.Tester
+  alias Cybernetic.Workloads.SDLC.Workers.ToolCaller
   alias Cybernetic.Workloads.SDLC.Workers.Triage
 
   # The drain rule's bounds (see the moduledoc): the wait
@@ -615,17 +627,29 @@ defmodule Cybernetic.Workloads.SDLC do
   # seam (tests substitute scripted workers per kind).
   defp worker_modules(config) do
     Map.merge(
-      %{triage: Triage, reviewer: Reviewer, tester: Tester, coder: Coder},
+      %{triage: Triage, reviewer: Reviewer, tester: Tester, coder: Coder, tool: ToolCaller},
       Map.get(config.target, :workers, %{})
     )
   end
 
   # The dispatch decision: which worker kind an item gets.
-  # An item carrying a `:work` hint naming a known kind is
-  # dispatched to that kind; everything else is triage —
-  # the behavior every pre-seam feed already gets.
+  # An item carrying a `:tool` hint is a tool invocation
+  # (the `:tool` kind, Track B) — the more specific
+  # instruction wins over a `:work` hint. An item carrying
+  # a `:work` hint naming a known kind is dispatched to
+  # that kind; everything else is triage — the behavior
+  # every pre-seam feed already gets.
   defp kind_for_item(item) do
-    if item[:work] in Worker.kinds(), do: item[:work], else: :triage
+    cond do
+      tool_hint?(item) -> :tool
+      item[:work] in Worker.kinds() -> item[:work]
+      true -> :triage
+    end
+  end
+
+  defp tool_hint?(item) do
+    hint = item[:tool]
+    is_map(hint) and (is_binary(hint[:name]) or is_binary(hint["name"]))
   end
 
   # A feed-noticed item is inferred work (the observe rung):
@@ -680,6 +704,7 @@ defmodule Cybernetic.Workloads.SDLC do
           opencode_runner: Map.get(state.config.target, :opencode_runner),
           eos: Map.get(state.config.target, :eos),
           eos_runner: Map.get(state.config.target, :eos_runner),
+          tool_invoker: Map.get(state.config.target, :tool_invoker),
           belief_opts: Map.get(state.config.target, :belief_opts, [])
         }
 
