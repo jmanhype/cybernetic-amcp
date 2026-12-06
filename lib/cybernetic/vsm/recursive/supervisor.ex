@@ -1510,10 +1510,12 @@ defmodule Cybernetic.VSM.Recursive.ChildVSM do
   (the node foundation, step 2) additionally carry an
   embedded S4 (`Cybernetic.VSM.Recursive.ChildS4`, per
   `docs/CHILD-SYSTEM-4-SPEC.md` — activated for the SDLC
-  class by Jay's 2026-12-04 ruling) and, when its workload
-  module is startable, the workload process. Legacy
-  `spawn_child/2` children keep the exact Q-46 tree below:
-  no S4, no workload.
+  class by Jay's 2026-12-04 ruling), the improvement
+  organ (`Cybernetic.VSM.Node.Improvement`, Pedram-route
+  step 3), and, when its workload module is startable,
+  the workload process. Legacy `spawn_child/2` children
+  keep the exact Q-46 tree below: no S4, no workload, no
+  improvement organ.
 
   Children, in start order:
 
@@ -1529,7 +1531,11 @@ defmodule Cybernetic.VSM.Recursive.ChildVSM do
      (`Cybernetic.VSM.Node.BusConsumer`, Track E): consumes
      the node's own AMQP work queue into the workload's
      cycle.
-  6. `Task.Supervisor` — the unit's operational capacity,
+  6. The improvement organ — node children only
+     (`Cybernetic.VSM.Node.Improvement`): analyzes the
+     unit's recorded performance and applies scored,
+     rollback-armed improvements through ChildS5.
+  7. `Task.Supervisor` — the unit's operational capacity,
      unnamed (reached by pid through this root), with
      `max_children` at the constitutional ceiling as a
      backstop; the operative worker bound lives in ChildS3.
@@ -1624,7 +1630,16 @@ defmodule Cybernetic.VSM.Recursive.ChildVSM do
         []
       end
 
-    [s4] ++ workload ++ bus_consumer(config, child_id)
+    # The improvement organ (Pedram-route step 3): present
+    # for every node child, contract-only workloads
+    # included — it is driven per cycle by whatever
+    # orchestration the node has, and applies only through
+    # the unit's own ChildS5.
+    improvement =
+      {Cybernetic.VSM.Node.Improvement,
+       name: Recursive.via(child_id, :improvement), child_id: child_id, config: config}
+
+    [s4] ++ workload ++ bus_consumer(config, child_id) ++ [improvement]
   end
 
   # The node's bus consumer (Track E): present only when
@@ -2535,6 +2550,32 @@ defmodule Cybernetic.VSM.Recursive.ChildS5 do
   end
 
   @doc """
+  Decide an improvement descriptor (Pedram-route redesign,
+  step 3; spec `docs/PEDRAM-ROUTE-SPEC.md` §6.4): the
+  non-envelope half of the improvement vocabulary —
+  forecast parameters, the dispatch kind mix, the cycle
+  cadence, a trial sub-node's shape. S5 is the applier
+  for the whole vocabulary: envelope-shaped items arrive
+  as self-amendments, and these arrive here, where the
+  same posture holds — the descriptor is re-validated
+  against the vocabulary's ranges (`:invalid_bounds`), a
+  kind mix naming a kind outside the envelope's current
+  allowance is refused `:exceeds_cohesion_ceiling` (the
+  mix is a dispatch preference inside the allowance,
+  never a widening of it), and any key outside the
+  vocabulary is `{:error, :inexpressible}`. The decision
+  records nothing — the engine's application records
+  carry the outcome — and changes nothing in S5's state:
+  the parameters themselves live in the node's
+  `"improvement:params"` belief, written by the engine
+  only after this decision allows it.
+  """
+  @spec decide_improvement(GenServer.server(), map()) :: :ok | {:error, atom()}
+  def decide_improvement(server, descriptor) do
+    GenServer.call(server, {:decide_improvement, descriptor})
+  end
+
+  @doc """
   Narrow the child's own envelope, unilaterally. Only
   narrowing is permitted; a proposal that would widen any
   bound past the current envelope is refused. Adoption is
@@ -2721,6 +2762,10 @@ defmodule Cybernetic.VSM.Recursive.ChildS5 do
       end
 
     {:reply, reply, state}
+  end
+
+  def handle_call({:decide_improvement, descriptor}, _from, state) do
+    {:reply, decide_improvement_local(state, descriptor), state}
   end
 
   def handle_call({:tighten, bounds, commitments}, _from, state) do
@@ -3159,6 +3204,106 @@ defmodule Cybernetic.VSM.Recursive.ChildS5 do
       {:ok, true} -> Map.get(envelope, :tool_acquisition) != true
       {:ok, _other} -> false
     end
+  end
+
+  # The improvement decision (step 3): S5 re-validates
+  # the non-envelope vocabulary against its own statement
+  # of the ranges — an independent decider does not take
+  # the generator's word for the vocabulary, any more
+  # than it takes a proposer's word for an amendment's
+  # shape. The ranges restated here ARE the vocabulary
+  # (§6.3); the engine's construction seam states them
+  # too, and the two statements are kept in agreement by
+  # the proving-bar tests that drive both.
+  defp decide_improvement_local(state, %{key: key, value: value}) do
+    case key do
+      :history_window -> improvement_range(value, &is_integer/1, 2, 16)
+      :low_headroom -> improvement_range(value, &is_number/1, 0.05, 0.5)
+      :tighten_bias -> improvement_range(value, &is_number/1, -0.15, 0.15)
+      :cycle_interval_ms -> improvement_range(value, &is_integer/1, 1_000, 3_600_000)
+      :kind_mix -> decide_kind_mix(state, value)
+      :trial_subnode -> decide_trial(value)
+      _other -> {:error, :inexpressible}
+    end
+  end
+
+  defp decide_improvement_local(_state, _descriptor), do: {:error, :inexpressible}
+
+  defp improvement_range(value, check, low, high) do
+    if check.(value) and value >= low and value <= high do
+      :ok
+    else
+      {:error, :invalid_bounds}
+    end
+  end
+
+  # The kind mix is a dispatch preference INSIDE the
+  # allowance in force: with an allowance, every kind the
+  # mix names must already be allowed — a mix that named
+  # an outside kind would be an allowance widening
+  # smuggled through a preference, and is refused with
+  # the frame's own reason. With no allowance in force
+  # the unit is kind-unrestricted and any known kind may
+  # be preferred.
+  defp decide_kind_mix(state, value) when is_map(value) do
+    if mix_shape_valid?(value) do
+      mix_within_allowance(state, value)
+    else
+      {:error, :invalid_bounds}
+    end
+  end
+
+  defp decide_kind_mix(_state, _value), do: {:error, :invalid_bounds}
+
+  defp mix_shape_valid?(value) do
+    keys = Map.keys(value)
+
+    keys != [] and Enum.all?(keys, &(&1 in [:issue, :pr])) and
+      Enum.all?(value, fn {_class, kind} -> kind in Worker.kinds() end)
+  end
+
+  defp mix_within_allowance(state, value) do
+    case Map.get(state.envelope, :worker_kinds) do
+      nil -> :ok
+      allowed -> allowance_verdict(value, allowed)
+    end
+  end
+
+  defp allowance_verdict(value, allowed) do
+    if Enum.all?(value, fn {_class, kind} -> kind in allowed end) do
+      :ok
+    else
+      {:error, :exceeds_cohesion_ceiling}
+    end
+  end
+
+  # A trial sub-node's shape: one clean id segment,
+  # positive budgets over the bound keys, a real expiry.
+  # Whether the subdivision can afford it is the
+  # spawner's question at spawn time, not this decision's.
+  defp decide_trial(value) when is_map(value) do
+    segment = Map.get(value, :segment)
+    budgets = Map.get(value, :budgets)
+    trial_cycles = Map.get(value, :trial_cycles)
+
+    if trial_shape_valid?(value, segment) and trial_budgets_valid?(budgets) and
+         is_integer(trial_cycles) and trial_cycles >= 1 do
+      :ok
+    else
+      {:error, :invalid_bounds}
+    end
+  end
+
+  defp decide_trial(_value), do: {:error, :invalid_bounds}
+
+  defp trial_shape_valid?(value, segment) do
+    Map.keys(value) -- [:segment, :budgets, :trial_cycles] == [] and
+      is_binary(segment) and segment != "" and not String.contains?(segment, "/")
+  end
+
+  defp trial_budgets_valid?(budgets) do
+    is_map(budgets) and budgets != %{} and
+      Enum.all?(budgets, fn {k, v} -> k in @bound_keys and is_integer(v) and v > 0 end)
   end
 
   defp valid_purpose?(purpose) when is_binary(purpose), do: purpose != ""
