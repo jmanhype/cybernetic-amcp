@@ -156,6 +156,60 @@ defmodule Cybernetic.Workloads.SDLC.GitHubFeedTest do
     assert item.executor == :opencode
   end
 
+  test "snapshot parses a tool hint into the dispatch map (dogfood gap G1)" do
+    body = """
+    Invoke the echo backend through the gate.
+
+    <!-- s1-proof
+    work: tool
+    tool: magg_echo_echo
+    -->
+    """
+
+    assert {:ok, %{items: [item]}} = GitHubFeed.snapshot([issue(10, body)], @rate)
+    assert item.work == :tool
+    assert item.strength == :explicit
+    assert item.tool == %{name: "magg_echo_echo", params: %{}}
+  end
+
+  test "snapshot parses tool params from a single-line JSON object" do
+    body = """
+    List what the aggregator mounts.
+
+    <!-- s1-proof
+    work: tool
+    tool: magg_proxy
+    tool_params: {"action": "list", "type": "tool"}
+    -->
+    """
+
+    assert {:ok, %{items: [item]}} = GitHubFeed.snapshot([issue(11, body)], @rate)
+    assert item.tool == %{name: "magg_proxy", params: %{"action" => "list", "type" => "tool"}}
+  end
+
+  test "snapshot carries a tool hint without a work line — the hint itself dispatches" do
+    body = "Hi.\n\n<!-- s1-proof\ntool: magg_proxy\n-->\n"
+
+    assert {:ok, %{items: [item]}} = GitHubFeed.snapshot([issue(12, body)], @rate)
+    assert item.tool == %{name: "magg_proxy", params: %{}}
+    refute Map.has_key?(item, :work)
+  end
+
+  test "snapshot ignores malformed tool params JSON — the tool still rides, unparameterized" do
+    body = "Hi.\n\n<!-- s1-proof\nwork: tool\ntool: magg_proxy\ntool_params: {not json\n-->\n"
+
+    assert {:ok, %{items: [item]}} = GitHubFeed.snapshot([issue(13, body)], @rate)
+    assert item.tool == %{name: "magg_proxy", params: %{}}
+  end
+
+  test "snapshot ignores an empty tool value — no tool map is invented" do
+    body = "Hi.\n\n<!-- s1-proof\nwork: tool\ntool:\n-->\n"
+
+    assert {:ok, %{items: [item]}} = GitHubFeed.snapshot([issue(14, body)], @rate)
+    assert item.work == :tool
+    refute Map.has_key?(item, :tool)
+  end
+
   test "snapshot ignores an unknown executor value — queue text never mints executors" do
     body = "Hi.\n\n<!-- s1-proof\nwork: coder\nexecutor: destroyer\n-->\n"
 
