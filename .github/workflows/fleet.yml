@@ -262,7 +262,12 @@ jobs:
         # cold start, visible in the new run's own records
         # (:envelope_restore_failed with reason not_found,
         # no :belief_state_restored).
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        # The restore half only: the save is an explicit
+        # always() step after the passes (below), because the
+        # combined action's post-job save is skipped when any
+        # step fails -- and a run whose verdict step goes red
+        # is exactly a run whose end state must still carry.
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/fleet-priv
           key: fleet-continuity-${{ github.run_id }}
@@ -389,6 +394,22 @@ jobs:
       - name: Collect container logs
         if: always()
         run: docker logs cybernetic-fleet > fleet-logs.txt 2>&1 || true
+
+      - name: Save the fleet continuity state (step 5)
+        # The save half of the continuity carry, as its own
+        # always() step BEFORE the verdict step: the combined
+        # actions/cache post-job save is skipped whenever a
+        # step fails, and the first merged run proved the
+        # failure mode -- its passes completed and its
+        # snapshot was written, the verdict step went red on
+        # the work-mix-dependent tool_gate leg, and the state
+        # never carried. A graded-red run's end state is still
+        # the next run's starting state.
+        if: always()
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/fleet-priv
+          key: fleet-continuity-${{ github.run_id }}
 
       # The verdict step needs the checker script from this
       # repo; the workflow otherwise checks out only the
