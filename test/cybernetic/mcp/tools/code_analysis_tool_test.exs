@@ -42,9 +42,10 @@ defmodule Cybernetic.MCP.Tools.CodeAnalysisToolTest do
       info = CodeAnalysisTool.info()
 
       assert info.name == "code_analysis"
-      assert info.version == "1.0.0"
+      assert info.version == "2.0.0"
       assert "analyze" in info.capabilities
       assert "generate" in info.capabilities
+      assert "scaffold" in info.capabilities
       assert "refactor" in info.capabilities
       assert "security_scan" in info.capabilities
       assert info.requires_auth == false
@@ -61,12 +62,29 @@ defmodule Cybernetic.MCP.Tools.CodeAnalysisToolTest do
     test "validates generate parameters" do
       assert :ok =
                CodeAnalysisTool.validate_params("generate", %{
+                 "request" => "an Elixir module with an add/2 function"
+               })
+
+      assert {:error, _} = CodeAnalysisTool.validate_params("generate", %{})
+
+      # The pre-2.0 template-shaped call no longer validates as
+      # generate — templates live under scaffold now.
+      assert {:error, _} =
+               CodeAnalysisTool.validate_params("generate", %{
+                 "template" => "genserver",
+                 "context" => %{"name" => "MyServer"}
+               })
+    end
+
+    test "validates scaffold parameters" do
+      assert :ok =
+               CodeAnalysisTool.validate_params("scaffold", %{
                  "template" => "genserver",
                  "context" => %{"name" => "MyServer"}
                })
 
-      assert {:error, _} = CodeAnalysisTool.validate_params("generate", %{"template" => "test"})
-      assert {:error, _} = CodeAnalysisTool.validate_params("generate", %{"context" => %{}})
+      assert {:error, _} = CodeAnalysisTool.validate_params("scaffold", %{"template" => "test"})
+      assert {:error, _} = CodeAnalysisTool.validate_params("scaffold", %{"context" => %{}})
     end
 
     test "validates refactor parameters" do
@@ -147,15 +165,15 @@ defmodule Cybernetic.MCP.Tools.CodeAnalysisToolTest do
     end
   end
 
-  describe "code generation" do
-    test "generates GenServer template" do
+  describe "scaffolding" do
+    test "emits the GenServer skeleton" do
       params = %{
         "template" => "genserver",
         "context" => %{"name" => "TestServer"},
         "language" => "elixir"
       }
 
-      assert {:ok, result} = CodeAnalysisTool.execute("generate", params, @test_context)
+      assert {:ok, result} = CodeAnalysisTool.execute("scaffold", params, @test_context)
 
       assert String.contains?(result.result.code, "defmodule TestServer")
       assert String.contains?(result.result.code, "use GenServer")
@@ -163,7 +181,7 @@ defmodule Cybernetic.MCP.Tools.CodeAnalysisToolTest do
       assert result.result.template == "genserver"
     end
 
-    test "generates MCP tool template" do
+    test "emits the MCP tool skeleton" do
       params = %{
         "template" => "mcp_tool",
         "context" => %{
@@ -173,32 +191,32 @@ defmodule Cybernetic.MCP.Tools.CodeAnalysisToolTest do
         }
       }
 
-      assert {:ok, result} = CodeAnalysisTool.execute("generate", params, @test_context)
+      assert {:ok, result} = CodeAnalysisTool.execute("scaffold", params, @test_context)
 
       assert String.contains?(result.result.code, "defmodule Cybernetic.MCP.Tools.CustomTool")
       assert String.contains?(result.result.code, "@behaviour Cybernetic.MCP.Tool")
       assert String.contains?(result.result.code, "My custom MCP tool")
     end
 
-    test "counts lines in generated code" do
+    test "counts lines in scaffolded code" do
       params = %{
         "template" => "genserver",
         "context" => %{"name" => "Test"}
       }
 
-      assert {:ok, result} = CodeAnalysisTool.execute("generate", params, @test_context)
+      assert {:ok, result} = CodeAnalysisTool.execute("scaffold", params, @test_context)
       assert is_integer(result.result.line_count)
       assert result.result.line_count > 0
     end
 
-    test "generated output is labeled as scaffolding" do
+    test "scaffolded output is labeled as scaffolding" do
       params = %{
         "template" => "genserver",
         "context" => %{"name" => "TestServer"},
         "language" => "elixir"
       }
 
-      assert {:ok, result} = CodeAnalysisTool.execute("generate", params, @test_context)
+      assert {:ok, result} = CodeAnalysisTool.execute("scaffold", params, @test_context)
       assert result.result.kind == :scaffold
     end
 
@@ -209,7 +227,7 @@ defmodule Cybernetic.MCP.Tools.CodeAnalysisToolTest do
       }
 
       assert {:error, {:unknown_template, "no_such_template"}} =
-               CodeAnalysisTool.execute("generate", params, @test_context)
+               CodeAnalysisTool.execute("scaffold", params, @test_context)
     end
 
     test "a non-Elixir language for an Elixir-only template is an error" do
@@ -220,7 +238,7 @@ defmodule Cybernetic.MCP.Tools.CodeAnalysisToolTest do
       }
 
       assert {:error, {:unsupported_language, "rust"}} =
-               CodeAnalysisTool.execute("generate", params, @test_context)
+               CodeAnalysisTool.execute("scaffold", params, @test_context)
     end
   end
 

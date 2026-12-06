@@ -5,10 +5,14 @@ defmodule Cybernetic.MCP.Tools.CodeAnalysisTool do
   Enables the VSM to:
   - Analyze code structure and complexity
   - Detect patterns and anti-patterns
-  - Emit code skeletons from fixed templates (the `generate`
-    operation — scaffolding only; no model is called. Real
-    code production lives in the SDLC `:coder` worker kind,
-    which runs through the governance seam)
+  - Generate code with the configured LLM — `generate` delegates to
+    `Cybernetic.Workloads.SDLC.DefaultLLM`, the SDLC node's shipped
+    default brain, so the operation produces model-generated code
+    for a natural-language request
+  - Emit fixed boilerplate skeletons via `scaffold` — the four
+    canned templates that used to wear the `generate` label. Their
+    output is labeled `kind: :scaffold` and is never presented as
+    generated code (producing-S1 step 5; RESEARCH-SIX-QUESTIONS Q6)
   - Perform refactoring suggestions
   - Security vulnerability scanning
   """
@@ -17,11 +21,14 @@ defmodule Cybernetic.MCP.Tools.CodeAnalysisTool do
 
   require Logger
 
+  alias Cybernetic.Workloads.SDLC.DefaultLLM
+
   @tool_info %{
     name: "code_analysis",
-    version: "1.0.0",
-    description: "Code analysis and manipulation tool",
-    capabilities: ["analyze", "generate", "refactor", "security_scan"],
+    version: "2.0.0",
+    description:
+      "Code analysis and manipulation tool. generate produces model-generated code via the configured LLM; scaffold emits labeled fixed boilerplate templates.",
+    capabilities: ["analyze", "generate", "scaffold", "refactor", "security_scan"],
     requires_auth: false
   }
 
@@ -66,6 +73,13 @@ defmodule Cybernetic.MCP.Tools.CodeAnalysisTool do
   end
 
   def validate_params("generate", params) do
+    case Map.get(params, "request") do
+      request when is_binary(request) and request != "" -> :ok
+      _ -> {:error, "Missing required parameter: request"}
+    end
+  end
+
+  def validate_params("scaffold", params) do
     cond do
       not Map.has_key?(params, "template") ->
         {:error, "Missing required parameter: template"}
@@ -120,6 +134,45 @@ defmodule Cybernetic.MCP.Tools.CodeAnalysisTool do
   end
 
   defp perform_operation("generate", params, _context) do
+    request = params["request"]
+    context = Map.get(params, "context", %{})
+    language = Map.get(params, "language", "elixir")
+
+    # The thin front door: generation is delegated to the
+    # shipped default brain (step 4.5) — the System 4
+    # provider's generate/2 operation with :text
+    # extraction. A provider error propagates as the
+    # tool's error via execute/3; it is never dressed up
+    # as code, and there is no template fallback.
+    case DefaultLLM.generate(generation_prompt(request, context, language)) do
+      {:ok, code} ->
+        %{
+          code: code,
+          language: language,
+          kind: :generated,
+          line_count: count_lines(code)
+        }
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp generation_prompt(request, context, language) do
+    """
+    You are the code generation operation of the code_analysis
+    tool. Write the code requested below in #{language}.
+    Reply with the code only — no explanation, no analysis.
+
+    Request:
+    #{request}
+
+    Context:
+    #{inspect(context)}
+    """
+  end
+
+  defp perform_operation("scaffold", params, _context) do
     template = params["template"]
     context = params["context"]
     language = Map.get(params, "language", "elixir")
