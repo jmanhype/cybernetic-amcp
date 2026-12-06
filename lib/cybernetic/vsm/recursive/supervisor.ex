@@ -922,7 +922,12 @@ defmodule Cybernetic.VSM.Recursive.Lifecycle do
     the set Lifecycle keeps is the ladder's bookkeeping (the
     operative flag is ChildS3's), it is not rebuilt across
     a Lifecycle restart, and a node's death drops its entry
-    — the flag dies with the unit it held.
+    — the flag dies with the unit it held. Step 5 closes
+    the restart half of that sentence: ChildS3 re-derives
+    its flag at start from the placement/lift/termination
+    records, so a hold survives any restart that is not
+    the unit's termination, while a termination still
+    closes it exactly as step 4 specified.
   - **Own restart.** If Lifecycle itself restarts, `init/1`
     rebuilds its rows from the `:vsm_children` table (owned
     by the parent supervisor, which outlives it) and
@@ -934,6 +939,7 @@ defmodule Cybernetic.VSM.Recursive.Lifecycle do
 
   alias Cybernetic.Audit.Log
   alias Cybernetic.VSM.Node.Config
+  alias Cybernetic.VSM.Node.Improvement
   alias Cybernetic.VSM.Recursive.ChildS3
   alias Cybernetic.VSM.Recursive.ChildS5
   alias Cybernetic.VSM.Recursive.Supervisor, as: Recursive
@@ -1361,6 +1367,7 @@ defmodule Cybernetic.VSM.Recursive.Lifecycle do
             end)
 
           Log.record(:child_terminated_confirmed, payload)
+          close_improvement_windows(row, child_id)
           Logger.info("Child VSM #{child_id} terminated (#{cause})")
           remember(state.recent, child_id, cause, :termination)
 
@@ -1379,6 +1386,27 @@ defmodule Cybernetic.VSM.Recursive.Lifecycle do
         recent: recent,
         holds: MapSet.delete(state.holds, child_id)
     }
+  end
+
+  # Step 5: a termination that actually executes is the
+  # final end of the unit's incarnation, so its persisted
+  # open improvement windows close here, from the survivor,
+  # in the same step as the confirmation — the organ itself
+  # no longer closes them at shutdown, because a shutdown
+  # that is not a termination is a restart-to-come and its
+  # windows resume. A child already dead when the
+  # termination executes (the {:error, :not_found} outcome
+  # above) is NOT closed: its death was a crash, and a
+  # respawn resumes its windows. Legacy rows (no Config in
+  # the retained spec) have no organ and nothing to close.
+  defp close_improvement_windows(row, child_id) do
+    case row.spec do
+      %{config: %Config{} = config} ->
+        Improvement.close_persisted_windows(config, child_id)
+
+      _other ->
+        :ok
+    end
   end
 
   # Push a hold into the node's ChildS3 (the set_hold/2
@@ -1719,9 +1747,16 @@ defmodule Cybernetic.VSM.Recursive.ChildVSM do
       [
         # Embedded S5 — Policy. Validates the grant at start;
         # holds the envelope; decides amendments and work
-        # authorization.
+        # authorization. Node children (spawned from a Config)
+        # also carry their belief namespace so the operative
+        # envelope persists and restores across restarts
+        # (Pedram-route step 5, spec §8); legacy children get
+        # no namespace and keep the exact pre-step-5 behavior.
         {Cybernetic.VSM.Recursive.ChildS5,
-         name: Recursive.via(child_id, :s5), child_id: child_id, grant: grant},
+         name: Recursive.via(child_id, :s5),
+         child_id: child_id,
+         grant: grant,
+         belief_namespace: belief_namespace_for(config)},
 
         # Embedded S3 — Control. Measures the child's own
         # subtree (rooted here — self() is the ChildVSM pid),
@@ -1743,6 +1778,17 @@ defmodule Cybernetic.VSM.Recursive.ChildVSM do
         ]
 
     Supervisor.init(children, strategy: :one_for_all)
+  end
+
+  # The belief namespace a node's ChildS5 persists its
+  # operative envelope under (Pedram-route step 5). Legacy
+  # children (no Config) get nil: no persistence, no restore,
+  # no restore records — the founding envelope is all they
+  # ever run under.
+  defp belief_namespace_for(nil), do: nil
+
+  defp belief_namespace_for(%Cybernetic.VSM.Node.Config{} = config) do
+    Cybernetic.VSM.Node.Beliefs.namespace(config)
   end
 
   # The node organs (foundation step 2): present only when the
@@ -1851,7 +1897,17 @@ defmodule Cybernetic.VSM.Recursive.ChildS3 do
     checked after authorization, before the gate — and the
     unit otherwise lives: it measures, forecasts, settles.
     The flag is local state set only by that push; nothing
-    inside the unit sets or lifts it.
+    inside the unit sets or lifts it. Step 5 adds one
+    reader: at start, the flag is re-derived from the audit
+    record — a hold whose placement was never followed by
+    a lift or a termination still stands across a restart
+    that is not a termination (a crash, a host restart);
+    a termination closes it, as step 4 specified.
+  - **Restored bounds (step 5).** The valve's bounds start
+    as ChildS5's envelope bound keys — identical to the
+    grant quotas at founding, and the restored envelope's
+    bounds after a restart, so the valve and the policy
+    organ never disagree about the operative limits.
   """
   use GenServer
   require Logger
@@ -2014,23 +2070,75 @@ defmodule Cybernetic.VSM.Recursive.ChildS3 do
   def init(opts) do
     interval = Keyword.get(opts, :check_interval_ms, 5_000)
     Process.send_after(self(), :check_resources, interval)
+    child_id = Keyword.get(opts, :child_id)
 
     {:ok,
      %{
-       bounds: Keyword.get(opts, :quotas),
-       child_id: Keyword.get(opts, :child_id),
+       bounds: restored_bounds(child_id, Keyword.get(opts, :quotas)),
+       child_id: child_id,
        root_pid: Keyword.get(opts, :root_pid),
        check_interval_ms: interval,
        violations: 0,
        memory_mb: 0.0,
        gate_open: true,
-       held: false,
+       held: standing_hold?(child_id),
        terminating: false,
        last_settled_cycle: 0,
        submissions: [],
        started_at_ms: System.monotonic_time(:millisecond),
        last_check: System.monotonic_time(:millisecond)
      }}
+  end
+
+  @bound_keys [:workers, :rate_limit, :memory_mb]
+
+  # Continuity (Pedram-route step 5): ChildS5 starts before
+  # this process in the ChildVSM tree and has already
+  # restored (or founded) its envelope; the valve's bounds
+  # are that envelope's bound keys, so a restored envelope
+  # governs admissions from the first call — not the grant
+  # quotas a restart would otherwise silently revert to.
+  # At founding the two are identical, so this changes
+  # nothing until an envelope has actually moved. When no
+  # S5 answers (standalone starts), the quotas stand.
+  defp restored_bounds(child_id, quotas) do
+    case Supervisor.whereis(child_id, :s5) do
+      nil ->
+        quotas
+
+      s5 ->
+        s5
+        |> ChildS5.metrics()
+        |> Map.fetch!(:envelope)
+        |> Map.take(@bound_keys)
+    end
+  catch
+    :exit, _ -> quotas
+  end
+
+  # A hold placed by the algedonic ladder (step 4) stands
+  # in this process's `held` flag and in the audit record:
+  # Lifecycle writes `:node_hold_placed` / `:node_hold_lifted`
+  # only after this process acks the push. A restart that
+  # is not a termination — a crash, a host restart — leaves
+  # no termination record after the placement, so the hold
+  # resumes from the record: the latest of placement, lift,
+  # and termination for this child decides. A lift or a
+  # termination after the placement closes it — the flag
+  # dies with the unit it held (step 4), and a respawn
+  # after a deliberate retirement starts unheld. Nothing is
+  # recorded here; the original placement record stands in
+  # the same durable log.
+  defp standing_hold?(child_id) do
+    Log.entries_between()
+    |> Enum.reduce(false, fn
+      %{"type" => type, "payload" => %{"child_id" => ^child_id}}, _acc
+      when type in ["node_hold_placed", "node_hold_lifted", "child_terminated_confirmed"] ->
+        type == "node_hold_placed"
+
+      _entry, acc ->
+        acc
+    end)
   end
 
   @impl true
@@ -2487,6 +2595,19 @@ defmodule Cybernetic.VSM.Recursive.ChildS5 do
     computed by the calling client from Lifecycle's
     directory and presented with the ask; this process
     only compares, so the no-return-call discipline holds.
+  - **Continuity (Pedram-route step 5).** A node child's
+    operative envelope persists in its belief namespace
+    (`"s5:envelope"`, written at every adoption through the
+    `Node.Beliefs` seam) and is restored at start — exactly
+    as recorded, or not at all: a missing, unreadable, or
+    invalid record starts the unit at its founding envelope
+    with an `:envelope_restore_failed` record, never a
+    silent revert and never a merge that could widen past
+    the record. The cohesion ceiling and kinds are
+    grant-derived and recomputed at every start; they are
+    never persisted, and the restore never consults them
+    (the parent path lawfully adopts above the ceiling).
+    Legacy children carry no namespace and none of this.
   - **Authorization.** `authorize/2` decides whether this unit
     may admit work, joining three legs: the parent leg
     (`Pipeline.evaluate/3` over the child's bound policies —
@@ -2518,6 +2639,7 @@ defmodule Cybernetic.VSM.Recursive.ChildS5 do
 
   alias Cybernetic.Audit.Log
   alias Cybernetic.Intelligence.Policy.Pipeline
+  alias Cybernetic.VSM.Node.Beliefs
   alias Cybernetic.VSM.Node.Worker
   alias Cybernetic.VSM.Recursive.ChildS3
   alias Cybernetic.VSM.Recursive.Supervisor, as: Recursive
@@ -2526,6 +2648,12 @@ defmodule Cybernetic.VSM.Recursive.ChildS5 do
   # them, from any proposer.
   @ceilings %{workers: 100, memory_mb: 2048}
   @bound_keys [:workers, :rate_limit, :memory_mb]
+
+  # The belief key the operative envelope persists under
+  # (Pedram-route step 5, spec §8 requirement 2): written
+  # through the Node.Beliefs seam at every adoption, read
+  # back at start.
+  @envelope_belief_key "s5:envelope"
 
   # Client API
 
@@ -2867,14 +2995,19 @@ defmodule Cybernetic.VSM.Recursive.ChildS5 do
 
     case validate_grant(grant) do
       :ok ->
+        child_id = Keyword.get(opts, :child_id)
+        namespace = Keyword.get(opts, :belief_namespace)
+        founding = envelope_for(grant)
+
         {:ok,
          %{
-           child_id: Keyword.get(opts, :child_id),
+           child_id: child_id,
            purpose: grant.purpose,
            policies: Map.get(grant, :policies) || [],
-           envelope: envelope_for(grant),
+           envelope: restore_envelope(child_id, founding, namespace),
            cohesion_ceiling: cohesion_ceiling_for(grant),
            cohesion_kinds: Map.get(grant, :cohesion_kinds),
+           belief_namespace: namespace,
            last_decision: nil,
            last_usage_mb: 0.0
          }}
@@ -2884,6 +3017,83 @@ defmodule Cybernetic.VSM.Recursive.ChildS5 do
         # start fails and no other organ of the child runs.
         {:stop, {:grant_refused, reason}}
     end
+  end
+
+  # Continuity (Pedram-route step 5, spec §8 requirement
+  # 2): a node child's operative envelope is restored from
+  # its belief namespace at start. The recorded envelope is
+  # adopted EXACTLY or not at all — a restore never merges,
+  # so it can never widen the unit past its last recorded
+  # envelope (the step's kill criterion). A record that
+  # fails validation, cannot be read, or is absent starts
+  # the unit at its founding envelope and says so in the
+  # audit record (`:envelope_restore_failed`); a silent
+  # revert is the one unacceptable outcome. Legacy children
+  # (no namespace) skip this entirely: the founding
+  # envelope is all they ever run under, bit-for-bit as
+  # before step 5.
+  defp restore_envelope(_child_id, founding, nil), do: founding
+
+  defp restore_envelope(child_id, founding, namespace) do
+    case Beliefs.read_ns(namespace, @envelope_belief_key) do
+      {:ok, recorded} ->
+        if valid_recorded_envelope?(recorded) do
+          Log.record(:envelope_restored, %{
+            child_id: child_id,
+            envelope: recorded,
+            founding_envelope: founding
+          })
+
+          recorded
+        else
+          Log.record(:envelope_restore_failed, %{
+            child_id: child_id,
+            reason: :invalid_recorded_envelope
+          })
+
+          founding
+        end
+
+      {:error, reason} ->
+        Log.record(:envelope_restore_failed, %{child_id: child_id, reason: reason})
+        founding
+    end
+  end
+
+  # A recorded envelope is restorable only in the exact
+  # shape an adoption could have produced: the three
+  # bounds (positive integers inside the constitutional
+  # ceilings), optionally a valid worker-kind allowance and
+  # a boolean tool-acquisition allowance, and nothing else.
+  # The cohesion ceiling is deliberately NOT consulted: the
+  # parent bargain path lawfully adopts envelopes above it
+  # (step 1), and such an envelope must restore as
+  # faithfully as any other.
+  defp valid_recorded_envelope?(recorded) when is_map(recorded) do
+    allowed = @bound_keys ++ [:worker_kinds, :tool_acquisition]
+
+    Enum.all?(Map.keys(recorded), &(&1 in allowed)) and
+      Enum.all?(@bound_keys, fn k ->
+        v = Map.get(recorded, k)
+        is_integer(v) and v > 0
+      end) and
+      recorded.workers <= @ceilings.workers and
+      recorded.memory_mb <= @ceilings.memory_mb and
+      valid_worker_kinds?(Map.get(recorded, :worker_kinds)) and
+      valid_tool_acquisition?(Map.get(recorded, :tool_acquisition))
+  end
+
+  defp valid_recorded_envelope?(_other), do: false
+
+  # Persist the envelope now in force (best-effort, like
+  # every belief write: beliefs are working memory, the
+  # audit record is canonical; a store that is down answers
+  # an error and the adoption stands).
+  defp persist_envelope(%{belief_namespace: nil}), do: :ok
+
+  defp persist_envelope(state) do
+    Beliefs.put_ns(state.belief_namespace, @envelope_belief_key, state.envelope)
+    :ok
   end
 
   @impl true
@@ -2990,7 +3200,12 @@ defmodule Cybernetic.VSM.Recursive.ChildS5 do
       restored: true
     })
 
-    {:reply, :ok, %{state | envelope: previous}}
+    # The reverted envelope is the one in force; it is also
+    # the one a restart must restore (step 5).
+    new_state = %{state | envelope: previous}
+    persist_envelope(new_state)
+
+    {:reply, :ok, new_state}
   end
 
   def handle_call({:authorize, snapshot}, _from, state) do
@@ -3168,7 +3383,13 @@ defmodule Cybernetic.VSM.Recursive.ChildS5 do
       Map.merge(%{child_id: state.child_id, envelope: merged}, extra)
     )
 
-    {:reply, {:ok, merged, state.envelope, state.child_id}, %{state | envelope: merged}}
+    # Every adoption is also the continuity write (step 5):
+    # the envelope now in force is the one a restart
+    # restores.
+    new_state = %{state | envelope: merged}
+    persist_envelope(new_state)
+
+    {:reply, {:ok, merged, state.envelope, state.child_id}, new_state}
   end
 
   defp refuse_amendment(state, proposed, reason) do

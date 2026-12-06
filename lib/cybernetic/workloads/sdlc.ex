@@ -242,10 +242,28 @@ defmodule Cybernetic.Workloads.SDLC do
     {:ok,
      %{
        config: config,
-       cycle: 0,
+       cycle: restored_cycle(config),
        seen: MapSet.new(),
        workers: worker_modules(config)
      }}
+  end
+
+  # Continuity (Pedram-route step 5): the cycle counter is
+  # governing state — it numbers the cycle records, the
+  # plans, and the improvement organ's scoring windows —
+  # so it resumes from the forecaster state the previous
+  # incarnation's workload persisted after every cycle
+  # (the same `"s4:state"` belief ChildS4 hydrates from).
+  # Without this, a restart renumbers the cycles while the
+  # forecaster's own numbering continues, and an open
+  # scoring window's due cycle silently recedes. A first
+  # incarnation finds no belief and starts at 0, exactly
+  # as before.
+  defp restored_cycle(config) do
+    case Beliefs.read(config, "s4:state") do
+      {:ok, %{cycle: cycle}} when is_integer(cycle) and cycle >= 0 -> cycle
+      _other -> 0
+    end
   end
 
   @impl Cybernetic.VSM.Node.Workload

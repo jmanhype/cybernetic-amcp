@@ -11,6 +11,14 @@ lists, SDLC_NODE_BUS, and the EMBEDDINGS_* settings -- never from a
 hardcoded picture of what a good run once looked like.
 
 Stdlib only, so the GitHub Actions runner's stock python3 runs it.
+
+Continuity (Pedram-route step 5): since the fleet's audit directory is
+carried across runs, the directory holds prior runs' records too. The
+workflow counts the restored entries before boot and passes the count
+as --min-seq; every leg below the audit_record leg grades only rows
+with a higher sequence number -- this run's own records. The audit
+record leg still reads the whole directory: a carried record is a
+healthy record.
 """
 
 from __future__ import annotations
@@ -42,6 +50,11 @@ def node_id_for(repo: str) -> str:
 def payload(row: dict[str, Any]) -> dict[str, Any]:
     value = row.get("payload")
     return value if isinstance(value, dict) else {}
+
+
+def row_seq(row: dict[str, Any]) -> int:
+    seq = row.get("seq")
+    return seq if isinstance(seq, int) else 0
 
 
 def rows_of_type(rows: list[dict[str, Any]], record_type: str) -> list[dict[str, Any]]:
@@ -400,6 +413,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--min-fleet-passes", type=int, default=1)
     parser.add_argument(
+        "--min-seq",
+        type=int,
+        default=0,
+        help=(
+            "Sequence floor for grading: rows with seq <= this value are a "
+            "prior run's restored records (step 5 continuity carry) and do "
+            "not count toward any leg except audit_record"
+        ),
+    )
+    parser.add_argument(
         "--require-bus-items",
         action="store_true",
         default=os.environ.get("FLEET_VERDICT_REQUIRE_BUS_ITEMS", "").lower()
@@ -430,6 +453,11 @@ def main(argv: Iterable[str] | None = None) -> int:
 
     audit_path = Path(args.audit)
     rows, audit_files, parse_errors = load_audit_rows(audit_path)
+    # Step 5: the directory may carry prior runs' records.
+    # Legs grade only this run's rows (seq above the floor
+    # the workflow counted before boot); audit_record reads
+    # the whole directory.
+    graded = [row for row in rows if row_seq(row) > args.min_seq]
     logs_text = ""
     if args.logs:
         logs_path = Path(args.logs)
@@ -464,19 +492,19 @@ def main(argv: Iterable[str] | None = None) -> int:
         )
         legs.extend(
             [
-                check_fleet_passes(rows, args.min_fleet_passes),
-                check_node_cycles(rows, fleet_repos),
+                check_fleet_passes(graded, args.min_fleet_passes),
+                check_node_cycles(graded, fleet_repos),
                 check_embeddings(
-                    rows,
+                    graded,
                     provider=args.embeddings_provider,
                     model=args.embeddings_model,
                     dimensions=dimensions,
                     api_key_present=args.embeddings_api_key_present,
                 ),
-                check_producing(rows, producing_repos),
-                check_tool_gate(rows, tool_repos),
+                check_producing(graded, producing_repos),
+                check_tool_gate(graded, tool_repos),
                 check_bus(
-                    rows,
+                    graded,
                     logs_text,
                     node_bus=args.node_bus,
                     fleet_repos=fleet_repos,
@@ -492,6 +520,9 @@ def main(argv: Iterable[str] | None = None) -> int:
     summary = {
         "verdict": "fail" if missing else "pass",
         "records_total": len(rows),
+        "records_this_run": len(graded),
+        "records_restored": len(rows) - len(graded),
+        "min_seq": args.min_seq,
         "parse_errors": parse_errors,
         "audit_files": [Path(path).name for path in audit_files],
         "legs": legs,

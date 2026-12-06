@@ -99,6 +99,26 @@ defmodule Cybernetic.VSM.Node.Beliefs do
     :exit, _ -> {:error, :belief_store_unavailable}
   end
 
+  @doc """
+  Remove the node's belief `key` (a tombstone in the
+  store). Used by the continuity paths when a piece of
+  persisted state is finally closed — a retired unit's
+  open improvement windows, for instance — so a later
+  respawn under the same id does not resurrect it.
+  """
+  @spec remove(Config.t(), atom() | String.t(), keyword()) :: :ok | {:error, term()}
+  def remove(%Config{} = config, key, opts \\ []) do
+    remove_ns(namespace(config), key, opts)
+  end
+
+  @doc "Namespace-level remove."
+  @spec remove_ns(String.t(), atom() | String.t(), keyword()) :: :ok | {:error, term()}
+  def remove_ns(namespace, key, opts \\ []) when is_binary(namespace) do
+    BeliefSet.remove(scoped_key(namespace, key), store_opts(opts))
+  catch
+    :exit, _ -> {:error, :belief_store_unavailable}
+  end
+
   @doc "Namespace-level read."
   @spec read_ns(String.t(), atom() | String.t(), keyword()) ::
           {:ok, term()} | {:error, term()}

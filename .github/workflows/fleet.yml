@@ -44,6 +44,13 @@ name: Standing Fleet
 # in the audit record. Cybernetic.Release.fleet_pass/1
 # remains the entry point for attached sessions and the
 # Stage 2 daemon.
+#
+# Step 5 (continuity) closed the episodic gap: the
+# fleet-priv directory — audit record plus the belief-state
+# snapshot the passes write — is carried across runs via
+# actions/cache, so a run boundary is no longer a memory
+# wipe; the verdict step grades only the current run's
+# records (the restored sequence count is its floor).
 
 on:
   schedule:
@@ -240,16 +247,56 @@ jobs:
             -e JWT_SECRET -e PASSWORD_SALT \
             $FLEET_IMAGE bin/cybernetic eval "Cybernetic.Release.migrate()"
 
+      - name: Restore the fleet continuity state (step 5)
+        # Pedram-route step 5 (Stage 1.5 of the deployment
+        # spec): the previous run's fleet-priv directory --
+        # the audit record plus the belief-state snapshot
+        # the fleet passes write -- is restored before the
+        # app boots, so node state survives the run
+        # boundary: envelopes, improvement windows and
+        # parameters, beliefs, and the audit sequence
+        # itself continue where the last run left them.
+        # The key is unique per run so every run saves its
+        # own end state; the restore-keys prefix pulls the
+        # most recent prior save. A cache miss is an honest
+        # cold start, visible in the new run's own records
+        # (:envelope_restore_failed with reason not_found,
+        # no :belief_state_restored).
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/fleet-priv
+          key: fleet-continuity-${{ github.run_id }}
+          restore-keys: |
+            fleet-continuity-
+
       - name: Prepare the audit directory
         # The audit log defaults to the CWD-relative
         # priv/audit; the app user (uid 1000) cannot create
         # directories under the image's /app. Bind-mount a
         # host directory owned by uid 1000 so the record
-        # lands on the runner and can be uploaded.
+        # lands on the runner and can be uploaded. The
+        # chown is recursive since step 5: a restored
+        # directory carries the prior run's files, and the
+        # app must be able to append to them.
         run: |
           echo "FLEET_PRIV=$RUNNER_TEMP/fleet-priv" >> "$GITHUB_ENV"
           mkdir -p $RUNNER_TEMP/fleet-priv
-          sudo chown 1000:1000 $RUNNER_TEMP/fleet-priv
+          sudo chown -R 1000:1000 $RUNNER_TEMP/fleet-priv
+
+      - name: Count the restored audit record (the verdict floor)
+        # The verdict step grades only THIS run's records:
+        # the audit sequence is continuous across the
+        # carry, so the restored head count is the floor.
+        # Counted after the chown, before boot. The pass
+        # count is captured for the same reason: the wait
+        # below must require three NEW passes, not three
+        # passes visible in the carried record.
+        run: |
+          count=$(find $RUNNER_TEMP/fleet-priv -name 'audit-*.jsonl' -exec cat {} + 2>/dev/null | wc -l)
+          echo "RESTORED_SEQ=$count" >> "$GITHUB_ENV"
+          passes=$(grep -r '"fleet_pass"' $RUNNER_TEMP/fleet-priv 2>/dev/null | wc -l)
+          echo "RESTORED_PASSES=$passes" >> "$GITHUB_ENV"
+          echo "audit entries restored from prior runs: $count (fleet_pass: $passes)"
 
       - name: Prepare the checkout and evidence directories
         # The producing node works a local tree and writes
@@ -322,17 +369,20 @@ jobs:
         # sized for three producing passes, not three
         # triage ones. The audit record on the host is the
         # evidence: wait until it holds three :fleet_pass
-        # entries.
+        # entries FROM THIS RUN (the record is carried
+        # across runs since step 5, so the restored passes
+        # are the floor, not the target).
         run: |
+          target=$(( ${RESTORED_PASSES:-0} + 3 ))
           for i in $(seq 1 80); do
             count=$(grep -r '"fleet_pass"' $FLEET_PRIV 2>/dev/null | wc -l)
-            echo "fleet_pass entries so far: $count"
-            if [ "$count" -ge 3 ]; then
-              echo "three passes recorded"; exit 0
+            echo "fleet_pass entries so far: $count (target $target)"
+            if [ "$count" -ge "$target" ]; then
+              echo "three new passes recorded"; exit 0
             fi
             sleep 15
           done
-          echo "fewer than three passes recorded in time"
+          echo "fewer than three new passes recorded in time"
           docker logs cybernetic-fleet | tail -50
           exit 1
 
@@ -370,7 +420,8 @@ jobs:
             --audit "$FLEET_PRIV" \
             --logs fleet-logs.txt \
             --output fleet-verdict.json \
-            --min-fleet-passes 3
+            --min-fleet-passes 3 \
+            --min-seq "${RESTORED_SEQ:-0}"
 
       - name: Upload the audit record
         if: always()

@@ -560,6 +560,16 @@ fleet_config =
 
 config :cybernetic, Cybernetic.VSM.Node.Fleet, fleet_config
 
+# Pedram-route step 5 (continuity): when a fleet is
+# configured, the belief store restores its cross-run
+# snapshot at boot and every fleet pass rewrites it — a
+# run boundary (Stage 1) or a daemon restart (Stage 2) is
+# no longer a memory wipe. With no fleet configured there
+# is nothing to carry and boot stays exactly as before.
+if fleet_repos != [] do
+  config :cybernetic, :continuity_restore, true
+end
+
 # Per-node AMQP bus (Track E): SDLC_NODE_BUS=amqp opts every
 # fleet node into the bus — each node gets its own work
 # queue and publishes its algedonic escalations over the
