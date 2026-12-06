@@ -5,7 +5,14 @@ defmodule Cybernetic.MCP.Tools.CodeAnalysisTool do
   Enables the VSM to:
   - Analyze code structure and complexity
   - Detect patterns and anti-patterns
-  - Generate code snippets
+  - Generate code with the configured LLM — `generate` delegates to
+    `Cybernetic.Workloads.SDLC.DefaultLLM`, the SDLC node's shipped
+    default brain, so the operation produces model-generated code
+    for a natural-language request
+  - Emit fixed boilerplate skeletons via `scaffold` — the four
+    canned templates that used to wear the `generate` label. Their
+    output is labeled `kind: :scaffold` and is never presented as
+    generated code (producing-S1 step 5; RESEARCH-SIX-QUESTIONS Q6)
   - Perform refactoring suggestions
   - Security vulnerability scanning
   """
@@ -14,11 +21,14 @@ defmodule Cybernetic.MCP.Tools.CodeAnalysisTool do
 
   require Logger
 
+  alias Cybernetic.Workloads.SDLC.DefaultLLM
+
   @tool_info %{
     name: "code_analysis",
-    version: "1.0.0",
-    description: "Code analysis and manipulation tool",
-    capabilities: ["analyze", "generate", "refactor", "security_scan"],
+    version: "2.0.0",
+    description:
+      "Code analysis and manipulation tool. generate produces model-generated code via the configured LLM; scaffold emits labeled fixed boilerplate templates.",
+    capabilities: ["analyze", "generate", "scaffold", "refactor", "security_scan"],
     requires_auth: false
   }
 
@@ -63,6 +73,13 @@ defmodule Cybernetic.MCP.Tools.CodeAnalysisTool do
   end
 
   def validate_params("generate", params) do
+    case Map.get(params, "request") do
+      request when is_binary(request) and request != "" -> :ok
+      _ -> {:error, "Missing required parameter: request"}
+    end
+  end
+
+  def validate_params("scaffold", params) do
     cond do
       not Map.has_key?(params, "template") ->
         {:error, "Missing required parameter: template"}
@@ -117,26 +134,88 @@ defmodule Cybernetic.MCP.Tools.CodeAnalysisTool do
   end
 
   defp perform_operation("generate", params, _context) do
+    request = params["request"]
+    context = Map.get(params, "context", %{})
+    language = Map.get(params, "language", "elixir")
+
+    # The thin front door: generation is delegated to the
+    # shipped default brain (step 4.5) — the System 4
+    # provider's generate/2 operation with :text
+    # extraction. A provider error propagates as the
+    # tool's error via execute/3; it is never dressed up
+    # as code, and there is no template fallback.
+    case DefaultLLM.generate(generation_prompt(request, context, language)) do
+      {:ok, code} ->
+        %{
+          code: code,
+          language: language,
+          kind: :generated,
+          line_count: count_lines(code)
+        }
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp generation_prompt(request, context, language) do
+    """
+    You are the code generation operation of the code_analysis
+    tool. Write the code requested below in #{language}.
+    Reply with the code only — no explanation, no analysis.
+
+    Request:
+    #{request}
+
+    Context:
+    #{inspect(context)}
+    """
+  end
+
+  defp perform_operation("scaffold", params, _context) do
     template = params["template"]
     context = params["context"]
     language = Map.get(params, "language", "elixir")
 
-    generated_code =
-      case template do
-        "genserver" -> generate_genserver(context, language)
-        "mcp_tool" -> generate_mcp_tool(context)
-        "supervisor" -> generate_supervisor(context, language)
-        "test" -> generate_test(context, language)
-        _ -> "# Template not found: #{template}"
-      end
-
-    %{
-      code: generated_code,
-      template: template,
-      language: language,
-      line_count: count_lines(generated_code)
-    }
+    with {:ok, code} <- emit_skeleton(template, context, language) do
+      %{
+        code: code,
+        template: template,
+        language: language,
+        kind: :scaffold,
+        line_count: count_lines(code)
+      }
+    end
   end
+
+  # The skeleton dispatch. The genserver/supervisor/test
+  # templates exist only as Elixir clauses — any other
+  # language is an honest error, not a crash — and an
+  # unknown template is an error, never a string of
+  # pseudo-code returned as a successful result.
+  defp emit_skeleton("genserver", context, "elixir"),
+    do: {:ok, generate_genserver(context, "elixir")}
+
+  defp emit_skeleton("genserver", _context, language),
+    do: {:error, {:unsupported_language, language}}
+
+  defp emit_skeleton("supervisor", context, "elixir"),
+    do: {:ok, generate_supervisor(context, "elixir")}
+
+  defp emit_skeleton("supervisor", _context, language),
+    do: {:error, {:unsupported_language, language}}
+
+  defp emit_skeleton("test", context, "elixir"),
+    do: {:ok, generate_test(context, "elixir")}
+
+  defp emit_skeleton("test", _context, language),
+    do: {:error, {:unsupported_language, language}}
+
+  defp emit_skeleton("mcp_tool", context, _language),
+    do: {:ok, generate_mcp_tool(context)}
+
+  defp emit_skeleton(template, _context, _language),
+    do: {:error, {:unknown_template, template}}
 
   defp perform_operation("refactor", params, _context) do
     code = params["code"]
@@ -297,7 +376,7 @@ defmodule Cybernetic.MCP.Tools.CodeAnalysisTool do
 
   defp detect_anti_patterns(_code, _language), do: []
 
-  # ========== CODE GENERATION ==========
+  # ========== CODE SKELETONS (SCAFFOLDING) ==========
 
   defp generate_genserver(context, "elixir") do
     name = Map.get(context, "name", "MyServer")

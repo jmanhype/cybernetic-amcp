@@ -31,7 +31,22 @@ defmodule Cybernetic.Integrations.OhMyOpencode.MCPProvider do
     "code_analysis.generate" => %{
       tool: CodeAnalysisTool,
       operation: "generate",
-      description: "Generate code from a template.",
+      description:
+        "Generate code with the configured LLM (the System 4 provider pipeline, via the SDLC DefaultLLM) from a natural-language request. The result is model-generated code.",
+      requires_auth?: false,
+      input_schema: %{
+        request:
+          {:required, :string,
+           description: "Natural-language description of the code to generate."},
+        context: {:map, description: "Optional context map rendered into the prompt."},
+        language: {:string, description: "Optional language hint (default: elixir)."}
+      }
+    },
+    "code_analysis.scaffold" => %{
+      tool: CodeAnalysisTool,
+      operation: "scaffold",
+      description:
+        "Emit a fixed boilerplate skeleton (genserver, mcp_tool, supervisor, test) with name interpolation. This is scaffolding, not generated code: the output is a canned template, labeled kind: :scaffold. Unknown templates and non-Elixir languages are errors.",
       requires_auth?: false,
       input_schema: %{
         template:
