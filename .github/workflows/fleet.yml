@@ -8,16 +8,20 @@ name: Standing Fleet
 # API, and uploads the audit record as an artifact for
 # review.
 #
-# Two nodes ride the cadence: this repo's own queue
-# (triage only, as Stage 1 shipped) and the producing-S1
-# sandbox repo, whose node is granted the producing kinds
-# (reviewer/tester/coder) and works a host-prepared
-# checkout of it. The deliverable stays patch + evidence;
-# nothing here opens a pull request. Both nodes ride the
-# per-node AMQP bus (SDLC_NODE_BUS=amqp), and the sandbox
-# node alone holds the tool-acquisition grant
+# Three nodes ride the cadence: this repo's own queue
+# (triage only, as Stage 1 shipped), the producing-S1
+# sandbox repo, and recastroom-studio — the first real
+# repo graduated to producing (Jay's ruling, 2026-12-06,
+# on Pedram Step 5's completion). The producing nodes are
+# granted the producing kinds (reviewer/tester/coder) and
+# work host-prepared checkouts of their repos. The
+# deliverable stays patch + evidence; nothing here opens
+# a pull request. All nodes ride the per-node AMQP bus
+# (SDLC_NODE_BUS=amqp), and the sandbox node alone holds
+# the tool-acquisition grant
 # (SDLC_FLEET_TOOL_ACQUISITION_REPOS — Jay's named
-# decision, 2026-12-06, dogfood gap G2). The Craft Anything
+# decision, 2026-12-06, dogfood gap G2; the grant does
+# not extend to the graduated repo). The Craft Anything
 # CLI is provisioned alongside (pinned release, checksum
 # verified, bind-mounted) so a coder item carrying a
 # `study:` hint gets a real Craft study in this
@@ -116,8 +120,8 @@ jobs:
       CYBERNETIC_HMAC_SECRET: ci-smoke-hmac-secret
       JWT_SECRET: ci-smoke-jwt-secret-0123456789abcdef
       PASSWORD_SALT: fleet-run-password-salt-0123456789abcdef
-      SDLC_FLEET_REPOS: jmanhype/cybernetic-amcp,jmanhype/amcp-s1-proof-sandbox
-      SDLC_FLEET_PRODUCING_REPOS: jmanhype/amcp-s1-proof-sandbox
+      SDLC_FLEET_REPOS: jmanhype/cybernetic-amcp,jmanhype/amcp-s1-proof-sandbox,jmanhype/recastroom-studio
+      SDLC_FLEET_PRODUCING_REPOS: jmanhype/amcp-s1-proof-sandbox,jmanhype/recastroom-studio
       SDLC_FLEET_CHECKOUT_DIR: /fleet/checkouts
       SDLC_FLEET_EVIDENCE_DIR: /fleet/evidence
       OPENAI_API_KEY: ${{ secrets.ZAI_API_KEY }}
@@ -325,6 +329,13 @@ jobs:
           token: ${{ secrets.FLEET_GITHUB_TOKEN }}
           path: fleet-checkouts/amcp-s1-proof-sandbox
 
+      - name: Check out recastroom-studio (the graduated node's tree)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: jmanhype/recastroom-studio
+          token: ${{ secrets.FLEET_GITHUB_TOKEN }}
+          path: fleet-checkouts/recastroom-studio
+
       - name: Hand the checkout to the app user
         run: sudo chown -R 1000:1000 $FLEET_CHECKOUTS
 
@@ -413,7 +424,7 @@ jobs:
 
       # The verdict step needs the checker script from this
       # repo; the workflow otherwise checks out only the
-      # sandbox repo (for the producing node's tree).
+      # producing nodes' trees.
       - name: Check out this repo (for the fleet verdict checker)
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
