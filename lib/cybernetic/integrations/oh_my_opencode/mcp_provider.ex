@@ -11,7 +11,7 @@ defmodule Cybernetic.Integrations.OhMyOpencode.MCPProvider do
     version: "0.1.0",
     capabilities: [:tools]
 
-  alias Cybernetic.MCP.Tools.{CodeAnalysisTool, DatabaseTool}
+  alias Cybernetic.MCP.Tools.{CodeAnalysisTool, DatabaseTool, EOSBoardTool}
   alias Anubis.Server.Response
   alias Cybernetic.VSM.System3.RateLimiter
 
@@ -121,6 +121,101 @@ defmodule Cybernetic.Integrations.OhMyOpencode.MCPProvider do
       input_schema: %{
         table: {:required, :string, description: "Table name."},
         metrics: {:required, {:list, :string}, description: "List of metric names."}
+      }
+    },
+    "eos_board.ready" => %{
+      tool: EOSBoardTool,
+      operation: "ready",
+      description:
+        "Read an EOS epic's ready queue (epic.py ready): the cards whose dependencies are satisfied and that no agent currently holds. EOS is the target repo's own board (AGPL-3.0), driven strictly as an external CLI — no EOS code runs in this process.",
+      requires_auth?: false,
+      input_schema: %{
+        repo_path:
+          {:required, :string, description: "Path to the EOS-carrying repo (server-local)."},
+        epic:
+          {:required, :string,
+           description: "Repo-relative epic folder (e.g. specs/EPIC_001_SDL)."}
+      }
+    },
+    "eos_board.stale" => %{
+      tool: EOSBoardTool,
+      operation: "stale",
+      description:
+        "Run the EOS stale-evidence scan (epic.py stale --strict) over the whole repo: claims and cards whose hash-bound evidence no longer matches. Stale verdicts are surfaced verbatim and are never bypassed by this surface.",
+      requires_auth?: false,
+      input_schema: %{
+        repo_path:
+          {:required, :string, description: "Path to the EOS-carrying repo (server-local)."}
+      }
+    },
+    "eos_board.inbox" => %{
+      tool: EOSBoardTool,
+      operation: "inbox",
+      description:
+        "Read an EOS epic's Owner Inbox state (_eos/OWNER_INBOX.md): pending directive count and entries. Read-only here — directives are acknowledged by the owner through EOS itself, never through this surface.",
+      requires_auth?: false,
+      input_schema: %{
+        repo_path:
+          {:required, :string, description: "Path to the EOS-carrying repo (server-local)."},
+        epic:
+          {:required, :string,
+           description: "Repo-relative epic folder (e.g. specs/EPIC_001_SDL)."}
+      }
+    },
+    "eos_board.claim" => %{
+      tool: EOSBoardTool,
+      operation: "claim",
+      description:
+        "Claim an EOS card under an owns_paths reservation (epic.py claim). A pending Owner Inbox directive blocks claims board-side; the refusal is returned verbatim. Requires authorization.",
+      requires_auth?: true,
+      input_schema: %{
+        repo_path:
+          {:required, :string, description: "Path to the EOS-carrying repo (server-local)."},
+        epic:
+          {:required, :string,
+           description: "Repo-relative epic folder (e.g. specs/EPIC_001_SDL)."},
+        card_id: {:required, :string, description: "Card id to claim (e.g. S1-01)."},
+        agent: {:required, :string, description: "Claiming agent identity."},
+        owns_paths:
+          {{:list, :string},
+           description:
+             "Path prefixes the claim reserves (unioned with the card's own owns_paths)."}
+      }
+    },
+    "eos_board.release" => %{
+      tool: EOSBoardTool,
+      operation: "release",
+      description:
+        "Release an EOS card claim at a lifecycle status (todo, done, blocked, deferred) with a note (epic.py release). Requires authorization.",
+      requires_auth?: true,
+      input_schema: %{
+        repo_path:
+          {:required, :string, description: "Path to the EOS-carrying repo (server-local)."},
+        epic:
+          {:required, :string,
+           description: "Repo-relative epic folder (e.g. specs/EPIC_001_SDL)."},
+        card_id: {:required, :string, description: "Card id to release (e.g. S1-01)."},
+        agent: {:required, :string, description: "Releasing agent identity (the claim holder)."},
+        status:
+          {:required, {:enum, ["todo", "done", "blocked", "deferred"]},
+           description: "Lifecycle status to release at."},
+        note: {:string, description: "Release note recorded on the card."}
+      }
+    },
+    "eos_board.reserve" => %{
+      tool: EOSBoardTool,
+      operation: "reserve",
+      description:
+        "Reserve the next card id in an EOS epic stage (epic.py board reserve card) so parallel agents never mint colliding ids. Requires authorization.",
+      requires_auth?: true,
+      input_schema: %{
+        repo_path:
+          {:required, :string, description: "Path to the EOS-carrying repo (server-local)."},
+        epic:
+          {:required, :string,
+           description: "Repo-relative epic folder (e.g. specs/EPIC_001_SDL)."},
+        stage: {:required, :string, description: "Stage prefix to reserve in (e.g. S1)."},
+        agent: {:required, :string, description: "Reserving agent identity."}
       }
     }
   }
