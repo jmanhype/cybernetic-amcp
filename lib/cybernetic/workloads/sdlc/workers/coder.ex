@@ -24,6 +24,21 @@ defmodule Cybernetic.Workloads.SDLC.Workers.Coder do
   the step-2.5 seam (`"code:<item_id>"`) — the workload's
   gate step then supersedes that belief with the gated
   state once the 5-gate verdict lands.
+
+  EOS claim-before-edit (post-build directive 2): when
+  the work item is linked to a card on the target repo's
+  own EOS board (`:eos_card` on the item, an `:eos`
+  target config), the worker claims the card — under the
+  mandate's scope paths as the ownership reservation —
+  BEFORE the executor runs, and the artifact carries the
+  claim (`:eos_claim`) so the gate step can complete the
+  card with hash-bound evidence. A refused claim aborts
+  the work: editing without the reservation is exactly
+  what the board exists to prevent. An executor failure
+  after a successful claim releases the card back to
+  todo. EOS stays environment: the claim is
+  coordination, never authority — the mandate and the
+  ChildS3 seam govern whether this worker runs at all.
   """
   @behaviour Cybernetic.VSM.Node.Worker
 
@@ -32,6 +47,7 @@ defmodule Cybernetic.Workloads.SDLC.Workers.Coder do
   alias Cybernetic.VSM.Node.Beliefs
   alias Cybernetic.VSM.Node.Config
   alias Cybernetic.VSM.Node.Mandate
+  alias Cybernetic.Workloads.SDLC.EOS
   alias Cybernetic.Workloads.SDLC.Executors.GLMExecutor
 
   @impl true
@@ -41,15 +57,18 @@ defmodule Cybernetic.Workloads.SDLC.Workers.Coder do
   @spec run(Mandate.t(), map()) :: {:ok, map()} | {:error, term()}
   def run(%Mandate{} = mandate, %{config: %Config{} = config} = ctx) do
     with {:ok, repo_path} <- repo_path(ctx),
-         {:ok, result} <- dispatch(ctx, mandate, repo_path, ctx[:item] || %{}) do
-      artifact = %{
-        item_id: mandate.item_id,
-        kind: :patch,
-        patch: result.patch,
-        files_changed: result.files_changed,
-        turns: result.turns,
-        executor_status: result.status
-      }
+         {:ok, claim} <- maybe_claim(ctx, config, mandate, repo_path),
+         {:ok, result} <- dispatch_guarded(ctx, config, mandate, repo_path, claim) do
+      artifact =
+        %{
+          item_id: mandate.item_id,
+          kind: :patch,
+          patch: result.patch,
+          files_changed: result.files_changed,
+          turns: result.turns,
+          executor_status: result.status
+        }
+        |> put_claim(claim)
 
       Log.record(:s1_patch_proposed, %{
         node_id: config.node_id,
@@ -105,6 +124,110 @@ defmodule Cybernetic.Workloads.SDLC.Workers.Coder do
       path when is_binary(path) -> {:ok, path}
       _ -> {:error, :no_repo_path}
     end
+  end
+
+  # --- EOS claim-before-edit (directive 2) ------------
+
+  # Claims the item's board card when the item is
+  # board-linked and the target carries an EOS config;
+  # otherwise there is nothing to claim and the work
+  # proceeds exactly as before the adapter existed.
+  defp maybe_claim(ctx, config, mandate, repo_path) do
+    item = ctx[:item] || %{}
+    eos = ctx[:eos]
+    card = item[:eos_card]
+
+    if is_binary(card) and is_map(eos) and is_binary(eos[:epic]) and
+         EOS.available?(repo_path) do
+      agent = eos[:agent] || default_agent(config)
+      attempt_claim(ctx, config, mandate, repo_path, eos.epic, card, agent)
+    else
+      {:ok, nil}
+    end
+  end
+
+  defp attempt_claim(ctx, config, mandate, repo_path, epic, card, agent) do
+    result = EOS.claim(repo_path, epic, card, agent, mandate.scope.paths, eos_opts(ctx))
+
+    case result do
+      :ok ->
+        record_claim(config, mandate, card, :claimed, agent: agent)
+        {:ok, %{card_id: card, epic: epic, agent: agent}}
+
+      {:error, {:claim_refused, output}} ->
+        record_claim(config, mandate, card, :refused, reason: output)
+        {:error, {:eos_claim_refused, output}}
+
+      {:error, reason} ->
+        record_claim(config, mandate, card, :error, reason: inspect(reason))
+        {:error, {:eos_claim_failed, reason}}
+    end
+  end
+
+  defp record_claim(config, mandate, card, outcome, extra) do
+    payload =
+      Map.merge(
+        %{
+          node_id: config.node_id,
+          repo: Map.get(config.target, :repo),
+          item_id: mandate.item_id,
+          card_id: card,
+          outcome: outcome
+        },
+        Map.new(extra)
+      )
+
+    Log.record(:s1_eos_claim, payload)
+  end
+
+  # Runs the executor; on failure with a live claim,
+  # releases the card back to todo first — the board
+  # must never be left holding a claim nobody is
+  # working under.
+  defp dispatch_guarded(ctx, config, mandate, repo_path, claim) do
+    case dispatch(ctx, mandate, repo_path, ctx[:item] || %{}) do
+      {:ok, result} ->
+        {:ok, result}
+
+      {:error, reason} = error ->
+        if claim, do: release_after_failure(ctx, config, mandate, repo_path, claim, reason)
+        error
+    end
+  end
+
+  defp release_after_failure(ctx, config, mandate, repo_path, claim, reason) do
+    result =
+      EOS.release(
+        repo_path,
+        claim.epic,
+        claim.card_id,
+        claim.agent,
+        "todo",
+        "executor failed: #{inspect(reason)}",
+        eos_opts(ctx)
+      )
+
+    Log.record(:s1_eos_release, %{
+      node_id: config.node_id,
+      repo: Map.get(config.target, :repo),
+      item_id: mandate.item_id,
+      card_id: claim.card_id,
+      status: "todo",
+      outcome: if(match?(:ok, result), do: :released, else: :release_failed)
+    })
+
+    :ok
+  end
+
+  defp put_claim(artifact, nil), do: artifact
+  defp put_claim(artifact, claim), do: Map.put(artifact, :eos_claim, claim)
+
+  defp default_agent(%Config{node_id: node_id}) do
+    "amcp-" <> String.replace(node_id, "/", "-")
+  end
+
+  defp eos_opts(ctx) do
+    if runner = ctx[:eos_runner], do: [runner: runner], else: []
   end
 
   defp dispatch(ctx, mandate, repo_path, item) do
