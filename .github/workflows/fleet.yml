@@ -122,8 +122,12 @@ jobs:
       # var for the Craft bridge's command — without it
       # the bridge looks for the dev host's path, finds
       # nothing, and coder study steps record themselves
-      # unavailable.
-      CRAFT_ANYTHING_CLI: /opt/craft/craft-anything-0.6.0-linux-x86_64/bin/craft-anything-cli
+      # unavailable. The path is the install step's glibc
+      # wrapper, not the raw binary: the binary is
+      # glibc-linked and the fleet image is Alpine
+      # (musl), so the raw binary dies at boot (see the
+      # install step's comment).
+      CRAFT_ANYTHING_CLI: /opt/craft/craft-anything-cli
 
     steps:
       # No GHCR login: the package is public (verified
@@ -156,6 +160,27 @@ jobs:
           grep -E "craft-anything-0\.6\.0-linux-x86_64\.tar\.gz$" SHA256SUMS.txt | sha256sum -c -
           tar --no-same-owner -xzf craft-anything-0.6.0-linux-x86_64.tar.gz
           test -x craft-anything-0.6.0-linux-x86_64/bin/craft-anything-cli
+          # glibc shim: the release binary is dynamically
+          # linked against glibc (interpreter
+          # /lib64/ld-linux-x86-64.so.2), and the fleet
+          # image is Alpine (musl) — the raw binary exits
+          # with status 2 at boot there (fleet run
+          # 47624841900). Stage the runner's own glibc
+          # loader + the libraries the binary needs next
+          # to the install; the boot step mounts them at
+          # /lib64 (the ELF's interpreter path, which also
+          # covers the sibling craft-anything binary), and
+          # the wrapper below puts them on LD_LIBRARY_PATH
+          # for the Craft process tree only — the app's
+          # own environment stays musl-clean.
+          mkdir -p glibc
+          cp -L /lib64/ld-linux-x86-64.so.2 glibc/
+          cp -L /lib/x86_64-linux-gnu/libc.so.6 /lib/x86_64-linux-gnu/libm.so.6 /lib/x86_64-linux-gnu/libgcc_s.so.1 glibc/
+          printf '%s\n' '#!/bin/sh' \
+            'export LD_LIBRARY_PATH=/lib64' \
+            'exec /opt/craft/craft-anything-0.6.0-linux-x86_64/bin/craft-anything-cli "$@"' \
+            > craft-anything-cli
+          chmod +x craft-anything-cli
 
       - name: Create the cybernetic role
         run: |
@@ -214,6 +239,7 @@ jobs:
             -v $FLEET_CHECKOUTS:/fleet/checkouts:ro \
             -v $FLEET_EVIDENCE:/fleet/evidence \
             -v $FLEET_CRAFT:/opt/craft:ro \
+            -v $FLEET_CRAFT/glibc:/lib64:ro \
             -e CRAFT_ANYTHING_CLI \
             -e RELEASE_DISTRIBUTION=none \
             -e DATABASE_URL -e AMQP_URL -e REDIS_URL \
