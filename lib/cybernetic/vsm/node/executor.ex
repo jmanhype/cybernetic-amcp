@@ -17,11 +17,15 @@ defmodule Cybernetic.VSM.Node.Executor do
   the loop in-process and is built to run inside a GitHub
   Actions job — a job is the session: it can clone, it has
   Docker, it costs nothing beyond the plan, and the Stage
-  1 fleet already proves this repo's nodes run there. A
-  future implementation that dispatches a separate
-  workflow (or another host) changes nothing above this
-  seam: the mandate, the gates, and the evidence record
-  are identical.
+  1 fleet already proves this repo's nodes run there. The
+  second (`Cybernetic.Workloads.SDLC.Executors.OpencodeExecutor`,
+  track C) drives the external oh-my-opencode harness as
+  a process in the same isolated-copy discipline. Which
+  one runs is the mandate's per-task choice
+  (`mandate.executor`); an implementation that dispatches
+  a separate workflow (or another host) changes nothing
+  above this seam: the mandate, the gates, and the
+  evidence record are identical.
 
   An executor never judges its own output: the patch it
   returns is a *candidate*, gated by
@@ -36,7 +40,10 @@ defmodule Cybernetic.VSM.Node.Executor do
           required(:repo_path) => String.t(),
           required(:item) => map(),
           optional(:llm) => (String.t() -> {:ok, String.t()} | {:error, term()}),
-          optional(:work_root) => String.t()
+          optional(:work_root) => String.t(),
+          optional(:opencode_runner) => (map() ->
+                                           {:ok, %{exit_status: integer(), output: String.t()}}
+                                           | {:error, term()})
         }
 
   @type result :: %{

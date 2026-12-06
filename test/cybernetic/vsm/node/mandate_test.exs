@@ -115,4 +115,21 @@ defmodule Cybernetic.VSM.Node.MandateTest do
     mandate = %Mandate{node_id: "n", item_id: "i", kind: :nope}
     assert {:error, {:invalid_mandate, :invalid_kind}} = Mandate.validate(mandate)
   end
+
+  test "the executor defaults to :glm — every pre-seam mandate is unchanged" do
+    assert {:ok, mandate} = Mandate.new(valid_attrs(%{kind: :coder}))
+    assert mandate.executor == :glm
+    assert Mandate.to_audit(mandate).executor == :glm
+  end
+
+  test "a mandate may name the opencode executor (track C)" do
+    assert {:ok, mandate} = Mandate.new(valid_attrs(%{kind: :coder, executor: :opencode}))
+    assert mandate.executor == :opencode
+    assert Mandate.to_audit(mandate).executor == :opencode
+  end
+
+  test "an unknown executor name is refused, never defaulted" do
+    assert {:error, {:invalid_mandate, :invalid_executor}} =
+             Mandate.new(valid_attrs(%{kind: :coder, executor: :destroyer}))
+  end
 end

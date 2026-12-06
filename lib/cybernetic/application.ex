@@ -162,8 +162,16 @@ defmodule Cybernetic.Application do
                cluster_children,
                # Phoenix Edge Gateway Endpoint
                Cybernetic.Edge.Gateway.Endpoint,
-               # oh-my-opencode MCP server (mounted at /mcp)
-               {Cybernetic.Integrations.OhMyOpencode.MCPProvider, transport: :streamable_http},
+               # oh-my-opencode MCP server (mounted at /mcp).
+               # `start: true` is load-bearing (track C audit):
+               # without it the Anubis supervisor only stores
+               # its session config when PHX_SERVER /
+               # ANUBIS_MCP_SERVER is set in the environment —
+               # nothing in the shipped image sets either, so
+               # /mcp answered every request with a 500 while
+               # the rest of the app booted healthy.
+               {Cybernetic.Integrations.OhMyOpencode.MCPProvider,
+                transport: {:streamable_http, start: true}},
                # Core Security
                Cybernetic.Core.Security.NonceBloom,
                # CRDT Graph

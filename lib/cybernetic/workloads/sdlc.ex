@@ -631,9 +631,10 @@ defmodule Cybernetic.Workloads.SDLC do
   # A feed-noticed item is inferred work (the observe rung):
   # the node noticed it itself; no human assigned it. An
   # item may carry its own `:acceptance` / `:scope` /
-  # `:base_ref` / `:strength` hints (operator- or
-  # feed-authored task data), which ride into the mandate.
-  # The mandate's budget defaults to the program caps.
+  # `:base_ref` / `:strength` / `:executor` hints (operator-
+  # or feed-authored task data), which ride into the
+  # mandate. The mandate's budget defaults to the program
+  # caps; its executor defaults to `:glm`.
   defp build_mandate(config, item) do
     Mandate.new(%{
       node_id: config.node_id,
@@ -643,7 +644,8 @@ defmodule Cybernetic.Workloads.SDLC do
       base_ref: item[:base_ref],
       scope: item[:scope] || %{paths: [], max_files: nil},
       acceptance: item[:acceptance] || %{tests: [], commands: []},
-      strength: item[:strength] || :inferred
+      strength: item[:strength] || :inferred,
+      executor: item[:executor] || :glm
     })
   end
 
@@ -675,6 +677,7 @@ defmodule Cybernetic.Workloads.SDLC do
           db_lookup: Map.get(state.config.target, :db_lookup),
           executor: Map.get(state.config.target, :executor),
           craft_invoker: Map.get(state.config.target, :craft_invoker),
+          opencode_runner: Map.get(state.config.target, :opencode_runner),
           eos: Map.get(state.config.target, :eos),
           eos_runner: Map.get(state.config.target, :eos_runner),
           belief_opts: Map.get(state.config.target, :belief_opts, [])

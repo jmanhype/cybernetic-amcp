@@ -11,7 +11,12 @@ defmodule Cybernetic.VSM.Node.Mandate do
   the acceptance checks its output must pass, its strength
   (`:explicit` — a human created or assigned the task;
   `:inferred` — the node noticed the work itself, the
-  observe-rung default), and its budget.
+  observe-rung default), its budget, and — for `:coder`
+  tasks — which executor's hands do the work (`:executor`;
+  `:glm` by default, `:opencode` for the oh-my-opencode
+  harness, track C). The executor is a per-task choice,
+  not a node property: the same node may run one task
+  through each.
 
   Budgets are capped by the program ceilings settled in
   RESEARCH-SIX-QUESTIONS.md (Q5): 40 turns, 2M tokens,
@@ -38,6 +43,11 @@ defmodule Cybernetic.VSM.Node.Mandate do
     max_cost_cents: 100
   }
 
+  # The closed executor vocabulary for `:coder` tasks:
+  # a mandate names one of these, never a module — queue
+  # text and task data cannot mint executors.
+  @executors [:glm, :opencode]
+
   @enforce_keys [:node_id, :item_id, :kind]
   defstruct [
     :node_id,
@@ -49,7 +59,8 @@ defmodule Cybernetic.VSM.Node.Mandate do
     scope: %{paths: [], max_files: nil},
     acceptance: %{tests: [], commands: []},
     strength: :inferred,
-    budget: @caps
+    budget: @caps,
+    executor: :glm
   ]
 
   @type t :: %__MODULE__{
@@ -66,6 +77,7 @@ defmodule Cybernetic.VSM.Node.Mandate do
             optional(:db_checks) => [String.t()]
           },
           strength: :explicit | :inferred,
+          executor: :glm | :opencode,
           budget: %{
             max_turns: pos_integer(),
             max_tokens: pos_integer(),
@@ -116,9 +128,19 @@ defmodule Cybernetic.VSM.Node.Mandate do
         {:error, {:invalid_mandate, :budget_exceeds_caps}}
 
       true ->
-        {:ok, mandate}
+        validate_executor(mandate)
     end
   end
+
+  # Checked last so the error precedence of every
+  # pre-existing refusal is unchanged: a mandate that
+  # fails an older check reports that check, exactly as
+  # before the executor field existed.
+  defp validate_executor(%__MODULE__{executor: executor} = mandate)
+       when executor in @executors,
+       do: {:ok, mandate}
+
+  defp validate_executor(_mandate), do: {:error, {:invalid_mandate, :invalid_executor}}
 
   @doc """
   Render the mandate for the audit log: the identity,
@@ -143,6 +165,7 @@ defmodule Cybernetic.VSM.Node.Mandate do
         db_checks: Map.get(mandate.acceptance, :db_checks, [])
       },
       strength: mandate.strength,
+      executor: mandate.executor,
       policy_version: json_safe(mandate.policy_version),
       budget: mandate.budget
     }

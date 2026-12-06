@@ -141,6 +141,29 @@ defmodule Cybernetic.Workloads.SDLC.GitHubFeedTest do
     assert item.strength == :explicit
   end
 
+  test "snapshot parses an executor hint — the task names its hands (track C)" do
+    body = """
+    Fix it with the other harness.
+
+    <!-- s1-proof
+    work: coder
+    executor: opencode
+    -->
+    """
+
+    assert {:ok, %{items: [item]}} = GitHubFeed.snapshot([issue(8, body)], @rate)
+    assert item.work == :coder
+    assert item.executor == :opencode
+  end
+
+  test "snapshot ignores an unknown executor value — queue text never mints executors" do
+    body = "Hi.\n\n<!-- s1-proof\nwork: coder\nexecutor: destroyer\n-->\n"
+
+    assert {:ok, %{items: [item]}} = GitHubFeed.snapshot([issue(9, body)], @rate)
+    assert item.work == :coder
+    refute Map.has_key?(item, :executor)
+  end
+
   defp issue(number, body) do
     %{
       "number" => number,
