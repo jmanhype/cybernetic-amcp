@@ -201,6 +201,18 @@ config :cybernetic, :opencode,
 #   config :cybernetic, :embeddings, provider: :openai, dimensions: 1536
 # `dimensions` must match the provider model's output; it sizes the
 # HNSW index started by the application.
+#
+# Environments without Ollama (e.g. the fleet container) select a
+# provider at runtime instead: config/runtime.exs reads
+# EMBEDDINGS_PROVIDER (:ollama | :openai | :openai_http),
+# EMBEDDINGS_MODEL, and EMBEDDINGS_DIMENSIONS. The :openai_http
+# provider (Cybernetic.Intelligence.Embeddings.OpenAICompatible)
+# talks to any OpenAI-shaped embeddings endpoint with its own
+# EMBEDDINGS_BASE_URL / EMBEDDINGS_PATH / EMBEDDINGS_API_KEY, so the
+# embeddings endpoint can differ from the chat endpoint — the z.ai
+# chat account serves no embedding models, while Google's Gemini
+# OpenAI-compatibility endpoint serves gemini-embedding-001 at
+# 768 dimensions (both verified 2026-12-05).
 config :cybernetic, :embeddings, provider: :ollama, dimensions: 768
 
 # Import environment specific config
