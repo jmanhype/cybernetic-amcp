@@ -31,7 +31,8 @@ defmodule Cybernetic.Integrations.OhMyOpencode.MCPProvider do
     "code_analysis.generate" => %{
       tool: CodeAnalysisTool,
       operation: "generate",
-      description: "Generate code from a template.",
+      description:
+        "Emit a code skeleton from a fixed template (scaffolding; no model is called).",
       requires_auth?: false,
       input_schema: %{
         template:

@@ -5,7 +5,10 @@ defmodule Cybernetic.MCP.Tools.CodeAnalysisTool do
   Enables the VSM to:
   - Analyze code structure and complexity
   - Detect patterns and anti-patterns
-  - Generate code snippets
+  - Emit code skeletons from fixed templates (the `generate`
+    operation — scaffolding only; no model is called. Real
+    code production lives in the SDLC `:coder` worker kind,
+    which runs through the governance seam)
   - Perform refactoring suggestions
   - Security vulnerability scanning
   """
@@ -121,22 +124,45 @@ defmodule Cybernetic.MCP.Tools.CodeAnalysisTool do
     context = params["context"]
     language = Map.get(params, "language", "elixir")
 
-    generated_code =
-      case template do
-        "genserver" -> generate_genserver(context, language)
-        "mcp_tool" -> generate_mcp_tool(context)
-        "supervisor" -> generate_supervisor(context, language)
-        "test" -> generate_test(context, language)
-        _ -> "# Template not found: #{template}"
-      end
-
-    %{
-      code: generated_code,
-      template: template,
-      language: language,
-      line_count: count_lines(generated_code)
-    }
+    with {:ok, code} <- emit_skeleton(template, context, language) do
+      %{
+        code: code,
+        template: template,
+        language: language,
+        kind: :scaffold,
+        line_count: count_lines(code)
+      }
+    end
   end
+
+  # The skeleton dispatch. The genserver/supervisor/test
+  # templates exist only as Elixir clauses — any other
+  # language is an honest error, not a crash — and an
+  # unknown template is an error, never a string of
+  # pseudo-code returned as a successful result.
+  defp emit_skeleton("genserver", context, "elixir"),
+    do: {:ok, generate_genserver(context, "elixir")}
+
+  defp emit_skeleton("genserver", _context, language),
+    do: {:error, {:unsupported_language, language}}
+
+  defp emit_skeleton("supervisor", context, "elixir"),
+    do: {:ok, generate_supervisor(context, "elixir")}
+
+  defp emit_skeleton("supervisor", _context, language),
+    do: {:error, {:unsupported_language, language}}
+
+  defp emit_skeleton("test", context, "elixir"),
+    do: {:ok, generate_test(context, "elixir")}
+
+  defp emit_skeleton("test", _context, language),
+    do: {:error, {:unsupported_language, language}}
+
+  defp emit_skeleton("mcp_tool", context, _language),
+    do: {:ok, generate_mcp_tool(context)}
+
+  defp emit_skeleton(template, _context, _language),
+    do: {:error, {:unknown_template, template}}
 
   defp perform_operation("refactor", params, _context) do
     code = params["code"]
@@ -297,7 +323,7 @@ defmodule Cybernetic.MCP.Tools.CodeAnalysisTool do
 
   defp detect_anti_patterns(_code, _language), do: []
 
-  # ========== CODE GENERATION ==========
+  # ========== CODE SKELETONS (SCAFFOLDING) ==========
 
   defp generate_genserver(context, "elixir") do
     name = Map.get(context, "name", "MyServer")

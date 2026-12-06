@@ -190,6 +190,38 @@ defmodule Cybernetic.MCP.Tools.CodeAnalysisToolTest do
       assert is_integer(result.result.line_count)
       assert result.result.line_count > 0
     end
+
+    test "generated output is labeled as scaffolding" do
+      params = %{
+        "template" => "genserver",
+        "context" => %{"name" => "TestServer"},
+        "language" => "elixir"
+      }
+
+      assert {:ok, result} = CodeAnalysisTool.execute("generate", params, @test_context)
+      assert result.result.kind == :scaffold
+    end
+
+    test "an unknown template is an error, never code" do
+      params = %{
+        "template" => "no_such_template",
+        "context" => %{"name" => "TestServer"}
+      }
+
+      assert {:error, {:unknown_template, "no_such_template"}} =
+               CodeAnalysisTool.execute("generate", params, @test_context)
+    end
+
+    test "a non-Elixir language for an Elixir-only template is an error" do
+      params = %{
+        "template" => "genserver",
+        "context" => %{"name" => "TestServer"},
+        "language" => "rust"
+      }
+
+      assert {:error, {:unsupported_language, "rust"}} =
+               CodeAnalysisTool.execute("generate", params, @test_context)
+    end
   end
 
   describe "refactoring" do
