@@ -167,6 +167,12 @@ config :cybernetic, :craft_mcp,
 # plus every aggregated backend tool - in the Hermes registry.
 # Magg persists its server config in .magg/config.json under its
 # working directory, so :cd pins the sidecar directory.
+# The command/cd below are this dev machine's paths; hosts that
+# carry the sidecar elsewhere override them with the
+# MAGG_COMMAND / MAGG_CD env vars (see config/runtime.exs) —
+# the fleet image bakes the sidecar at /opt/magg. Registration
+# is discovery, not permission: a node's invocations are
+# governed by Cybernetic.VSM.Node.ToolAccess.
 config :cybernetic, :magg,
   enabled: true,
   command: "/home/hatch/workspace/magg-sidecar/venv/bin/magg",

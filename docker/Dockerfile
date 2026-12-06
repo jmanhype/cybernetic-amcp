@@ -41,7 +41,11 @@ RUN mix compile
 RUN mix release
 
 # Stage 2: Runtime
-FROM alpine:3.19
+# Alpine 3.21 (was 3.19): the Magg sidecar below needs
+# Python >= 3.12 (magg 1.3.0's Requires-Python), which is
+# 3.21's python3; 3.19 ships 3.11. The bump also aligns
+# the runtime with the builder stage's Alpine.
+FROM alpine:3.21
 
 # Install runtime dependencies. git + elixir are the
 # producing SDLC kinds' hands, not the app's: the coder
@@ -50,6 +54,7 @@ FROM alpine:3.19
 # (mix test) inside throwaway copies — the fleet host
 # image must carry the toolchain the work needs
 # (RESEARCH-SIX-QUESTIONS.md Q4: the job is the session).
+# python3 + py3-pip carry the Magg sidecar (next RUN).
 RUN apk add --no-cache \
     openssl \
     ncurses-libs \
@@ -58,11 +63,37 @@ RUN apk add --no-cache \
     curl \
     jq \
     git \
-    elixir
+    elixir \
+    python3 \
+    py3-pip
 
-# Create app user
+# The Magg MCP aggregator sidecar (Track B): a pinned
+# venv at /opt/magg, spawned by the bridge over stdio.
+# Magg is AGPL-3.0 and stays a separate process — no Magg
+# code is part of this application; the image carries the
+# interpreter the bridge's contract needs, exactly as it
+# carries git/elixir for the producing kinds. Magg
+# persists its server config in .magg/config.json under
+# its working directory, so MAGG_CD names a dedicated
+# workdir (writable by the app user: an acquisition
+# through the governed gate writes it). The bridge reads
+# both paths from the env (config/runtime.exs), so the
+# dev-machine defaults in config.exs never reach this
+# image. Whether any node may actually use Magg's
+# management tools is governance, not packaging:
+# Cybernetic.VSM.Node.ToolAccess.
+RUN python3 -m venv /opt/magg && \
+    /opt/magg/bin/pip install --no-cache-dir magg==1.3.0 && \
+    mkdir -p /opt/magg/workdir
+ENV MAGG_COMMAND=/opt/magg/bin/magg \
+    MAGG_CD=/opt/magg/workdir
+
+# Create app user (and hand it the Magg sidecar: the
+# bridge spawns it as this user, and a governed
+# acquisition writes its config under the workdir)
 RUN addgroup -g 1000 cybernetic && \
-    adduser -D -s /bin/sh -u 1000 -G cybernetic cybernetic
+    adduser -D -s /bin/sh -u 1000 -G cybernetic cybernetic && \
+    chown -R cybernetic:cybernetic /opt/magg
 
 WORKDIR /app
 

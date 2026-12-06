@@ -126,6 +126,22 @@ config :cybernetic, :amqp,
 config :cybernetic, :craft_mcp,
   command: System.get_env("CRAFT_ANYTHING_CLI") || "/home/hatch/.local/bin/craft-anything-cli"
 
+# Magg sidecar location (Track B). The defaults in
+# config.exs point at this repo's dev machine (the sidecar
+# venv under ~/workspace); a host that carries the sidecar
+# elsewhere — the fleet image bakes it at /opt/magg (see
+# docker/Dockerfile) — overrides the two paths here, with
+# no code or config-file edit. Only the named keys are
+# overridden; :enabled and :args keep their config.exs
+# values.
+if magg_command = System.get_env("MAGG_COMMAND") do
+  config :cybernetic, :magg, command: magg_command
+end
+
+if magg_cd = System.get_env("MAGG_CD") do
+  config :cybernetic, :magg, cd: magg_cd
+end
+
 # VSM System Configuration
 config :cybernetic, :vsm,
   enable_system1: true,
@@ -395,6 +411,16 @@ config :cybernetic,
 # the fleet boots empty and idles. SDLC_FLEET_INTERVAL_MS
 # overrides the pass cadence.
 #
+# SDLC_FLEET_TOOL_ACQUISITION_REPOS (a comma-separated
+# subset of SDLC_FLEET_REPOS) names the repos whose nodes
+# are granted the tool-acquisition allowance (Track B):
+# the right to invoke Magg's management tools through the
+# governance gate, plus the `:tool` worker kind that
+# carries tool invocations. Adding or enabling an MCP
+# server is a node acquiring capability, so no repo holds
+# this grant by default — it is named here, per repo, or
+# not at all.
+#
 # SDLC_FLEET_PRODUCING_REPOS (a comma-separated subset of
 # SDLC_FLEET_REPOS) names the repos whose nodes are granted
 # the producing worker kinds — reviewer, tester, coder —
@@ -416,6 +442,7 @@ end
 
 fleet_repos = split_repos.(System.get_env("SDLC_FLEET_REPOS"))
 producing_repos = split_repos.(System.get_env("SDLC_FLEET_PRODUCING_REPOS"))
+tool_repos = split_repos.(System.get_env("SDLC_FLEET_TOOL_ACQUISITION_REPOS"))
 checkout_dir = System.get_env("SDLC_FLEET_CHECKOUT_DIR")
 evidence_dir = System.get_env("SDLC_FLEET_EVIDENCE_DIR")
 
@@ -439,6 +466,17 @@ fleet_nodes =
             else: spec
 
         spec
+      else
+        spec
+      end
+
+    spec =
+      if repo in tool_repos do
+        kinds = Map.get(spec, :worker_kinds, [:triage])
+
+        spec
+        |> Map.put(:worker_kinds, Enum.uniq(kinds ++ [:tool]))
+        |> Map.put(:tool_acquisition, true)
       else
         spec
       end
