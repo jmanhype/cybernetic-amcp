@@ -49,6 +49,22 @@ defmodule Cybernetic.VSM.Node.Proposals do
   Neither rule proposes against a live id or duplicates an
   open proposal, so `evaluate/0` is idempotent over an
   unchanged record.
+
+  ## Deprecation (Pedram-route redesign, step 0)
+
+  This module is **deprecated pending removal**. Jay's
+  2026-12-05 ruling adopts the Pedram-route redesign
+  (`docs/PEDRAM-ROUTE-SPEC.md`, ratified 2026-12-05):
+  children hold real S5 authority inside a cohesion frame,
+  and the parent's role narrows to cohesion and algedonic
+  intervention — routine settlement of a child's internal
+  affairs by the level above is the settlement model the
+  redesign replaces. This module is the settlement layer's
+  fleet-facing half and is removed at migration step 4,
+  once the algedonic intervention ladder proves itself
+  against a planted runaway. Until then it remains fully
+  functional and behaviorally unchanged; build no new
+  lifecycle authority on it.
   """
 
   use GenServer
