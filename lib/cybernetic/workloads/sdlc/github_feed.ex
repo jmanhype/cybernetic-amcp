@@ -26,7 +26,13 @@ defmodule Cybernetic.Workloads.SDLC.GitHubFeed do
   (whitelisted; anything else is ignored, never an atom
   minted from queue text), `executor:` names the coder
   executor (`glm` / `opencode`, whitelisted the same way;
-  track C), `scope_paths:` / `max_files:`
+  track C), `tool:` names a registry tool for the `:tool`
+  worker kind (dogfood gap G1: the name rides verbatim —
+  it is data for the node's ToolAccess gate to classify,
+  never an atom minted here) with `tool_params:` carrying
+  its arguments as a single-line JSON object (string keys;
+  malformed JSON leaves the invocation unparameterized),
+  `scope_paths:` / `max_files:`
   the mandate scope, `acceptance_tests:` /
   `acceptance_commands:` the mandate acceptance checks,
   `reproduction:` the coder gate's reproduction
@@ -50,7 +56,8 @@ defmodule Cybernetic.Workloads.SDLC.GitHubFeed do
     "triage" => :triage,
     "reviewer" => :reviewer,
     "tester" => :tester,
-    "coder" => :coder
+    "coder" => :coder,
+    "tool" => :tool
   }
 
   # The hint block's `executor:` values, whitelisted the
@@ -174,6 +181,7 @@ defmodule Cybernetic.Workloads.SDLC.GitHubFeed do
         |> Map.put(:strength, :explicit)
         |> put_work(hints)
         |> put_executor(hints)
+        |> put_tool(hints)
         |> put_scope(hints)
         |> put_acceptance(hints)
         |> put_reproduction(hints)
@@ -210,6 +218,38 @@ defmodule Cybernetic.Workloads.SDLC.GitHubFeed do
     case Map.fetch(@hint_executors, hints["executor"] || "") do
       {:ok, executor} -> Map.put(item, :executor, executor)
       :error -> item
+    end
+  end
+
+  # `tool:` names the registry tool a `:tool`-kind item
+  # invokes through the node's ToolAccess gate (Track B).
+  # The dispatcher's `tool_hint?/1` reads exactly this map
+  # shape (`%{name, params}`); the name is queue-authored
+  # data and rides as a string — classification and
+  # permission are the gate's, never the feed's. An empty
+  # value names nothing and is ignored, like an unknown
+  # `work:` value.
+  defp put_tool(item, hints) do
+    case hints["tool"] do
+      name when is_binary(name) and name != "" ->
+        Map.put(item, :tool, %{name: name, params: parse_tool_params(hints["tool_params"])})
+
+      _other ->
+        item
+    end
+  end
+
+  # `tool_params:` is a single-line JSON object. Decoded
+  # keys stay strings (the ToolCaller's hint contract
+  # accepts them); anything that is not a JSON object —
+  # malformed JSON, a bare scalar — leaves the invocation
+  # unparameterized rather than failing the item.
+  defp parse_tool_params(nil), do: %{}
+
+  defp parse_tool_params(value) do
+    case Jason.decode(value) do
+      {:ok, params} when is_map(params) -> params
+      _other -> %{}
     end
   end
 

@@ -97,6 +97,15 @@ defmodule Cybernetic.Workloads.SDLC do
   (`Cybernetic.VSM.Recursive.Supervisor.kill_child/2`),
   so no path retires a node onto a live task.
 
+  **Embeddings observability (dogfood gap G4).** Every
+  cycle records the embeddings layer's status
+  (`Cybernetic.Intelligence.Embeddings.status/0`) as an
+  `:embeddings_status` entry — provider, model,
+  dimensions, and the live probe's verdict — so a run's
+  own record can prove or refute that semantic discovery
+  was available to it. Recording only: no cycle behavior
+  branches on the result.
+
   The workload holds no authority of its own: admission is
   ChildS3's, authorization is ChildS5's, the trajectory is
   settled by ChildS3 with ChildS4's forecast as an input.
@@ -139,6 +148,7 @@ defmodule Cybernetic.Workloads.SDLC do
   alias Cybernetic.Audit.Log
   alias Cybernetic.Capabilities.PlanBoard
   alias Cybernetic.Goldrush.Engine
+  alias Cybernetic.Intelligence.Embeddings
   alias Cybernetic.Telemetry.OTEL
   alias Cybernetic.VSM.Node.Beliefs
   alias Cybernetic.VSM.Node.Bus
@@ -251,6 +261,7 @@ defmodule Cybernetic.Workloads.SDLC do
   defp do_run_cycle(state) do
     config = state.config
     cycle = state.cycle + 1
+    record_embeddings_status(config, cycle)
 
     case fetch_snapshot(config) do
       {:ok, snapshot} ->
@@ -320,6 +331,51 @@ defmodule Cybernetic.Workloads.SDLC do
 
         {:reply, {:error, :feed_unavailable}, state}
     end
+  end
+
+  # The embeddings leg's in-run observability (dogfood
+  # gap G4): every cycle records the layer's status —
+  # provider, model, dimensions, and the live probe's
+  # verdict — as an `:embeddings_status` entry, so a run's
+  # own record can prove (or refute) that the layer was
+  # available to it. Recording only: nothing on the cycle
+  # path branches on the result, and a layer that cannot
+  # even report records `available: false` rather than
+  # failing the cycle.
+  defp record_embeddings_status(config, cycle) do
+    status = embeddings_status()
+
+    Log.record(:embeddings_status, %{
+      node_id: config.node_id,
+      cycle: cycle,
+      provider: json_safe(status.provider),
+      model: status.model,
+      dimensions: status.dimensions,
+      available: status.available,
+      probe: json_safe(status.probe)
+    })
+  end
+
+  defp embeddings_status do
+    Embeddings.status()
+  rescue
+    _ ->
+      %{
+        provider: nil,
+        model: nil,
+        dimensions: nil,
+        available: false,
+        probe: {:error, :status_failed}
+      }
+  catch
+    :exit, _ ->
+      %{
+        provider: nil,
+        model: nil,
+        dimensions: nil,
+        available: false,
+        probe: {:error, :status_failed}
+      }
   end
 
   # Cycle stages
