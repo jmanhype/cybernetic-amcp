@@ -32,8 +32,10 @@ defmodule Cybernetic.VSM.Recursive.ChildS4 do
     recommendation is one of `:hold`, `:tighten` (a
     narrowing the caller executes through ChildS5), or
     `:request_amendment` (the settled trajectory needs
-    envelope the child does not have — the proposal flows on
-    the existing parent path). Consequences flow only
+    envelope the child does not have — the caller routes the
+    ask: the self-amendment seam when the child's cohesion
+    frame carries room, else the proposal on the existing
+    parent path). Consequences flow only
     through those existing seams; S4 is never on the
     termination path and holds no spawning role.
 

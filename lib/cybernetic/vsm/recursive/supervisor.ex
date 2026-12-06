@@ -226,6 +226,19 @@ defmodule Cybernetic.VSM.Recursive.Supervisor do
       allowance in force (admission stays kind-blind, the
       legacy behavior). Widening it later flows through
       `scale_child/2`, the amendment path.
+    * `:cohesion_ceiling` - Self-amendment frame (Pedram-route
+      redesign, step 1): a map over the bound keys naming how
+      far the child's own S5 may widen its envelope on its
+      own authority (`self_scale_child/2`). Set here, by the
+      level above, at founding; dimensions the map omits
+      carry no room beyond the founding grant. Absent = zero
+      self-widening room — the founding envelope IS the
+      ceiling, the legacy behavior.
+    * `:cohesion_kinds` - The worker-kind superset inside
+      which the child's S5 may widen its own kind allowance
+      by self-amendment. Must cover the grant's
+      `worker_kinds` when both are present. Absent = the
+      allowance is fixed for self-amendment.
     * `:id` - Caller-supplied child id (the node path,
       `Cybernetic.VSM.Node.Supervisor.spawn_node/1`, always
       supplies one). When absent, an id is generated. A supplied
@@ -248,7 +261,9 @@ defmodule Cybernetic.VSM.Recursive.Supervisor do
       purpose: Map.get(spec, :purpose),
       policies: normalize_policies(Map.get(spec, :policies)),
       limits: Map.merge(@default_quotas, limits),
-      worker_kinds: Map.get(spec, :worker_kinds)
+      worker_kinds: Map.get(spec, :worker_kinds),
+      cohesion_ceiling: Map.get(spec, :cohesion_ceiling),
+      cohesion_kinds: Map.get(spec, :cohesion_kinds)
     }
 
     case ChildS5.validate_grant(grant) do
@@ -457,6 +472,66 @@ defmodule Cybernetic.VSM.Recursive.Supervisor do
 
       :unknown ->
         {:error, :not_found}
+    end
+  end
+
+  @doc """
+  Execute a child's self-amendment (Pedram-route redesign,
+  step 1; spec `docs/PEDRAM-ROUTE-SPEC.md` §4.2).
+
+  The child's own S5 decides, on its own authority, inside
+  the cohesion ceiling its founding grant carries: adoption
+  returns `{:ok, envelope}` and means the new bounds are IN
+  FORCE (pushed to the child's S3 and acked before the
+  reply, through the same completion `scale_child/2` uses).
+  Refusal returns `{:error, :amendment_refused, reason}` —
+  `:exceeds_cohesion_ceiling` when the ask widens past the
+  ceiling (a grant with no ceiling field has zero room, so
+  every widening ask from a legacy child is refused this
+  way), plus the amendment path's own `:exceeds_ceiling`,
+  `:below_current_usage` and `:invalid_bounds` — and the
+  envelope is unchanged. A terminating child answers
+  `{:error, :child_terminating}`; an unknown child answers
+  `{:error, :not_found}`.
+
+  This seam is the unit's own hand, not a settler's: the
+  caller (a workload whose settlement concluded the child
+  needs envelope) presents the ask the child's S4/S3
+  produced, and S5 alone decides it. `context` is
+  record-keeping only — `:cycle`, when present, is carried
+  into the adoption/refusal audit records so the deciding
+  cycle is named in the trail.
+  """
+  @spec self_scale_child(String.t(), map(), map()) ::
+          {:ok, map()}
+          | {:error, :amendment_refused, atom()}
+          | {:error, :child_terminating | :not_found}
+  def self_scale_child(child_id, new_bounds, context \\ %{}) do
+    case Lifecycle.child_state(child_id) do
+      :live -> run_self_amendment(child_id, new_bounds, context)
+      :terminating -> {:error, :child_terminating}
+      :terminated -> {:error, :child_terminating}
+      :unknown -> {:error, :not_found}
+    end
+  end
+
+  defp run_self_amendment(child_id, new_bounds, context) do
+    case whereis(child_id, :s5) do
+      nil ->
+        {:error, :child_terminating}
+
+      s5 ->
+        try do
+          case ChildS5.self_amend(s5, new_bounds, context) do
+            {:ok, envelope, previous, _child_id} ->
+              push_bounds(child_id, envelope, previous)
+
+            other ->
+              other
+          end
+        catch
+          :exit, _ -> {:error, :child_terminating}
+        end
     end
   end
 
@@ -1215,7 +1290,10 @@ defmodule Cybernetic.VSM.Recursive.ChildS3 do
   - `{:settled, :amendment_proposed}` — the settled
     trajectory needs envelope the child does not have; the
     forecast's amendment is recorded with the settlement and
-    the caller emits the proposal on the existing parent path
+    the caller executes the amendment outcome (the
+    self-amendment seam when the child's cohesion frame
+    carries room for the ask, else the proposal on the
+    existing parent path — Pedram-route redesign, step 1)
   - `{:rejected, reason}` — `:foreign_forecast`,
     `:stale_forecast`, `:invalid_forecast`,
     `:invalid_tighten`, or `:child_terminating`. Rejection is
@@ -1678,6 +1756,20 @@ defmodule Cybernetic.VSM.Recursive.ChildS5 do
     authorization — never pulled. The child may also
     tighten its own envelope unilaterally (`tighten/2`); it
     may only narrow, never widen past its grant.
+  - **Self-amendment (Pedram-route redesign, step 1).** The
+    grant may carry a `cohesion_ceiling` (and
+    `cohesion_kinds` for the worker-kind allowance): the
+    frame inside which S5 may widen its OWN envelope on its
+    own authority, through the same machinery — shape
+    validation, named refusals, adoption completed by the
+    caller pushing the bounds into ChildS3. The ceiling is
+    set by the level above at founding and is amendable
+    only from above; purpose and the bound policies are
+    never self-amendable (an amendment map carrying them
+    fails the shape validation every path shares). A grant
+    without the field defaults to zero room — the founding
+    envelope IS the ceiling — so a legacy child's widening
+    asks stay on the bargain path above, exactly as before.
   - **Authorization.** `authorize/2` decides whether this unit
     may admit work, joining three legs: the parent leg
     (`Pipeline.evaluate/3` over the child's bound policies —
@@ -1729,7 +1821,12 @@ defmodule Cybernetic.VSM.Recursive.ChildS5 do
   integer; no limit above its constitutional ceiling;
   policies a list of policy ids; `worker_kinds`, when
   present, a non-empty list of known worker kinds
-  (producing-S1 build). Used by the parent before the spawn
+  (producing-S1 build); `cohesion_ceiling`, when present, a
+  map over the bound keys with no dimension below the
+  founding limit or above its constitutional ceiling, and
+  `cohesion_kinds`, when present, a non-empty list of known
+  kinds covering the grant's `worker_kinds` (Pedram-route
+  redesign, step 1). Used by the parent before the spawn
   and by ChildS5 itself at start — a grant that passes one
   layer and fails the other is still refused.
   """
@@ -1764,6 +1861,12 @@ defmodule Cybernetic.VSM.Recursive.ChildS5 do
       not valid_worker_kinds?(Map.get(grant, :worker_kinds)) ->
         {:error, :invalid_worker_kinds}
 
+      not valid_cohesion_ceiling?(Map.get(grant, :cohesion_ceiling), limits) ->
+        {:error, :invalid_cohesion_ceiling}
+
+      not valid_cohesion_kinds?(grant) ->
+        {:error, :invalid_cohesion_kinds}
+
       true ->
         :ok
     end
@@ -1776,6 +1879,52 @@ defmodule Cybernetic.VSM.Recursive.ChildS5 do
   end
 
   defp valid_worker_kinds?(_other), do: false
+
+  # The cohesion ceiling is a frame, not a second grant: a
+  # dimension below the founding limit would found the
+  # child already outside its own frame, and a dimension
+  # above the constitutional ceiling would let
+  # self-amendment outrun the constitution. rate_limit has
+  # no constitutional ceiling, so its frame is bounded by
+  # the founding limit alone.
+  defp valid_cohesion_ceiling?(nil, _limits), do: true
+
+  defp valid_cohesion_ceiling?(ceiling, limits) when is_map(ceiling) do
+    keys = Map.keys(ceiling)
+
+    Enum.all?(keys, &(&1 in @bound_keys)) and
+      Enum.all?(keys, fn k ->
+        v = ceiling[k]
+        is_integer(v) and v >= limits[k] and v <= Map.get(@ceilings, k, v)
+      end)
+  end
+
+  defp valid_cohesion_ceiling?(_other, _limits), do: false
+
+  # The cohesion kinds must cover the founding allowance:
+  # a frame narrower than the envelope it frames would make
+  # the child's current state a violation of its own frame.
+  defp valid_cohesion_kinds?(grant) do
+    case Map.get(grant, :cohesion_kinds) do
+      nil ->
+        true
+
+      kinds when is_list(kinds) ->
+        valid_worker_kinds?(kinds) and
+          covers_grant_kinds?(kinds, Map.get(grant, :worker_kinds))
+
+      _other ->
+        false
+    end
+  end
+
+  defp covers_grant_kinds?(_cohesion_kinds, nil), do: true
+
+  defp covers_grant_kinds?(cohesion_kinds, grant_kinds) when is_list(grant_kinds) do
+    Enum.all?(grant_kinds, &(&1 in cohesion_kinds))
+  end
+
+  defp covers_grant_kinds?(_cohesion_kinds, _other), do: false
 
   @doc """
   Decide an amendment proposal (called by
@@ -1791,6 +1940,39 @@ defmodule Cybernetic.VSM.Recursive.ChildS5 do
           | {:error, :child_terminating}
   def amend(server, new_bounds) do
     GenServer.call(server, {:amend, new_bounds})
+  end
+
+  @doc """
+  Decide a self-amendment (Pedram-route redesign, step 1):
+  the child widening — or narrowing — its own envelope on
+  its own authority, framed by the cohesion ceiling in its
+  founding grant. Called by
+  `Recursive.Supervisor.self_scale_child/3`, which
+  completes an adoption by pushing the bounds into ChildS3
+  (ChildS5 itself never calls ChildS3, exactly as on the
+  amendment path). Returns `{:ok, envelope,
+  previous_envelope, child_id}` when adopted locally,
+  `{:error, :amendment_refused, reason}` on refusal.
+  `context` is record-keeping only: a `:cycle` in it is
+  carried into the adoption and refusal records.
+  """
+  @spec self_amend(GenServer.server(), map(), map()) ::
+          {:ok, map(), map(), String.t()} | {:error, :amendment_refused, atom()}
+  def self_amend(server, new_bounds, context \\ %{}) do
+    GenServer.call(server, {:self_amend, new_bounds, context})
+  end
+
+  @doc """
+  Read-only fit check: would `proposed` pass the shape and
+  cohesion-frame checks of a self-amendment right now?
+  Answers `:ok` or `{:error, reason}` and records NOTHING —
+  the seam a caller uses to route an amendment ask
+  (execute it inside the unit, or escalate it on the
+  parent path) without writing a speculative record.
+  """
+  @spec self_amendment_room(GenServer.server(), map()) :: :ok | {:error, atom()}
+  def self_amendment_room(server, proposed) do
+    GenServer.call(server, {:self_amendment_room, proposed})
   end
 
   @doc """
@@ -1900,6 +2082,8 @@ defmodule Cybernetic.VSM.Recursive.ChildS5 do
            purpose: grant.purpose,
            policies: Map.get(grant, :policies) || [],
            envelope: envelope_for(grant),
+           cohesion_ceiling: cohesion_ceiling_for(grant),
+           cohesion_kinds: Map.get(grant, :cohesion_kinds),
            last_decision: nil,
            last_usage_mb: 0.0
          }}
@@ -1918,6 +2102,8 @@ defmodule Cybernetic.VSM.Recursive.ChildS5 do
        envelope: state.envelope,
        purpose: state.purpose,
        policies: state.policies,
+       cohesion_ceiling: state.cohesion_ceiling,
+       cohesion_kinds: state.cohesion_kinds,
        last_decision: state.last_decision
      }, state}
   end
@@ -1941,6 +2127,32 @@ defmodule Cybernetic.VSM.Recursive.ChildS5 do
       {:error, reason} ->
         refuse_amendment(state, new_bounds, reason)
     end
+  end
+
+  def handle_call({:self_amend, new_bounds, context}, _from, state) do
+    with :ok <- validate_amendment(new_bounds),
+         merged = Map.merge(state.envelope, new_bounds),
+         :ok <- cohesion_check(state, merged, new_bounds),
+         :ok <- constitutional_check(merged),
+         :ok <- usage_check(state, merged) do
+      adopt_self(state, merged, new_bounds, context)
+    else
+      {:error, reason} -> refuse_self_amendment(state, new_bounds, reason, context)
+    end
+  end
+
+  def handle_call({:self_amendment_room, proposed}, _from, state) do
+    reply =
+      case validate_amendment(proposed) do
+        :ok ->
+          merged = Map.merge(state.envelope, proposed)
+          cohesion_check(state, merged, proposed)
+
+        {:error, _reason} = error ->
+          error
+      end
+
+    {:reply, reply, state}
   end
 
   def handle_call({:tighten, bounds}, _from, state) do
@@ -2015,6 +2227,20 @@ defmodule Cybernetic.VSM.Recursive.ChildS5 do
     case Map.get(grant, :worker_kinds) do
       nil -> grant.limits
       kinds -> Map.put(grant.limits, :worker_kinds, kinds)
+    end
+  end
+
+  # The effective cohesion ceiling: the grant's ceiling
+  # merged over the founding limits — a dimension the
+  # ceiling map omits carries no room beyond founding. A
+  # grant with no ceiling field at all has its founding
+  # envelope AS its ceiling: zero self-widening room, the
+  # legacy behavior stated as a value rather than a
+  # special case.
+  defp cohesion_ceiling_for(grant) do
+    case Map.get(grant, :cohesion_ceiling) do
+      nil -> grant.limits
+      ceiling -> Map.merge(grant.limits, ceiling)
     end
   end
 
@@ -2130,6 +2356,101 @@ defmodule Cybernetic.VSM.Recursive.ChildS5 do
     })
 
     {:reply, {:error, :amendment_refused, reason}, state}
+  end
+
+  # The cohesion frame check (self-amendment only): the
+  # merged candidate may not exceed the effective ceiling
+  # on any bound, and a worker-kind widening must stay
+  # inside the grant's cohesion kinds. The frame binds the
+  # child's own authority only — the parent path
+  # (amend/2) never consults it.
+  defp cohesion_check(state, merged, proposed) do
+    if Enum.any?(@bound_keys, fn k -> merged[k] > state.cohesion_ceiling[k] end) or
+         kinds_beyond_cohesion?(state, proposed) do
+      {:error, :exceeds_cohesion_ceiling}
+    else
+      :ok
+    end
+  end
+
+  # Only a widening is framed. Narrowing the allowance —
+  # including setting the first one, which narrows from
+  # unrestricted — is the tightening direction and needs
+  # no room. A widening is within the frame only when the
+  # grant carries cohesion kinds and the proposed set is
+  # inside them.
+  defp kinds_beyond_cohesion?(state, proposed) do
+    case Map.fetch(proposed, :worker_kinds) do
+      :error ->
+        false
+
+      {:ok, kinds} ->
+        kinds_widen?(state.envelope, proposed) and
+          not within_cohesion_kinds?(state, kinds)
+    end
+  end
+
+  defp within_cohesion_kinds?(%{cohesion_kinds: nil}, _kinds), do: false
+
+  defp within_cohesion_kinds?(state, kinds) do
+    Enum.all?(kinds, &(&1 in state.cohesion_kinds))
+  end
+
+  defp constitutional_check(merged) do
+    if merged.workers > @ceilings.workers or merged.memory_mb > @ceilings.memory_mb do
+      {:error, :exceeds_ceiling}
+    else
+      :ok
+    end
+  end
+
+  defp usage_check(state, merged) do
+    if merged.memory_mb < state.last_usage_mb do
+      {:error, :below_current_usage}
+    else
+      :ok
+    end
+  end
+
+  # Self-adoption: the same local adoption as the amendment
+  # path (the caller completes it by pushing the bounds
+  # into ChildS3), recorded under its own type with the
+  # before/after envelopes and the ceiling the ask was
+  # checked against, so the trail shows the unit deciding
+  # inside its frame.
+  defp adopt_self(state, merged, proposed, context) do
+    extra =
+      %{
+        proposed: proposed,
+        previous_envelope: state.envelope,
+        cohesion_ceiling: state.cohesion_ceiling
+      }
+      |> with_cycle(context)
+
+    adopt_local(state, merged, :self_amendment_adopted, extra)
+  end
+
+  defp refuse_self_amendment(state, proposed, reason, context) do
+    record =
+      %{
+        child_id: state.child_id,
+        proposed: proposed,
+        reason: reason,
+        envelope: state.envelope,
+        cohesion_ceiling: state.cohesion_ceiling
+      }
+      |> with_cycle(context)
+
+    Log.record(:amendment_refused, record)
+
+    {:reply, {:error, :amendment_refused, reason}, state}
+  end
+
+  defp with_cycle(record, context) do
+    case Map.fetch(context, :cycle) do
+      {:ok, cycle} -> Map.put(record, :cycle, cycle)
+      :error -> record
+    end
   end
 
   # Widening, for the kind allowance, is set growth: a
