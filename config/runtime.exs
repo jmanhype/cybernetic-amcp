@@ -117,6 +117,15 @@ config :cybernetic, :amqp,
     commands: "cyb.commands"
   }
 
+# Craft Anything MCP bridge command. config.exs carries
+# the dev host's install path; a run environment (the
+# fleet container) points CRAFT_ANYTHING_CLI at its own
+# binary instead. Only the :command key is overridden
+# here — enabled/args/toolsets stay as config.exs set
+# them. Without the env var the dev default stands.
+config :cybernetic, :craft_mcp,
+  command: System.get_env("CRAFT_ANYTHING_CLI") || "/home/hatch/.local/bin/craft-anything-cli"
+
 # VSM System Configuration
 config :cybernetic, :vsm,
   enable_system1: true,

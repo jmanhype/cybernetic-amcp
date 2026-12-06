@@ -39,6 +39,19 @@ defmodule Cybernetic.Workloads.SDLC.Workers.Coder do
   todo. EOS stays environment: the claim is
   coordination, never authority — the mandate and the
   ChildS3 seam govern whether this worker runs at all.
+
+  Craft study-before-edit (Track A hookup): when the
+  work item carries a `:study` hint, the item's target
+  is studied with Craft Anything through the Hermes
+  registry (`Cybernetic.Workloads.SDLC.CraftStudy`)
+  after any EOS claim and BEFORE the executor runs. The
+  study rides the artifact (`:craft_study`) into the
+  evidence record the gate step files — measured
+  evidence about the target, next to the patch it
+  informed. An unavailable Craft path never blocks the
+  work: the study records itself unavailable and the
+  dispatch proceeds exactly as it did before the
+  hookup.
   """
   @behaviour Cybernetic.VSM.Node.Worker
 
@@ -47,6 +60,7 @@ defmodule Cybernetic.Workloads.SDLC.Workers.Coder do
   alias Cybernetic.VSM.Node.Beliefs
   alias Cybernetic.VSM.Node.Config
   alias Cybernetic.VSM.Node.Mandate
+  alias Cybernetic.Workloads.SDLC.CraftStudy
   alias Cybernetic.Workloads.SDLC.EOS
   alias Cybernetic.Workloads.SDLC.Executors.GLMExecutor
 
@@ -58,6 +72,7 @@ defmodule Cybernetic.Workloads.SDLC.Workers.Coder do
   def run(%Mandate{} = mandate, %{config: %Config{} = config} = ctx) do
     with {:ok, repo_path} <- repo_path(ctx),
          {:ok, claim} <- maybe_claim(ctx, config, mandate, repo_path),
+         study = maybe_study(ctx, config, mandate, repo_path),
          {:ok, result} <- dispatch_guarded(ctx, config, mandate, repo_path, claim) do
       artifact =
         %{
@@ -69,6 +84,7 @@ defmodule Cybernetic.Workloads.SDLC.Workers.Coder do
           executor_status: result.status
         }
         |> put_claim(claim)
+        |> put_study(study)
 
       Log.record(:s1_patch_proposed, %{
         node_id: config.node_id,
@@ -221,6 +237,63 @@ defmodule Cybernetic.Workloads.SDLC.Workers.Coder do
 
   defp put_claim(artifact, nil), do: artifact
   defp put_claim(artifact, claim), do: Map.put(artifact, :eos_claim, claim)
+
+  # --- Craft study-before-edit (Track A hookup) ------
+  #
+  # Runs the item's Craft study when it carries a
+  # `:study` hint; returns the study map for the
+  # artifact, or nil when no study was requested (the
+  # artifact then stays exactly what it was before the
+  # hookup). The outcome is audit-recorded either way a
+  # study was requested — completed with an excerpt of
+  # the engine's output, or unavailable with the reason.
+  # A study never fails the work: CraftStudy.run/2
+  # degrades to {:unavailable, _} on any Craft failure.
+  defp maybe_study(ctx, config, mandate, repo_path) do
+    item = ctx[:item] || %{}
+
+    case CraftStudy.run(item,
+           invoker: ctx[:craft_invoker],
+           default_target: repo_path
+         ) do
+      :not_requested ->
+        nil
+
+      {outcome, study} ->
+        record_study(config, mandate, outcome, study)
+        study
+    end
+  end
+
+  defp record_study(config, mandate, outcome, study) do
+    payload =
+      %{
+        node_id: config.node_id,
+        repo: Map.get(config.target, :repo),
+        item_id: mandate.item_id,
+        outcome: if(outcome == :ok, do: :completed, else: :unavailable),
+        target: study.target
+      }
+      |> put_study_details(outcome, study)
+
+    Log.record(:s1_craft_study, payload)
+  end
+
+  defp put_study_details(payload, :ok, study) do
+    Map.merge(payload, %{
+      tools: study.tools,
+      output_chars: study.output_chars,
+      truncated: study.truncated,
+      excerpt: String.slice(study.output, 0, 500)
+    })
+  end
+
+  defp put_study_details(payload, :unavailable, study) do
+    Map.put(payload, :reason, study.reason)
+  end
+
+  defp put_study(artifact, nil), do: artifact
+  defp put_study(artifact, study), do: Map.put(artifact, :craft_study, study)
 
   defp default_agent(%Config{node_id: node_id}) do
     "amcp-" <> String.replace(node_id, "/", "-")
