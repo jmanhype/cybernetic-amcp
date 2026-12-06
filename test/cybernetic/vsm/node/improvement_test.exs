@@ -791,4 +791,328 @@ defmodule Cybernetic.VSM.Node.ImprovementTest do
       assert :ok = NodeSupervisor.retire_node(node_id)
     end
   end
+
+  # -- Per-class scoring in the window -------------------------
+  #
+  # The window's aggregate verdict used to be the whole
+  # story: a change could improve the aggregate while one
+  # class of work collapsed, with no line item to answer
+  # for it (the autoharness gap, research §2 gap 4). The
+  # scored record now carries a per-class table — each
+  # worker kind's decided-outcome rate in the baseline and
+  # the window, from the node's own task records — and a
+  # regression budget: a class measured on both sides whose
+  # rate collapses past the margin vetoes a keep.
+
+  defp plant_cycles(node_id, cycles) do
+    for cycle <- cycles do
+      Log.record(:sdlc_cycle, %{node_id: node_id, cycle: cycle})
+    end
+
+    :ok
+  end
+
+  # One accepted task of `kind`, plus its decided outcome
+  # record when `outcome` is given — the same records the
+  # node's workers write for real work.
+  defp plant_task(node_id, item_id, kind, outcome \\ nil) do
+    Log.record(:s1_task_accepted, %{node_id: node_id, item_id: item_id, kind: kind})
+    if outcome, do: plant_outcome(node_id, item_id, kind, outcome)
+    :ok
+  end
+
+  defp plant_outcome(node_id, item_id, :coder, status) do
+    Log.record(:s1_patch_gated, %{
+      node_id: node_id,
+      item_id: item_id,
+      status: status,
+      gates: %{},
+      files_changed: []
+    })
+  end
+
+  defp plant_outcome(node_id, item_id, :tester, verdict) do
+    Log.record(:s1_test_run, %{
+      node_id: node_id,
+      item_id: item_id,
+      verdict: verdict,
+      command: "mix test",
+      exit_code: 0,
+      duration_ms: 1
+    })
+  end
+
+  defp plant_outcome(node_id, item_id, :reviewer, verdict) do
+    Log.record(:s1_review, %{node_id: node_id, item_id: item_id, verdict: verdict, summary: ""})
+  end
+
+  defp plant_outcome(node_id, item_id, :tool, outcome) do
+    Log.record(:s1_tool_call, %{node_id: node_id, item_id: item_id, tool: "t", outcome: outcome})
+  end
+
+  defp plant_outcome(node_id, item_id, :triage, _outcome) do
+    Log.record(:sdlc_triage, %{
+      node_id: node_id,
+      item_id: item_id,
+      kind: :issue,
+      priority: :normal
+    })
+  end
+
+  defp class_row(scored, class) do
+    Enum.find(scored["payload"]["classes"], fn row -> row["class"] == class end)
+  end
+
+  describe "per-class scoring in the window" do
+    test "the scored record carries the per-class table, and a within-budget dip is kept" do
+      node_id = "imp/perclass-table"
+      config = spawn_direct_node(node_id, s3_budgets: %{workers: 10})
+      _ = config
+
+      # Baseline (cycles 1-3), the live-proof shape: an
+      # efficiency window over mixed kinds. Ten accepted
+      # against 3 cycles x 10 workers = 0.3333.
+      plant_cycles(node_id, 1..3)
+      for n <- 1..4, do: plant_task(node_id, "t-#{n}", :triage, :done)
+      for n <- 1..4, do: plant_task(node_id, "o-#{n}", :tool, :ok)
+      for n <- 1..2, do: plant_task(node_id, "c-#{n}", :coder, :verified)
+
+      {:ok, change} = Improvement.new_change(:efficiency, :envelope, %{workers: 5})
+      assert {:ok, improvement_id} = Improvement.apply_candidate(organ(node_id), change, 3)
+
+      # Window (cycles 4-6): eight accepted against
+      # 3 cycles x 5 workers = 0.5333 — an aggregate win.
+      # The tool class dips 1.0 -> 0.75 on a full floor of
+      # measurements: a drop of exactly the margin, which
+      # does not exceed it, so the keep stands and the dip
+      # is on the record.
+      plant_cycles(node_id, 4..6)
+      for n <- 5..6, do: plant_task(node_id, "t-#{n}", :triage, :done)
+      for n <- 5..7, do: plant_task(node_id, "o-#{n}", :tool, :ok)
+      plant_task(node_id, "o-8", :tool, :error)
+      plant_task(node_id, "c-3", :coder, :verified)
+      plant_task(node_id, "c-4", :coder, :rejected)
+
+      for cycle <- 4..6 do
+        assert {:ok, _report} = Improvement.run_cycle(organ(node_id), cycle)
+      end
+
+      assert [scored] = node_entries(:improvement_scored, node_id)
+      assert scored["payload"]["improvement_id"] == improvement_id
+      assert scored["payload"]["verdict"] == "kept"
+      assert scored["payload"]["window_score"] > scored["payload"]["baseline_score"]
+      assert [_kept] = node_entries(:improvement_kept, node_id)
+      assert node_entries(:improvement_rolled_back, node_id) == []
+
+      assert triage = class_row(scored, "triage")
+      assert triage["baseline_rate"] == 1.0
+      assert triage["window_rate"] == 1.0
+      assert triage["delta"] == 0.0
+      assert triage["baseline_measured"] == 4
+      assert triage["window_measured"] == 2
+      assert triage["baseline_accepted"] == 4
+      assert triage["window_accepted"] == 2
+
+      assert tool = class_row(scored, "tool")
+      assert tool["baseline_rate"] == 1.0
+      assert tool["window_rate"] == 0.75
+      assert tool["delta"] == -0.25
+      assert tool["baseline_measured"] == 4
+      assert tool["window_measured"] == 4
+
+      assert coder = class_row(scored, "coder")
+      assert coder["baseline_rate"] == 1.0
+      assert coder["window_rate"] == 0.5
+      assert coder["baseline_measured"] == 2
+      assert coder["window_measured"] == 2
+
+      assert :ok = NodeSupervisor.retire_node(node_id)
+    end
+
+    test "a class collapse inside an aggregate win rolls back, naming the class" do
+      node_id = "imp/perclass-collapse"
+      _config = spawn_direct_node(node_id, s3_budgets: %{workers: 10})
+
+      # Baseline: eight accepted over 3 cycles x 10
+      # workers = 0.2667; the coder class is perfect.
+      plant_cycles(node_id, 1..3)
+      for n <- 1..4, do: plant_task(node_id, "c-#{n}", :coder, :verified)
+      for n <- 1..4, do: plant_task(node_id, "t-#{n}", :triage, :done)
+
+      {:ok, change} = Improvement.new_change(:efficiency, :envelope, %{workers: 5})
+      assert {:ok, improvement_id} = Improvement.apply_candidate(organ(node_id), change, 3)
+
+      # Window: six accepted over 3 cycles x 5 workers =
+      # 0.4 — the aggregate improves. But the coder class
+      # collapses 1.0 -> 0.25 on a full floor of decided
+      # outcomes in both windows: the budget vetoes the
+      # keep the aggregate alone would have granted.
+      plant_cycles(node_id, 4..6)
+      plant_task(node_id, "c-5", :coder, :verified)
+      for n <- 6..8, do: plant_task(node_id, "c-#{n}", :coder, :rejected)
+      for n <- 5..6, do: plant_task(node_id, "t-#{n}", :triage, :done)
+
+      for cycle <- 4..6 do
+        assert {:ok, _report} = Improvement.run_cycle(organ(node_id), cycle)
+      end
+
+      assert [scored] = node_entries(:improvement_scored, node_id)
+      assert scored["payload"]["improvement_id"] == improvement_id
+      assert scored["payload"]["window_score"] > scored["payload"]["baseline_score"]
+      assert scored["payload"]["verdict"] == "declined"
+
+      assert regression = scored["payload"]["class_regression"]
+      assert regression["class"] == "coder"
+      assert regression["baseline_rate"] == 1.0
+      assert regression["window_rate"] == 0.25
+
+      assert [rolled_back] = node_entries(:improvement_rolled_back, node_id)
+      assert rolled_back["payload"]["improvement_id"] == improvement_id
+      assert node_entries(:improvement_kept, node_id) == []
+      assert envelope_of(node_id).workers == 10
+
+      assert :ok = NodeSupervisor.retire_node(node_id)
+    end
+
+    test "a collapse measured below the floor cannot veto the keep" do
+      node_id = "imp/perclass-floor"
+      _config = spawn_direct_node(node_id, s3_budgets: %{workers: 10})
+
+      plant_cycles(node_id, 1..3)
+      for n <- 1..4, do: plant_task(node_id, "c-#{n}", :coder, :verified)
+      for n <- 1..4, do: plant_task(node_id, "t-#{n}", :triage, :done)
+
+      {:ok, change} = Improvement.new_change(:efficiency, :envelope, %{workers: 5})
+      assert {:ok, _improvement_id} = Improvement.apply_candidate(organ(node_id), change, 3)
+
+      # The coder class collapses completely — but on
+      # three decided outcomes, below the floor of four.
+      # The dip is recorded; it does not veto.
+      plant_cycles(node_id, 4..6)
+      for n <- 5..7, do: plant_task(node_id, "c-#{n}", :coder, :rejected)
+      for n <- 5..7, do: plant_task(node_id, "t-#{n}", :triage, :done)
+
+      for cycle <- 4..6 do
+        assert {:ok, _report} = Improvement.run_cycle(organ(node_id), cycle)
+      end
+
+      assert [scored] = node_entries(:improvement_scored, node_id)
+      assert scored["payload"]["verdict"] == "kept"
+      assert scored["payload"]["class_regression"] == nil
+
+      assert coder = class_row(scored, "coder")
+      assert coder["baseline_rate"] == 1.0
+      assert coder["window_rate"] == 0.0
+      assert coder["window_measured"] == 3
+
+      assert [_kept] = node_entries(:improvement_kept, node_id)
+      assert node_entries(:improvement_rolled_back, node_id) == []
+
+      assert :ok = NodeSupervisor.retire_node(node_id)
+    end
+
+    test "a class present in only one window is unmeasured on the other side, never zero" do
+      node_id = "imp/perclass-onesided"
+      _config = spawn_direct_node(node_id, s3_budgets: %{workers: 10})
+
+      # Baseline: reviewer and triage only.
+      plant_cycles(node_id, 1..3)
+      for n <- 1..2, do: plant_task(node_id, "r-#{n}", :reviewer, :approve)
+      for n <- 1..3, do: plant_task(node_id, "t-#{n}", :triage, :done)
+
+      {:ok, change} = Improvement.new_change(:efficiency, :envelope, %{workers: 5})
+      assert {:ok, _improvement_id} = Improvement.apply_candidate(organ(node_id), change, 3)
+
+      # Window: tool appears for the first time; reviewer
+      # does no work at all.
+      plant_cycles(node_id, 4..6)
+      for n <- 1..3, do: plant_task(node_id, "o-#{n}", :tool, :ok)
+      for n <- 4..5, do: plant_task(node_id, "t-#{n}", :triage, :done)
+
+      for cycle <- 4..6 do
+        assert {:ok, _report} = Improvement.run_cycle(organ(node_id), cycle)
+      end
+
+      assert [scored] = node_entries(:improvement_scored, node_id)
+      assert scored["payload"]["verdict"] == "kept"
+
+      assert reviewer = class_row(scored, "reviewer")
+      assert reviewer["baseline_rate"] == 1.0
+      assert reviewer["baseline_measured"] == 2
+      assert reviewer["window_rate"] == "unmeasured"
+      assert reviewer["window_measured"] == 0
+      assert reviewer["delta"] == "unmeasured"
+
+      assert tool = class_row(scored, "tool")
+      assert tool["baseline_rate"] == "unmeasured"
+      assert tool["baseline_measured"] == 0
+      assert tool["window_rate"] == 1.0
+      assert tool["window_measured"] == 3
+      assert tool["delta"] == "unmeasured"
+
+      assert :ok = NodeSupervisor.retire_node(node_id)
+    end
+
+    test "class_table/2 builds rows only from attributed task records" do
+      entry = fn type, seq, payload -> %{"type" => type, "seq" => seq, "payload" => payload} end
+
+      baseline = [
+        entry.("s1_task_accepted", 1, %{"item_id" => "a", "kind" => "coder"}),
+        entry.("s1_patch_gated", 2, %{"item_id" => "a", "status" => "verified"}),
+        entry.("s1_task_accepted", 3, %{"item_id" => "b", "kind" => "tool"}),
+        entry.("s1_task_denied", 4, %{"item_id" => "c", "kind" => "tool"}),
+        # An outcome for an item no acceptance record
+        # attributes to a class: it belongs to no row.
+        entry.("s1_patch_gated", 5, %{"item_id" => "orphan", "status" => "verified"})
+      ]
+
+      assert [coder, tool] = Improvement.class_table(baseline, [])
+
+      assert coder.class == :coder
+      assert coder.baseline_rate == 1.0
+      assert coder.baseline_measured == 1
+      assert coder.baseline_accepted == 1
+      assert coder.window_rate == :unmeasured
+      assert coder.delta == :unmeasured
+
+      assert tool.class == :tool
+      assert tool.baseline_rate == :unmeasured
+      assert tool.baseline_measured == 0
+      assert tool.baseline_accepted == 1
+      assert tool.baseline_denied == 1
+
+      assert Improvement.class_table([], []) == []
+    end
+
+    test "the aggregate scores/2 is untouched by the per-class table" do
+      scores = Improvement.scores([], %{workers: 10})
+
+      assert Enum.sort(Map.keys(scores)) == [
+               :components,
+               :effectiveness,
+               :efficiency,
+               :potentiality
+             ]
+    end
+
+    test "the regression budget parameters persist with stated defaults and ranges" do
+      assert Improvement.default_params().class_regression_floor == 4
+      assert Improvement.default_params().class_regression_margin == 0.25
+
+      node_id = "imp/perclass-params"
+      :ok = Beliefs.put_ns(node_id, "improvement:params", %{class_regression_floor: 2})
+      config = spawn_direct_node(node_id)
+      assert Improvement.read_params(config).class_regression_floor == 2
+      assert Improvement.read_params(config).class_regression_margin == 0.25
+      assert :ok = NodeSupervisor.retire_node(node_id)
+
+      # An out-of-range stored value falls back to the
+      # stated default rather than reaching the engine.
+      node_id2 = "imp/perclass-params-range"
+      :ok = Beliefs.put_ns(node_id2, "improvement:params", %{class_regression_margin: 7})
+      config2 = spawn_direct_node(node_id2)
+      assert Improvement.read_params(config2).class_regression_margin == 0.25
+      assert :ok = NodeSupervisor.retire_node(node_id2)
+    end
+  end
 end

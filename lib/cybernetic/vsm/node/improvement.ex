@@ -169,11 +169,48 @@ defmodule Cybernetic.VSM.Node.Improvement do
   incarnation ends are recorded `:improvement_unscored`
   at shutdown.
 
+  ## Per-class scoring and the regression budget
+
+  The aggregate verdict is not the whole story: a change
+  can improve its target score while one class of work
+  collapses underneath it. So every `:improvement_scored`
+  record also carries a per-class table (`class_table/2`):
+  for each worker kind with task records on either side,
+  the class's decided-outcome rate in the baseline records
+  and in the window's records, the delta, and the counts
+  behind them. A class's decided outcomes are the terminal
+  records its items already carry — gate verdicts for
+  coder work, test verdicts, review verdicts, tool-call
+  outcomes, completed triages — each attributed to its
+  class by the item's own `:s1_task_accepted` record,
+  never by the outcome record's say-so. A class with no
+  decided outcomes on a side is `:unmeasured` there —
+  absent is never reported as zero, and an unmeasured
+  class can neither vindicate nor condemn a change.
+
+  On top of the table sits a regression budget, in the
+  parameter block beside the forecast parameters:
+  `class_regression_floor` (default 4) and
+  `class_regression_margin` (default 0.25). A class
+  measured at or above the floor on BOTH sides whose rate
+  drops by more than the margin vetoes a keep the
+  aggregate alone would have granted: the window is
+  scored `:declined`, the record names the class and its
+  two rates under `:class_regression`, and the change is
+  rolled back through the usual seam. The floor exists so
+  a handful of outcomes cannot veto on noise; the margin
+  exists so ordinary variance is recorded, not punished.
+  The budget is scoring discipline, not a change type —
+  the engine cannot move it (it is not in the vocabulary);
+  it is set with the parameter block, by whoever founds
+  or provisions the unit.
+
   ## Parameters and persistence
 
   The forecast parameters (history window, low-headroom
-  threshold, tighten bias), the dispatch kind mix, and
-  the cycle cadence live in one parameter block,
+  threshold, tighten bias), the dispatch kind mix, the
+  cycle cadence, and the per-class regression budget
+  (floor and margin) live in one parameter block,
   persisted as the `"improvement:params"` belief through
   `Cybernetic.VSM.Node.Beliefs` and read pull-only by
   their consumers (ChildS4 reads its slice at every
@@ -214,7 +251,9 @@ defmodule Cybernetic.VSM.Node.Improvement do
     low_headroom: 0.2,
     tighten_bias: 0.0,
     kind_mix: %{issue: :triage, pr: :triage},
-    cycle_interval_ms: nil
+    cycle_interval_ms: nil,
+    class_regression_floor: 4,
+    class_regression_margin: 0.25
   }
 
   # -- The closed vocabulary (construction seam) -----------
@@ -222,8 +261,10 @@ defmodule Cybernetic.VSM.Node.Improvement do
   @doc """
   The shipped default parameter block: history window 8,
   low-headroom threshold 0.2, no tighten bias, every
-  dispatch class at `:triage`, no cadence override. These
-  are exactly the pre-step-3 constants, so a node with no
+  dispatch class at `:triage`, no cadence override, and
+  the per-class regression budget at a floor of 4 decided
+  outcomes and a margin of 0.25. These are exactly the
+  pre-step-3 constants, so a node with no
   `"improvement:params"` belief behaves bit-for-bit as it
   did before the engine existed.
   """
@@ -359,7 +400,9 @@ defmodule Cybernetic.VSM.Node.Improvement do
       low_headroom: param_or(stored, :low_headroom, &valid_low_headroom?/1),
       tighten_bias: param_or(stored, :tighten_bias, &valid_tighten_bias?/1),
       kind_mix: param_or(stored, :kind_mix, &valid_kind_mix?/1),
-      cycle_interval_ms: param_or(stored, :cycle_interval_ms, &valid_cycle_interval?/1)
+      cycle_interval_ms: param_or(stored, :cycle_interval_ms, &valid_cycle_interval?/1),
+      class_regression_floor: param_or(stored, :class_regression_floor, &valid_class_floor?/1),
+      class_regression_margin: param_or(stored, :class_regression_margin, &valid_class_margin?/1)
     }
   end
 
@@ -372,6 +415,8 @@ defmodule Cybernetic.VSM.Node.Improvement do
           "tighten_bias" -> {:tighten_bias, value}
           "kind_mix" -> {:kind_mix, normalize_mix(value)}
           "cycle_interval_ms" -> {:cycle_interval_ms, value}
+          "class_regression_floor" -> {:class_regression_floor, value}
+          "class_regression_margin" -> {:class_regression_margin, value}
           _other -> {:unknown, value}
         end
 
@@ -414,6 +459,9 @@ defmodule Cybernetic.VSM.Node.Improvement do
 
   defp valid_cycle_interval?(nil), do: true
   defp valid_cycle_interval?(v), do: is_integer(v) and v >= 1_000 and v <= 3_600_000
+
+  defp valid_class_floor?(v), do: is_integer(v) and v >= 1 and v <= 100
+  defp valid_class_margin?(v), do: is_number(v) and v >= 0 and v <= 1
 
   # -- Analysis (pure) --------------------------------------
 
@@ -568,6 +616,161 @@ defmodule Cybernetic.VSM.Node.Improvement do
 
   defp num(value) when is_number(value), do: value * 1.0
   defp num(_value), do: 0.0
+
+  # -- Per-class scoring (pure) ------------------------------
+
+  @outcome_types ["s1_patch_gated", "s1_test_run", "s1_review", "s1_tool_call", "sdlc_triage"]
+
+  @doc """
+  The per-class breakdown of two record sets — a baseline
+  set and a scoring-window set, both decoded audit entries
+  of one node, in the same shape `scores/2` consumes.
+  Pure and deterministic.
+
+  One row per worker kind that has task records (accepted,
+  denied, or decided outcomes) on either side, in
+  `Cybernetic.VSM.Node.Worker.kinds/0` order. A class's
+  rate is its favorable decided outcomes over its decided
+  outcomes, where the decided outcomes are the terminal
+  records the node's workers already write for an item —
+  `:s1_patch_gated` (favorable: verified), `:s1_test_run`
+  (pass), `:s1_review` (a formed verdict: approve, comment
+  or request_changes — unparseable and unavailable are the
+  review itself failing), `:s1_tool_call` (ok) and
+  `:sdlc_triage` (a completed triage) — each attributed to
+  a class by joining the record's item to the kind on the
+  item's `:s1_task_accepted` record across both sets. An
+  outcome whose item no acceptance record attributes is
+  counted nowhere: the table never invents a class.
+
+  A side with no decided outcomes for the class reports
+  `:unmeasured` for its rate (and for the delta, when
+  either side is unmeasured) — never zero. The counts
+  ride along either way: `baseline_measured` /
+  `window_measured` are the decided-outcome counts the
+  rates rest on, beside the accepted and denied counts.
+  """
+  @spec class_table([map()], [map()]) :: [map()]
+  def class_table(baseline_entries, window_entries)
+      when is_list(baseline_entries) and is_list(window_entries) do
+    kind_by_item = item_kinds(baseline_entries ++ window_entries)
+
+    Worker.kinds()
+    |> Enum.map(fn kind ->
+      {kind, class_figures(baseline_entries, kind, kind_by_item),
+       class_figures(window_entries, kind, kind_by_item)}
+    end)
+    |> Enum.filter(fn {_kind, baseline, window} ->
+      class_present?(baseline) or class_present?(window)
+    end)
+    |> Enum.map(fn {kind, baseline, window} ->
+      %{
+        class: kind,
+        baseline_rate: baseline.rate,
+        window_rate: window.rate,
+        delta: rate_delta(baseline.rate, window.rate),
+        baseline_measured: baseline.decided,
+        window_measured: window.decided,
+        baseline_accepted: baseline.accepted,
+        window_accepted: window.accepted,
+        baseline_denied: baseline.denied,
+        window_denied: window.denied
+      }
+    end)
+  end
+
+  # The item -> class map: an item's class is what its
+  # acceptance record says the node dispatched it as.
+  defp item_kinds(entries) do
+    entries
+    |> of_type("s1_task_accepted")
+    |> Enum.reduce(%{}, fn e, acc ->
+      item_id = e["payload"]["item_id"]
+      kind = atomize_kind(e["payload"]["kind"])
+
+      if is_binary(item_id) and kind in Worker.kinds() do
+        Map.put(acc, item_id, kind)
+      else
+        acc
+      end
+    end)
+  end
+
+  defp class_present?(figures) do
+    figures.accepted + figures.denied + figures.decided > 0
+  end
+
+  defp class_figures(entries, kind, kind_by_item) do
+    accepted =
+      Enum.count(of_type(entries, "s1_task_accepted"), fn e ->
+        atomize_kind(e["payload"]["kind"]) == kind
+      end)
+
+    denied =
+      Enum.count(of_type(entries, "s1_task_denied"), fn e ->
+        atomize_kind(e["payload"]["kind"]) == kind
+      end)
+
+    {decided, favorable} =
+      entries
+      |> Enum.filter(fn e -> e["type"] in @outcome_types end)
+      |> Enum.filter(fn e -> Map.get(kind_by_item, e["payload"]["item_id"]) == kind end)
+      |> Enum.reduce({0, 0}, fn e, {decided, favorable} ->
+        if favorable_outcome?(e) do
+          {decided + 1, favorable + 1}
+        else
+          {decided + 1, favorable}
+        end
+      end)
+
+    %{
+      accepted: accepted,
+      denied: denied,
+      decided: decided,
+      rate: if(decided > 0, do: favorable / decided, else: :unmeasured)
+    }
+  end
+
+  # What counts as a favorable decided outcome, per
+  # outcome record — the worker kinds' own vocabularies,
+  # read as the node's record of whether the work landed.
+  defp favorable_outcome?(%{"type" => "s1_patch_gated", "payload" => payload}),
+    do: payload["status"] == "verified"
+
+  defp favorable_outcome?(%{"type" => "s1_test_run", "payload" => payload}),
+    do: payload["verdict"] == "pass"
+
+  defp favorable_outcome?(%{"type" => "s1_review", "payload" => payload}),
+    do: payload["verdict"] in ["approve", "comment", "request_changes"]
+
+  defp favorable_outcome?(%{"type" => "s1_tool_call", "payload" => payload}),
+    do: payload["outcome"] == "ok"
+
+  defp favorable_outcome?(%{"type" => "sdlc_triage"}), do: true
+
+  defp rate_delta(baseline_rate, window_rate)
+       when is_float(baseline_rate) and is_float(window_rate),
+       do: window_rate - baseline_rate
+
+  defp rate_delta(_baseline_rate, _window_rate), do: :unmeasured
+
+  # The regression budget over a per-class table: the
+  # worst class collapse the budget cannot absorb, or nil.
+  # A class is budget-eligible only when it is measured at
+  # or above the floor on BOTH sides — below the floor, a
+  # collapse is recorded in the table but cannot veto.
+  defp class_regression(table, params) do
+    floor = params.class_regression_floor
+    margin = params.class_regression_margin
+
+    table
+    |> Enum.filter(fn row ->
+      is_float(row.baseline_rate) and is_float(row.window_rate) and
+        row.baseline_measured >= floor and row.window_measured >= floor and
+        row.baseline_rate - row.window_rate > margin
+    end)
+    |> Enum.max_by(fn row -> row.baseline_rate - row.window_rate end, fn -> nil end)
+  end
 
   # -- Client API -------------------------------------------
 
@@ -747,7 +950,14 @@ defmodule Cybernetic.VSM.Node.Improvement do
   end
 
   defp score_window(state, window, cycle, entries, envelope) do
-    window_score = scores(window_entries(entries, window), envelope)[window.type]
+    window_set = window_entries(entries, window)
+    window_score = scores(window_set, envelope)[window.type]
+
+    table =
+      class_table(
+        baseline_entries(entries, window.applied_cycle, window.applied_seq),
+        window_set
+      )
 
     cond do
       window_score == :no_data ->
@@ -760,36 +970,59 @@ defmodule Cybernetic.VSM.Node.Improvement do
         {{window.id, :unscored}, state}
 
       window_score >= window.baseline_score ->
-        Log.record(:improvement_scored, %{
-          child_id: state.node_id,
-          improvement_id: window.id,
-          type: window.type,
-          key: window.key,
-          baseline_score: window.baseline_score,
-          window_score: window_score,
-          verdict: :kept,
-          cycle: cycle
-        })
+        case class_regression(table, state.params) do
+          nil ->
+            record_scored(state, window, cycle, window_score, :kept, table)
+            Log.record(:improvement_kept, kept_payload(state, window, cycle))
+            {{window.id, :kept}, state}
 
-        Log.record(:improvement_kept, kept_payload(state, window, cycle))
-
-        {{window.id, :kept}, state}
+          regression ->
+            # The aggregate improved and a measured class
+            # collapsed underneath it: the regression
+            # budget vetoes the keep, and the scored
+            # record names the class and its two rates.
+            record_scored(state, window, cycle, window_score, :declined, table, regression)
+            state = roll_back(state, window, cycle)
+            {{window.id, :declined}, state}
+        end
 
       true ->
-        Log.record(:improvement_scored, %{
-          child_id: state.node_id,
-          improvement_id: window.id,
-          type: window.type,
-          key: window.key,
-          baseline_score: window.baseline_score,
-          window_score: window_score,
-          verdict: :declined,
-          cycle: cycle
-        })
-
+        record_scored(state, window, cycle, window_score, :declined, table)
         state = roll_back(state, window, cycle)
         {{window.id, :declined}, state}
     end
+  end
+
+  # The scored record: the aggregate comparison, the
+  # per-class table it was judged beside, and — when the
+  # regression budget cast the deciding vote — the class
+  # whose collapse turned the verdict.
+  defp record_scored(state, window, cycle, window_score, verdict, table, regression \\ nil) do
+    payload = %{
+      child_id: state.node_id,
+      improvement_id: window.id,
+      type: window.type,
+      key: window.key,
+      baseline_score: window.baseline_score,
+      window_score: window_score,
+      verdict: verdict,
+      classes: table,
+      cycle: cycle
+    }
+
+    payload =
+      if regression do
+        Map.put(payload, :class_regression, %{
+          class: regression.class,
+          baseline_rate: regression.baseline_rate,
+          window_rate: regression.window_rate,
+          drop: regression.baseline_rate - regression.window_rate
+        })
+      else
+        payload
+      end
+
+    Log.record(:improvement_scored, payload)
   end
 
   defp unscored_payload(state, window, reason, cycle) do
