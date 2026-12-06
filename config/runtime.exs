@@ -335,8 +335,29 @@ config :cybernetic, Cybernetic.VSM.System4.Providers.Together,
   temperature: 0.1
 
 # OpenTelemetry Configuration
-if config_env() == :test do
-  # Keep test output clean and avoid external network dependencies.
+#
+# Export is endpoint-driven: a deployment that sets
+# OTEL_EXPORTER_OTLP_ENDPOINT exports traces to that
+# collector (OTEL_EXPORTER_OTLP_PROTOCOL selects
+# "grpc" — the default — "http_protobuf", or
+# "http_json"). A deployment that does not set it
+# gets traces_exporter: :none — the SDK stays quiet
+# instead of retrying a default localhost endpoint
+# that may not exist. Deployments that want export
+# (docker-compose, k8s) already set the variable.
+otel_endpoint = System.get_env("OTEL_EXPORTER_OTLP_ENDPOINT")
+
+otel_protocol =
+  case System.get_env("OTEL_EXPORTER_OTLP_PROTOCOL") do
+    "http_protobuf" -> :http_protobuf
+    "http_json" -> :http_json
+    _other -> :grpc
+  end
+
+if config_env() == :test or otel_endpoint in [nil, ""] do
+  # Keep test output clean and avoid external network dependencies;
+  # the same :none reading covers any environment with no
+  # collector endpoint configured.
   config :opentelemetry, traces_exporter: :none
 else
   config :opentelemetry,
@@ -350,8 +371,8 @@ else
     ]
 
   config :opentelemetry_exporter,
-    otlp_protocol: :grpc,
-    otlp_endpoint: System.get_env("OTEL_EXPORTER_OTLP_ENDPOINT") || "http://localhost:4317",
+    otlp_protocol: otel_protocol,
+    otlp_endpoint: otel_endpoint,
     otlp_headers: System.get_env("OTEL_EXPORTER_OTLP_HEADERS") || "",
     otlp_compression: :gzip
 end

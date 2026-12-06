@@ -39,6 +39,29 @@ defmodule Cybernetic.Telemetry.OTEL do
   )
 
   @doc """
+  Whether trace export is wired to a collector.
+
+  Export is endpoint-driven (config/runtime.exs): the
+  OTLP exporter is configured only when
+  `OTEL_EXPORTER_OTLP_ENDPOINT` is set in the
+  deployment's environment; otherwise the SDK's
+  `traces_exporter` is `:none` and spans are dropped
+  quietly — boot and span sites behave identically
+  either way, nothing retries a collector that was
+  never configured. A live export therefore needs
+  exactly one thing from the deployment: a collector
+  listening at the configured endpoint.
+  """
+  @spec export_configured?() :: boolean()
+  def export_configured? do
+    case Application.get_env(:opentelemetry, :traces_exporter, :none) do
+      :none -> false
+      nil -> false
+      _exporter -> true
+    end
+  end
+
+  @doc """
   Initialize OpenTelemetry with resource attributes and exporters.
   Called from application.ex
   """

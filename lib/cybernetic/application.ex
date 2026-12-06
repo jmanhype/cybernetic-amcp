@@ -19,16 +19,22 @@ defmodule Cybernetic.Application do
       env = Application.get_env(:cybernetic, :environment, :prod)
       minimal_test? = Application.get_env(:cybernetic, :minimal_test_mode, false)
 
-      # Initialize OpenTelemetry with error handling
+      # Initialize OpenTelemetry: resource attributes and
+      # propagators always; trace export only when a
+      # collector endpoint is configured
+      # (OTEL_EXPORTER_OTLP_ENDPOINT, config/runtime.exs).
+      # Without an endpoint the SDK records nothing and
+      # stays quiet — boot never depends on a collector.
       if env != :test do
-        try do
-          Cybernetic.Telemetry.OTEL.setup()
-          Logger.info("OpenTelemetry initialized for service: cybernetic")
-        rescue
-          e ->
-            Logger.warning("OpenTelemetry initialization failed: #{inspect(e)}")
-            # Continue without OpenTelemetry for now
-            :ok
+        Cybernetic.Telemetry.OTEL.setup()
+
+        if Cybernetic.Telemetry.OTEL.export_configured?() do
+          Logger.info("OpenTelemetry initialized for service: cybernetic (trace export enabled)")
+        else
+          Logger.info(
+            "OpenTelemetry initialized for service: cybernetic " <>
+              "(trace export off — OTEL_EXPORTER_OTLP_ENDPOINT not set)"
+          )
         end
       end
 
