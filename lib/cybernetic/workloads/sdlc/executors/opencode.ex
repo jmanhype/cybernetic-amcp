@@ -6,9 +6,10 @@ defmodule Cybernetic.Workloads.SDLC.Executors.OpencodeExecutor do
 
   ## Audit verdict this module is built on
 
-  The pre-existing oh-my-opencode integration
-  (`Cybernetic.Integrations.OhMyOpencode.*`) never gave
-  the factory a way to *dispatch work* to opencode:
+  The pre-existing oh-my-opencode integration (the four
+  modules under `lib/cybernetic/integrations/oh_my_opencode/`)
+  never gave the factory a way to *dispatch work* to
+  opencode:
 
   - `MCPProvider` is a real Anubis MCP server in the
     application tree (mounted at `/mcp` by the edge
