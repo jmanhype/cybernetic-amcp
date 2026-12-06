@@ -143,4 +143,47 @@ defmodule Cybernetic.VSM.Node.FleetTest do
 
     assert :ok = NodeSupervisor.retire_node("sdlc/pressured")
   end
+
+  test "a repo spec's worker_kinds and paths reach the node's envelope and target" do
+    start_fleet([
+      %{
+        repo: "test/producing-sandbox",
+        worker_kinds: [:triage, :reviewer, :tester, :coder],
+        repo_path: "/tmp/fleet-test-checkout",
+        evidence_dir: "/tmp/fleet-test-evidence"
+      },
+      %{repo: "test/triage-only"}
+    ])
+
+    # Both nodes spawn from their repo specs. Their cycles
+    # run against the real GitHubFeed for repos that do not
+    # exist, so each cycle is an honest feed error — the
+    # grant and target assertions below are what this test
+    # is about, not the cycles.
+    report = Fleet.run_once()
+    assert Enum.sort(report.spawned) == ["sdlc/producing-sandbox", "sdlc/triage-only"]
+    assert {:error, :feed_unavailable} = report.cycles["sdlc/producing-sandbox"]
+
+    # The producing spec's grant is the node's founding
+    # ChildS5 envelope, and its checkout/evidence paths
+    # ride the target the producing kinds work from.
+    assert {:ok, config} = NodeSupervisor.node_config("sdlc/producing-sandbox")
+    assert config.worker_kinds == [:triage, :reviewer, :tester, :coder]
+    assert config.target.repo_path == "/tmp/fleet-test-checkout"
+    assert config.target.evidence_dir == "/tmp/fleet-test-evidence"
+
+    assert NodeSupervisor.node_metrics("sdlc/producing-sandbox").envelope.worker_kinds ==
+             [:triage, :reviewer, :tester, :coder]
+
+    # A bare repo spec keeps the triage-only default and
+    # no paths: the widening is per-node, never global.
+    assert {:ok, triage} = NodeSupervisor.node_config("sdlc/triage-only")
+    assert triage.worker_kinds == [:triage]
+    refute Map.has_key?(triage.target, :repo_path)
+    refute Map.has_key?(triage.target, :evidence_dir)
+    assert NodeSupervisor.node_metrics("sdlc/triage-only").envelope.worker_kinds == [:triage]
+
+    assert :ok = NodeSupervisor.retire_node("sdlc/producing-sandbox")
+    assert :ok = NodeSupervisor.retire_node("sdlc/triage-only")
+  end
 end

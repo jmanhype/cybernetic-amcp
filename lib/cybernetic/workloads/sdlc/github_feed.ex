@@ -16,11 +16,37 @@ defmodule Cybernetic.Workloads.SDLC.GitHubFeed do
   produce no forecast, so a dark feed can never fabricate
   demand.
 
+  Items carry the issue's `title` and `body` (the
+  reviewer and coder kinds work from them), a fenced
+  ```diff block extracted as `:diff` when present, and —
+  the operator's task-data protocol, proven by the
+  step-4 live-proof driver and promoted here — an
+  `<!-- s1-proof ... -->` hint block parsed into the
+  item's dispatch fields: `work:` names the worker kind
+  (whitelisted; anything else is ignored, never an atom
+  minted from queue text), `scope_paths:` / `max_files:`
+  the mandate scope, `acceptance_tests:` /
+  `acceptance_commands:` the mandate acceptance checks,
+  and `reproduction:` the coder gate's reproduction
+  command. An item carrying a hint block is
+  operator-authored task data, so its mandate strength is
+  `:explicit`; an unhinted item keeps the feed default
+  (`:inferred` — the node noticed it itself).
+
   `snapshot/2` is the pure payload mapping, public so it
   can be verified against fixtures without HTTP.
   """
 
   @api "https://api.github.com"
+
+  # The hint block's `work:` values, whitelisted: queue
+  # text never mints atoms.
+  @hint_kinds %{
+    "triage" => :triage,
+    "reviewer" => :reviewer,
+    "tester" => :tester,
+    "coder" => :coder
+  }
 
   @doc """
   Build the feed fun for `repo` ("owner/name"). Options:
@@ -94,19 +120,121 @@ defmodule Cybernetic.Workloads.SDLC.GitHubFeed do
     items =
       Enum.map(issues, fn issue ->
         kind = if Map.has_key?(issue, "pull_request"), do: :pr, else: :issue
+        body = issue["body"] || ""
 
         %{
           id: "#{kind}-#{issue["number"]}",
           kind: kind,
           number: issue["number"],
+          title: issue["title"],
+          body: body,
           age_days: age_days(issue["created_at"]),
           labels: Enum.map(issue["labels"] || [], & &1["name"])
         }
+        |> put_diff(body)
+        |> put_hints(body)
       end)
 
     {:ok, items}
   rescue
     _ -> {:error, :malformed_payload}
+  end
+
+  defp put_diff(item, body) do
+    case Regex.run(~r/```diff\n(.*?)```/s, body) do
+      [_, diff] -> Map.put(item, :diff, diff)
+      _ -> item
+    end
+  end
+
+  # The `<!-- s1-proof ... -->` hint block: `key: value`
+  # lines inside an HTML comment, parsed into the item's
+  # dispatch fields (see the moduledoc). No block — or a
+  # block with no recognized keys — leaves the item a
+  # plain feed item.
+  defp put_hints(item, body) do
+    case parse_hint_block(body) do
+      nil ->
+        item
+
+      hints ->
+        item
+        |> Map.put(:strength, :explicit)
+        |> put_work(hints)
+        |> put_scope(hints)
+        |> put_acceptance(hints)
+        |> put_reproduction(hints)
+    end
+  end
+
+  defp parse_hint_block(body) do
+    case Regex.run(~r/<!--\s*s1-proof(.*?)-->/s, body || "") do
+      [_, block] -> parse_hint_lines(block)
+      _ -> nil
+    end
+  end
+
+  defp parse_hint_lines(block) do
+    block
+    |> String.split("\n", trim: true)
+    |> Enum.reduce(%{}, fn line, acc ->
+      case String.split(line, ":", parts: 2) do
+        [key, value] -> Map.put(acc, String.trim(key), String.trim(value))
+        _ -> acc
+      end
+    end)
+  end
+
+  defp put_work(item, hints) do
+    case Map.fetch(@hint_kinds, hints["work"] || "") do
+      {:ok, kind} -> Map.put(item, :work, kind)
+      :error -> item
+    end
+  end
+
+  defp put_scope(item, hints) do
+    if hints["scope_paths"] || hints["max_files"] do
+      paths =
+        (hints["scope_paths"] || "")
+        |> String.split(",", trim: true)
+        |> Enum.map(&String.trim/1)
+
+      max_files =
+        case hints["max_files"] do
+          nil -> nil
+          value -> parse_max_files(value)
+        end
+
+      Map.put(item, :scope, %{paths: paths, max_files: max_files})
+    else
+      item
+    end
+  end
+
+  defp parse_max_files(value) do
+    case Integer.parse(value) do
+      {count, _rest} -> count
+      :error -> nil
+    end
+  end
+
+  defp put_acceptance(item, hints) do
+    if hints["acceptance_tests"] || hints["acceptance_commands"] do
+      Map.put(item, :acceptance, %{
+        tests: List.wrap(hints["acceptance_tests"]),
+        commands: List.wrap(hints["acceptance_commands"])
+      })
+    else
+      item
+    end
+  end
+
+  defp put_reproduction(item, hints) do
+    if hints["reproduction"] do
+      Map.put(item, :reproduction, hints["reproduction"])
+    else
+      item
+    end
   end
 
   defp age_days(nil), do: 0

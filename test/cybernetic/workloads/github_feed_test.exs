@@ -49,4 +49,79 @@ defmodule Cybernetic.Workloads.SDLC.GitHubFeedTest do
   test "for_repo returns a feed fun" do
     assert is_function(GitHubFeed.for_repo("jmanhype/cybernetic-amcp"), 0)
   end
+
+  test "snapshot carries title and body on every item" do
+    assert {:ok, %{items: [item]}} = GitHubFeed.snapshot([issue(3, "Body of issue 3.")], @rate)
+    assert item.title == "Issue 3"
+    assert item.body == "Body of issue 3."
+    # An unhinted item stays a plain feed item: no dispatch
+    # fields are invented for it.
+    refute Map.has_key?(item, :work)
+    refute Map.has_key?(item, :strength)
+    refute Map.has_key?(item, :diff)
+    refute Map.has_key?(item, :scope)
+    refute Map.has_key?(item, :acceptance)
+  end
+
+  test "snapshot extracts a fenced diff block" do
+    body = "Proposal:\n\n```diff\n-old\n+new\n```\n"
+    assert {:ok, %{items: [item]}} = GitHubFeed.snapshot([issue(4, body)], @rate)
+    assert item.diff == "-old\n+new\n"
+  end
+
+  test "snapshot parses the s1-proof hint block into dispatch fields" do
+    body = """
+    Fix the clamp.
+
+    <!-- s1-proof
+    work: coder
+    scope_paths: lib/
+    max_files: 2
+    acceptance_tests: mix test
+    reproduction: mix test
+    -->
+    """
+
+    assert {:ok, %{items: [item]}} = GitHubFeed.snapshot([issue(5, body)], @rate)
+    assert item.work == :coder
+    assert item.strength == :explicit
+    assert item.scope == %{paths: ["lib/"], max_files: 2}
+    assert item.acceptance == %{tests: ["mix test"], commands: []}
+    assert item.reproduction == "mix test"
+  end
+
+  test "snapshot parses a tester hint and acceptance commands" do
+    body = """
+    Run the suite.
+
+    <!-- s1-proof
+    work: tester
+    acceptance_commands: mix test test/sandbox_calc_test.exs
+    -->
+    """
+
+    assert {:ok, %{items: [item]}} = GitHubFeed.snapshot([issue(6, body)], @rate)
+    assert item.work == :tester
+    assert item.acceptance == %{tests: [], commands: ["mix test test/sandbox_calc_test.exs"]}
+    refute Map.has_key?(item, :scope)
+  end
+
+  test "snapshot ignores an unknown work value — queue text never mints kinds" do
+    body = "Hi.\n\n<!-- s1-proof\nwork: destroyer\n-->\n"
+
+    assert {:ok, %{items: [item]}} = GitHubFeed.snapshot([issue(7, body)], @rate)
+    refute Map.has_key?(item, :work)
+    # The block still marks the item operator-authored.
+    assert item.strength == :explicit
+  end
+
+  defp issue(number, body) do
+    %{
+      "number" => number,
+      "title" => "Issue #{number}",
+      "body" => body,
+      "created_at" => DateTime.utc_now() |> DateTime.to_iso8601(),
+      "labels" => []
+    }
+  end
 end

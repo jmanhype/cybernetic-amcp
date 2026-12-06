@@ -39,11 +39,17 @@ defmodule Cybernetic.VSM.Node.Fleet do
   An entry is either a full `%Cybernetic.VSM.Node.Config{}`
   (used as-is — tests and embedders inject feeds this way)
   or a repo spec map `%{repo: "owner/name"}` (optionally
-  with `:node_id` and `:s3_budgets`), which the Fleet turns
-  into an SDLC config fed by
+  with `:node_id`, `:s3_budgets`, `:worker_kinds`, and —
+  for kinds that work a local tree — `:repo_path` and
+  `:evidence_dir`, which land in the node's target), which
+  the Fleet turns into an SDLC config fed by
   `Cybernetic.Workloads.SDLC.GitHubFeed`. In `runtime.exs`
   the `SDLC_FLEET_REPOS` env var (comma-separated
-  `owner/name` list) populates the repo-spec form, and
+  `owner/name` list) populates the repo-spec form, the
+  `SDLC_FLEET_PRODUCING_REPOS` subset of it is granted the
+  producing worker kinds, `SDLC_FLEET_CHECKOUT_DIR` /
+  `SDLC_FLEET_EVIDENCE_DIR` give producing nodes their
+  host-prepared checkout and evidence paths, and
   `SDLC_FLEET_INTERVAL_MS` overrides the cadence. The
   shipped default is an empty fleet: the scheduler boots
   and idles.
@@ -61,7 +67,12 @@ defmodule Cybernetic.VSM.Node.Fleet do
   alias Cybernetic.Workloads.SDLC.GitHubFeed
 
   @default_interval_ms 60_000
-  @cycle_timeout_ms 90_000
+  # A pass waits for every node's cycle under one shared
+  # deadline; a producing cycle (LLM review, test runs, a
+  # coder task plus its gate stack) runs for minutes, so
+  # the deadline is sized to the workload's own call
+  # timeout rather than to triage seconds.
+  @cycle_timeout_ms 360_000
 
   # ------------------------------------------------------------------
   # Client API
@@ -295,12 +306,31 @@ defmodule Cybernetic.VSM.Node.Fleet do
       purpose: "sdlc:#{repo}",
       s3_budgets: Map.get(spec, :s3_budgets, %{}),
       # Fleet nodes are kind-governed from the start
-      # (producing-S1 build): triage is the only kind the
-      # SDLC workload dispatches today; widening a live
-      # node's allowance is an amendment, not a config edit.
-      # An explicit `worker_kinds` in the repo spec wins.
+      # (producing-S1 build): the founding grant defaults
+      # to triage only. A repo spec may grant more — the
+      # producing kinds — and that grant becomes the
+      # node's ChildS5 envelope at spawn; widening a LIVE
+      # node's allowance afterwards is an amendment
+      # (scale_child/2), never a config edit. An explicit
+      # `worker_kinds` in the repo spec wins.
       worker_kinds: Map.get(spec, :worker_kinds, [:triage]),
-      target: %{repo: repo, credential_ref: "github-token", feed: GitHubFeed.for_repo(repo)}
+      target:
+        %{repo: repo, credential_ref: "github-token", feed: GitHubFeed.for_repo(repo)}
+        |> put_target_path(:repo_path, Map.get(spec, :repo_path))
+        |> put_target_path(:evidence_dir, Map.get(spec, :evidence_dir))
     }
   end
+
+  # The producing kinds work a local tree: a repo spec may
+  # name the node's checkout (`:repo_path` — the tester and
+  # coder copy it, never write it) and where gated patch +
+  # evidence records land (`:evidence_dir`). Absent or
+  # non-string values leave the target without the key, so
+  # a triage-only node is byte-identical to before.
+  defp put_target_path(target, _key, nil), do: target
+
+  defp put_target_path(target, key, path) when is_binary(path),
+    do: Map.put(target, key, path)
+
+  defp put_target_path(target, _key, _other), do: target
 end
