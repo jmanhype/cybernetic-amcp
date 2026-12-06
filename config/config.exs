@@ -173,6 +173,21 @@ config :cybernetic, :magg,
   args: ["serve"],
   cd: "/home/hatch/workspace/magg-sidecar"
 
+# oh-my-opencode executor (track C): a :coder mandate
+# naming `executor: :opencode` runs the external
+# `opencode run` harness through
+# Cybernetic.Workloads.SDLC.Executors.OpencodeExecutor.
+# :command is the binary; :mcp_url, when set, is
+# registered in the run's opencode.json as the Cybernetic
+# MCP server (the MCPProvider mounted at /mcp), so the
+# agent works with this system's own tools while it
+# codes. Hosts without the binary fail opencode-mandated
+# tasks honestly as :opencode_unavailable — there is no
+# silent fallback to the GLM executor.
+config :cybernetic, :opencode,
+  command: "opencode",
+  mcp_url: nil
+
 # Embeddings: the single embedding source for capabilities discovery,
 # content semantic search, and S4 memory (Axiomatic Design couplings
 # #4/#5). Default provider is Ollama (local, no API key) with its

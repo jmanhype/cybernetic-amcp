@@ -24,7 +24,9 @@ defmodule Cybernetic.Workloads.SDLC.GitHubFeed do
   `<!-- s1-proof ... -->` hint block parsed into the
   item's dispatch fields: `work:` names the worker kind
   (whitelisted; anything else is ignored, never an atom
-  minted from queue text), `scope_paths:` / `max_files:`
+  minted from queue text), `executor:` names the coder
+  executor (`glm` / `opencode`, whitelisted the same way;
+  track C), `scope_paths:` / `max_files:`
   the mandate scope, `acceptance_tests:` /
   `acceptance_commands:` the mandate acceptance checks,
   `reproduction:` the coder gate's reproduction
@@ -49,6 +51,13 @@ defmodule Cybernetic.Workloads.SDLC.GitHubFeed do
     "reviewer" => :reviewer,
     "tester" => :tester,
     "coder" => :coder
+  }
+
+  # The hint block's `executor:` values, whitelisted the
+  # same way: queue text never mints executors.
+  @hint_executors %{
+    "glm" => :glm,
+    "opencode" => :opencode
   }
 
   @doc """
@@ -164,6 +173,7 @@ defmodule Cybernetic.Workloads.SDLC.GitHubFeed do
         item
         |> Map.put(:strength, :explicit)
         |> put_work(hints)
+        |> put_executor(hints)
         |> put_scope(hints)
         |> put_acceptance(hints)
         |> put_reproduction(hints)
@@ -192,6 +202,13 @@ defmodule Cybernetic.Workloads.SDLC.GitHubFeed do
   defp put_work(item, hints) do
     case Map.fetch(@hint_kinds, hints["work"] || "") do
       {:ok, kind} -> Map.put(item, :work, kind)
+      :error -> item
+    end
+  end
+
+  defp put_executor(item, hints) do
+    case Map.fetch(@hint_executors, hints["executor"] || "") do
+      {:ok, executor} -> Map.put(item, :executor, executor)
       :error -> item
     end
   end

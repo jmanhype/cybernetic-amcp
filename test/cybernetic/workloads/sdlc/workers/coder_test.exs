@@ -94,4 +94,86 @@ defmodule Cybernetic.Workloads.SDLC.Workers.CoderTest do
 
     assert [_] = entries("s1_patch_failed")
   end
+
+  # --- Track C: mandate-named executor selection --------
+
+  defp git_fixture_repo do
+    suffix = Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
+    repo = Path.join(System.tmp_dir!(), "coder_opencode_#{suffix}")
+    File.mkdir_p!(Path.join(repo, "lib"))
+    File.write!(Path.join(repo, "lib/code.txt"), "original\n")
+    git!(repo, ["init", "-q"])
+    git!(repo, ["add", "-A"])
+    git!(repo, ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "base"])
+    repo
+  end
+
+  defp git!(repo, args) do
+    {_out, 0} = System.cmd("git", args, cd: repo, stderr_to_stdout: true)
+    :ok
+  end
+
+  defp opencode_mandate(ctx) do
+    {:ok, mandate} =
+      Mandate.new(%{
+        node_id: ctx.config.node_id,
+        item_id: "issue-5",
+        kind: :coder,
+        executor: :opencode
+      })
+
+    mandate
+  end
+
+  test "a mandate naming :opencode runs the opencode executor and records it", ctx do
+    repo = git_fixture_repo()
+
+    runner = fn spec ->
+      File.write!(Path.join(spec.cd, "lib/code.txt"), "changed by opencode\n")
+      {:ok, %{exit_status: 0, output: ""}}
+    end
+
+    assert {:ok, artifact} =
+             Coder.run(opencode_mandate(ctx), %{
+               config: ctx.config,
+               item: %{id: "issue-5"},
+               repo_path: repo,
+               opencode_runner: runner
+             })
+
+    assert artifact.kind == :patch
+    assert artifact.executor == :opencode
+    assert artifact.executor_status == :complete
+    assert artifact.patch =~ "changed by opencode"
+
+    assert [entry] = entries("s1_patch_proposed")
+    assert entry["payload"]["executor"] == "opencode"
+  end
+
+  test "an opencode failure surfaces as itself — the GLM path never runs", ctx do
+    repo = git_fixture_repo()
+    test_pid = self()
+
+    llm = fn _prompt ->
+      send(test_pid, :glm_llm_called)
+      {:ok, "FILE: lib/code.txt\n<<<\nshould never land\n>>>\nDONE\n"}
+    end
+
+    runner = fn _spec -> {:ok, %{exit_status: 2, output: "opencode exploded"}} end
+
+    assert {:error, {:opencode_failed, 2, _output}} =
+             Coder.run(opencode_mandate(ctx), %{
+               config: ctx.config,
+               item: %{id: "issue-5"},
+               repo_path: repo,
+               llm: llm,
+               opencode_runner: runner
+             })
+
+    refute_received :glm_llm_called
+
+    assert [entry] = entries("s1_patch_failed")
+    assert entry["payload"]["executor"] == "opencode"
+    assert entry["payload"]["reason"] =~ "opencode_failed"
+  end
 end

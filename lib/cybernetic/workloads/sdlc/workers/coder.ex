@@ -6,10 +6,17 @@ defmodule Cybernetic.Workloads.SDLC.Workers.Coder do
 
   The worker proposes; it does not judge. The actual loop
   runs through a `Cybernetic.VSM.Node.Executor` — a module
-  implementing the behaviour, or a fun of the same shape —
-  injected as `ctx.executor` (`config.target.executor`),
-  defaulting to
-  `Cybernetic.Workloads.SDLC.Executors.GLMExecutor`. What
+  implementing the behaviour, or a fun of the same shape.
+  Which executor runs is the *mandate's* choice (track C):
+  `mandate.executor` names `:glm` (the default; the
+  in-process GLM loop) or `:opencode` (the oh-my-opencode
+  harness as an external process). An executor injected as
+  `ctx.executor` (`config.target.executor`) still wins —
+  that is the test seam — but in production nothing sets
+  it, so the mandate decides, per task. A mandate naming
+  `:opencode` never falls back to the GLM executor: an
+  opencode failure is recorded as an opencode failure.
+  What
   comes back is a *candidate*: the workload runs it
   through the 5-gate stack
   (`Cybernetic.Workloads.SDLC.Gates`) outside this
@@ -63,6 +70,7 @@ defmodule Cybernetic.Workloads.SDLC.Workers.Coder do
   alias Cybernetic.Workloads.SDLC.CraftStudy
   alias Cybernetic.Workloads.SDLC.EOS
   alias Cybernetic.Workloads.SDLC.Executors.GLMExecutor
+  alias Cybernetic.Workloads.SDLC.Executors.OpencodeExecutor
 
   @impl true
   def kind, do: :coder
@@ -81,6 +89,7 @@ defmodule Cybernetic.Workloads.SDLC.Workers.Coder do
           patch: result.patch,
           files_changed: result.files_changed,
           turns: result.turns,
+          executor: mandate.executor,
           executor_status: result.status
         }
         |> put_claim(claim)
@@ -90,6 +99,7 @@ defmodule Cybernetic.Workloads.SDLC.Workers.Coder do
         node_id: config.node_id,
         repo: Map.get(config.target, :repo),
         item_id: mandate.item_id,
+        executor: mandate.executor,
         executor_status: result.status,
         files_changed: result.files_changed,
         turns: result.turns,
@@ -120,6 +130,7 @@ defmodule Cybernetic.Workloads.SDLC.Workers.Coder do
           node_id: config.node_id,
           repo: Map.get(config.target, :repo),
           item_id: mandate.item_id,
+          executor: mandate.executor,
           reason: inspect(reason)
         })
 
@@ -304,14 +315,28 @@ defmodule Cybernetic.Workloads.SDLC.Workers.Coder do
   end
 
   defp dispatch(ctx, mandate, repo_path, item) do
-    job = %{repo_path: repo_path, item: item, llm: ctx[:llm], work_root: ctx[:work_root]}
+    job = %{
+      repo_path: repo_path,
+      item: item,
+      llm: ctx[:llm],
+      work_root: ctx[:work_root],
+      opencode_runner: ctx[:opencode_runner]
+    }
 
-    case ctx[:executor] || GLMExecutor do
+    case ctx[:executor] || executor_module(mandate) do
       executor when is_atom(executor) -> executor.execute(mandate, job)
       executor when is_function(executor, 2) -> executor.(mandate, job)
       _other -> {:error, :invalid_executor}
     end
   end
+
+  # The mandate names the hands (track C): `:opencode`
+  # runs the oh-my-opencode executor; anything else —
+  # `:glm`, the default every pre-seam mandate carries —
+  # runs the GLM executor, exactly as before the seam
+  # existed.
+  defp executor_module(%Mandate{executor: :opencode}), do: OpencodeExecutor
+  defp executor_module(%Mandate{}), do: GLMExecutor
 
   defp contribute(ctx, mandate) do
     if plan_id = ctx[:plan_id] do
