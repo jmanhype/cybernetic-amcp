@@ -455,3 +455,12 @@ fleet_config =
   end
 
 config :cybernetic, Cybernetic.VSM.Node.Fleet, fleet_config
+
+# Per-node AMQP bus (Track E): SDLC_NODE_BUS=amqp opts every
+# fleet node into the bus — each node gets its own work
+# queue and publishes its algedonic escalations over the
+# bus (see Cybernetic.VSM.Node.Bus). Unset, fleet nodes
+# keep the injected-feed-only behavior exactly as before.
+if System.get_env("SDLC_NODE_BUS") == "amqp" do
+  config :cybernetic, :node_bus, enabled: true
+end

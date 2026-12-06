@@ -12,7 +12,13 @@ defmodule Cybernetic.Workloads.SDLC do
      items}` — open issues and PRs with kind, age, and
      labels. Items the node has already processed are
      deduplicated by id; each new item is emitted as
-     `[:cybernetic, :work, :started]` telemetry.
+     `[:cybernetic, :work, :started]` telemetry. On a
+     bus-enabled node (`config.target.bus == :amqp`,
+     Track E) the snapshot additionally drains the node's
+     AMQP work queue (`Cybernetic.VSM.Node.Bus`) into the
+     same item list, so a bus-delivered item takes this
+     exact path; with the bus off the feed is the only
+     input, as before.
   2. **Goldrush.** The node registered a `:burst_traffic`
      rule (shadow) over its work stream at start; each cycle
      asks the Engine to evaluate now, so the rule's view of
@@ -124,6 +130,7 @@ defmodule Cybernetic.Workloads.SDLC do
   alias Cybernetic.Goldrush.Engine
   alias Cybernetic.Telemetry.OTEL
   alias Cybernetic.VSM.Node.Beliefs
+  alias Cybernetic.VSM.Node.Bus
   alias Cybernetic.VSM.Node.Config
   alias Cybernetic.VSM.Node.Mandate
   alias Cybernetic.VSM.Node.Worker
@@ -309,9 +316,34 @@ defmodule Cybernetic.Workloads.SDLC do
     feed = Map.get(config.target, :feed)
 
     if is_function(feed, 0) do
-      call_feed(feed)
+      case call_feed(feed) do
+        {:ok, snapshot} -> {:ok, merge_bus_items(config, snapshot)}
+        {:error, _reason} = error -> error
+      end
     else
       {:error, :no_feed}
+    end
+  end
+
+  # The node's AMQP inbox (Track E): on a bus-enabled node,
+  # items delivered over the bus are drained into the same
+  # snapshot the injected feed produced, so they take the
+  # cycle's one work path — dedup by id against `seen`,
+  # admission through ChildS3's valve, the same audit
+  # records. (ChildS4's forecast still scans the injected
+  # feed, as it always has; bus items are work, not a
+  # second scan source.) With the bus off (or
+  # the consumer unreachable) the snapshot is byte-identical
+  # to the pre-bus behavior: the injected feed is the only
+  # input.
+  defp merge_bus_items(config, snapshot) do
+    if Bus.enabled?(config) do
+      case Bus.drain(config.node_id) do
+        {:ok, items} -> %{snapshot | items: snapshot.items ++ items}
+        {:error, _reason} -> snapshot
+      end
+    else
+      snapshot
     end
   end
 
@@ -472,6 +504,26 @@ defmodule Cybernetic.Workloads.SDLC do
       kind: :amendment_proposal,
       cycle: forecast.cycle
     })
+
+    # On a bus-enabled node the same escalation is also
+    # published over AMQP (Track E) — the algedonic
+    # channel is the one upward publication the bus
+    # carries (Bus.publish_algedonic/3 refuses anything
+    # carrying the forecast itself, §7). It rides only
+    # this escalation path: when the child self-amends
+    # inside its cohesion ceiling nothing escalates, on
+    # any channel. Best-effort, like the telemetry: a
+    # failed publish never changes the outcome.
+    if Bus.enabled?(config) do
+      _ =
+        Bus.publish_algedonic(config, %{
+          kind: :amendment_proposal,
+          intensity: 5,
+          detail: %{cycle: forecast.cycle}
+        })
+
+      :ok
+    end
 
     :ok
   end

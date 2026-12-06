@@ -318,7 +318,22 @@ defmodule Cybernetic.VSM.Node.Fleet do
         %{repo: repo, credential_ref: "github-token", feed: GitHubFeed.for_repo(repo)}
         |> put_target_path(:repo_path, Map.get(spec, :repo_path))
         |> put_target_path(:evidence_dir, Map.get(spec, :evidence_dir))
+        |> put_bus_opt_in()
     }
+  end
+
+  # Per-node AMQP bus (Track E): when the deployment opts
+  # in (`config :cybernetic, :node_bus, enabled: true` —
+  # SDLC_NODE_BUS=amqp in runtime config), fleet nodes run
+  # with the bus as an additional input and their algedonic
+  # escalations ride it. Without the opt-in the target is
+  # byte-identical to before.
+  defp put_bus_opt_in(target) do
+    if Application.get_env(:cybernetic, :node_bus, [])[:enabled] == true do
+      Map.put(target, :bus, :amqp)
+    else
+      target
+    end
   end
 
   # The producing kinds work a local tree: a repo spec may
