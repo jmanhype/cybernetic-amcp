@@ -398,6 +398,21 @@ defmodule Cybernetic.VSM.Recursive.Supervisor do
   override causes that exist; there is no quota-driven parent
   kill path).
 
+  The third cause, `:algedonic_intervention` (Pedram-route
+  redesign, step 4; spec `docs/PEDRAM-ROUTE-SPEC.md` §7.3),
+  is the intervention ladder's L3 rung and follows NONE of
+  the deliberate-retirement discipline below: the drain
+  guard and the sub-nodes-live refusal are overridden at
+  this rung only. Sub-nodes are retired first — forcibly,
+  leaves before roots, each with the algedonic cause (never
+  `:parent_died`: that is the cascade of an unplanned
+  death, and this death is planned) — then the node itself.
+  Every forced retirement is recorded (`:node_retire_forced`)
+  with the in-flight worker count it interrupted. The
+  ladder reaches this rung only through witness and
+  attenuation and suspension, on a signal that persisted
+  through all three; nothing else in the tree calls it.
+
   A deliberate retirement never lands on in-flight work: if
   the child's ChildS3 still has active workers when the
   retire is decided, the retirement is refused with
@@ -430,6 +445,10 @@ defmodule Cybernetic.VSM.Recursive.Supervisor do
   Lifecycle, with winner and loser named).
   """
   def kill_child(child_id), do: kill_child(child_id, :operator_kill)
+
+  def kill_child(child_id, :algedonic_intervention) do
+    force_retire(child_id)
+  end
 
   def kill_child(child_id, cause) when cause in [:operator_kill, :policy_directive] do
     case Lifecycle.children_of(child_id) do
@@ -471,6 +490,34 @@ defmodule Cybernetic.VSM.Recursive.Supervisor do
         )
 
         {:error, {:workers_in_flight, active}}
+    end
+  end
+
+  # The L3 forced retirement (see kill_child/2's doc):
+  # sub-nodes first, recursively — leaves before roots —
+  # then the node itself, each recorded with the in-flight
+  # count the override interrupted. A node that is not live
+  # is not recorded as forced: its death already has its
+  # own record, and the ladder's rung is answered
+  # {:error, :not_found} like any other stop request
+  # against a dead id.
+  defp force_retire(child_id) do
+    if Lifecycle.child_state(child_id) == :live do
+      child_id
+      |> Lifecycle.children_of()
+      |> Enum.each(&force_retire/1)
+
+      active = workers_in_flight(child_id)
+
+      Log.record(:node_retire_forced, %{
+        child_id: child_id,
+        cause: :algedonic_intervention,
+        workers_active: active
+      })
+
+      request_stop(child_id, :algedonic_intervention)
+    else
+      {:error, :not_found}
     end
   end
 
@@ -731,6 +778,7 @@ defmodule Cybernetic.VSM.Recursive.Supervisor do
       memory_used_mb: s3_state && s3_state.memory_mb,
       quota_violations: s3_state && s3_state.violations,
       gate_open: s3_state && s3_state.gate_open,
+      held: s3_state && s3_state.held,
       submissions_in_window: s3_state && s3_state.submissions_in_window,
       workers_active: s3_state && s3_state.workers_active,
       worker_bound: s3_state && s3_state.bounds.workers,
@@ -863,6 +911,18 @@ defmodule Cybernetic.VSM.Recursive.Lifecycle do
     sub-nodes live (see `Recursive.Supervisor.kill_child/2`),
     so the cascade is only ever reached by death, never by
     a retire request.
+  - **Holds (step 4).** `set_hold/2` is the intervention
+    ladder's L2 seam (spec §7.3): a hold is placed on a live
+    node by pushing it into the node's ChildS3 — the valve
+    refuses admissions (`{:error, :suspended}`) while it
+    stands — and the placement is recorded
+    (`:node_hold_placed` / `:node_hold_lifted`) only once
+    the push is acked, so a recorded hold is a hold in
+    force. Holds are placed and lifted only by the ladder;
+    the set Lifecycle keeps is the ladder's bookkeeping (the
+    operative flag is ChildS3's), it is not rebuilt across
+    a Lifecycle restart, and a node's death drops its entry
+    — the flag dies with the unit it held.
   - **Own restart.** If Lifecycle itself restarts, `init/1`
     rebuilds its rows from the `:vsm_children` table (owned
     by the parent supervisor, which outlives it) and
@@ -960,9 +1020,9 @@ defmodule Cybernetic.VSM.Recursive.Lifecycle do
   @doc """
   Register a started child, retaining its spawn spec in the
   directory row. The retained spec is how the fleet can be
-  described after the fact — Parent S4's proposal actor
-  (step 4) reads a live node's config from it to propose a
-  sibling; nothing executes from the retained copy.
+  described after the fact — a live node's config is read
+  from it by the node facade and the intervention ladder;
+  nothing executes from the retained copy.
   """
   @spec register(String.t(), pid(), term(), term()) :: :ok
   def register(child_id, root_pid, purpose, spec) do
@@ -989,7 +1049,8 @@ defmodule Cybernetic.VSM.Recursive.Lifecycle do
 
   @doc """
   Request termination of a child for an enumerated cause
-  (`:operator_kill | :policy_directive`). First request wins.
+  (`:operator_kill | :policy_directive |
+  :algedonic_intervention`). First request wins.
   """
   @spec request_stop(String.t(), atom()) ::
           :ok | {:error, :not_found} | {:error, :termination_conflict}
@@ -999,6 +1060,32 @@ defmodule Cybernetic.VSM.Recursive.Lifecycle do
     # in the CALLER while the termination completes and is
     # recorded. 30 s covers a nested shutdown stack.
     GenServer.call(__MODULE__, {:request_stop, child_id, cause}, 30_000)
+  end
+
+  @doc """
+  Place or lift a hold on a live node (Pedram-route
+  redesign, step 4; spec §7.3, rung L2).
+
+  The hold is pushed into the node's ChildS3 and this call
+  returns only after the push is acked, so `:ok` means the
+  hold is IN FORCE: the node's valve refuses admissions
+  with `{:error, :suspended}` while it stands, and the node
+  otherwise lives — it measures, forecasts, settles. The
+  placement is audit-recorded (`:node_hold_placed` /
+  `:node_hold_lifted`) after the ack. An unknown node
+  answers `{:error, :not_found}`; a node whose termination
+  has begun answers `{:error, :child_terminating}` and no
+  hold is recorded — a hold that is not in force is not
+  written into the record as if it were.
+
+  Holds are placed and lifted only by the intervention
+  ladder (`Cybernetic.VSM.Node.Intervention`); this seam
+  executes, it does not decide.
+  """
+  @spec set_hold(String.t(), boolean()) ::
+          :ok | {:error, :not_found} | {:error, :child_terminating}
+  def set_hold(child_id, held) when is_binary(child_id) and is_boolean(held) do
+    GenServer.call(__MODULE__, {:set_hold, child_id, held}, 30_000)
   end
 
   @doc "Request a child's self-stop (cast from its own S3; never blocks the tree)."
@@ -1040,7 +1127,7 @@ defmodule Cybernetic.VSM.Recursive.Lifecycle do
         %{}
       end
 
-    {:ok, %{rows: rows, pending: [], recent: []}}
+    {:ok, %{rows: rows, pending: [], recent: [], holds: MapSet.new()}}
   end
 
   @impl true
@@ -1148,6 +1235,33 @@ defmodule Cybernetic.VSM.Recursive.Lifecycle do
     end
   end
 
+  def handle_call({:set_hold, child_id, held}, _from, state) do
+    if Map.has_key?(state.rows, child_id) do
+      set_hold_on_live_child(state, child_id, held)
+    else
+      {:reply, {:error, :not_found}, state}
+    end
+  end
+
+  defp set_hold_on_live_child(state, child_id, held) do
+    case push_hold(child_id, held) do
+      :ok ->
+        Log.record(if(held, do: :node_hold_placed, else: :node_hold_lifted), %{
+          child_id: child_id
+        })
+
+        holds =
+          if held,
+            do: MapSet.put(state.holds, child_id),
+            else: MapSet.delete(state.holds, child_id)
+
+        {:reply, :ok, %{state | holds: holds}}
+
+      {:error, _reason} = error ->
+        {:reply, error, state}
+    end
+  end
+
   def handle_call({:child_state, child_id}, _from, state) do
     reply =
       cond do
@@ -1200,7 +1314,8 @@ defmodule Cybernetic.VSM.Recursive.Lifecycle do
         state = %{
           state
           | rows: Map.delete(state.rows, child_id),
-            recent: remember(state.recent, child_id, :child_died, :crash)
+            recent: remember(state.recent, child_id, :child_died, :crash),
+            holds: MapSet.delete(state.holds, child_id)
         }
 
         {:noreply, cascade_orphans(state, [child_id])}
@@ -1258,7 +1373,34 @@ defmodule Cybernetic.VSM.Recursive.Lifecycle do
           remember(state.recent, child_id, :child_died, :crash)
       end
 
-    %{state | rows: Map.delete(state.rows, child_id), recent: recent}
+    %{
+      state
+      | rows: Map.delete(state.rows, child_id),
+        recent: recent,
+        holds: MapSet.delete(state.holds, child_id)
+    }
+  end
+
+  # Push a hold into the node's ChildS3 (the set_hold/2
+  # seam's in-force step, orchestrated here for the same
+  # reason the amendment push is orchestrated by its
+  # caller: ChildS3 never calls Lifecycle synchronously —
+  # its self-stop is a cast — so this call closes no cycle).
+  # A node whose S3 cannot be reached, or that refuses
+  # because its termination has begun, answers
+  # :child_terminating and the caller records nothing.
+  defp push_hold(child_id, held) do
+    case Recursive.whereis(child_id, :s3) do
+      nil ->
+        {:error, :child_terminating}
+
+      s3 ->
+        try do
+          ChildS3.set_hold(s3, held)
+        catch
+          :exit, _ -> {:error, :child_terminating}
+        end
+    end
   end
 
   # Retire every live sub-node of a dead node, leaves
@@ -1701,6 +1843,15 @@ defmodule Cybernetic.VSM.Recursive.ChildS3 do
     Task.Supervisor's init-fixed `max_children`), so an
     adopted amendment moves it on a running child; a reduction
     below occupancy refuses admissions and kills no task.
+  - **The hold (Pedram-route redesign, step 4).** The
+    intervention ladder's L2 rung places a hold on the node
+    through `Cybernetic.VSM.Recursive.Lifecycle.set_hold/2`,
+    which pushes it here: while the hold stands the valve
+    refuses every admission with `{:error, :suspended}` —
+    checked after authorization, before the gate — and the
+    unit otherwise lives: it measures, forecasts, settles.
+    The flag is local state set only by that push; nothing
+    inside the unit sets or lifts it.
   """
   use GenServer
   require Logger
@@ -1737,6 +1888,8 @@ defmodule Cybernetic.VSM.Recursive.ChildS3 do
     `{:deny, :envelope, bound}` — ChildS5 authorization denied
     (returned verbatim; no task exists)
   - `{:error, :gate_closed}` — the violation gate is closed
+  - `{:error, :suspended}` — the intervention ladder's hold
+    stands on this node (step 4; see the moduledoc)
   - `{:error, :rate_limited}` — the 1 s window is full
   - `{:error, :worker_limit}` — live occupancy is at the
     operative worker bound
@@ -1839,6 +1992,22 @@ defmodule Cybernetic.VSM.Recursive.ChildS3 do
     GenServer.call(server, {:set_bounds, bounds})
   end
 
+  @doc """
+  Set or clear the intervention hold (the push behind
+  `Cybernetic.VSM.Recursive.Lifecycle.set_hold/2`, which is
+  the seam the ladder calls — this function is its
+  in-force step, not a second entrance). While the hold
+  stands, the valve refuses admissions with
+  `{:error, :suspended}`. Refused with
+  `{:error, :child_terminating}` once this child's
+  termination has begun, so the caller records no hold that
+  is not in force.
+  """
+  @spec set_hold(GenServer.server(), boolean()) :: :ok | {:error, :child_terminating}
+  def set_hold(server, held) when is_boolean(held) do
+    GenServer.call(server, {:set_hold, held})
+  end
+
   # Server
 
   @impl true
@@ -1855,6 +2024,7 @@ defmodule Cybernetic.VSM.Recursive.ChildS3 do
        violations: 0,
        memory_mb: 0.0,
        gate_open: true,
+       held: false,
        terminating: false,
        last_settled_cycle: 0,
        submissions: [],
@@ -1873,6 +2043,7 @@ defmodule Cybernetic.VSM.Recursive.ChildS3 do
        memory_mb: state.memory_mb,
        violations: state.violations,
        gate_open: state.gate_open,
+       held: state.held,
        bounds: state.bounds,
        submissions_in_window: length(window),
        workers_active: active_count(state),
@@ -1893,6 +2064,19 @@ defmodule Cybernetic.VSM.Recursive.ChildS3 do
       {:reply, {:error, :child_terminating}, state}
     else
       {:reply, :ok, %{state | bounds: bounds}}
+    end
+  end
+
+  def handle_call({:set_hold, held}, _from, state) do
+    # The hold push (orchestrated by Lifecycle.set_hold/2 —
+    # see Recursive.Supervisor's Lifecycle): the hold is in
+    # force when this acks. A push that arrives after this
+    # child's termination began is refused, so the ladder
+    # records no hold that does not stand.
+    if state.terminating do
+      {:reply, {:error, :child_terminating}, state}
+    else
+      {:reply, :ok, %{state | held: held}}
     end
   end
 
@@ -1930,13 +2114,20 @@ defmodule Cybernetic.VSM.Recursive.ChildS3 do
 
   def handle_call({:admit, work, kind}, _from, state) do
     # Order per §3.5: authorization first, then the valve —
-    # gate, rate window, live worker occupancy.
+    # hold, gate, rate window, live worker occupancy. The
+    # hold is the ladder's (§7.3): while it stands, no
+    # admission passes, whatever the gate says.
     case authorize(state, kind) do
       :allow ->
-        if state.gate_open do
-          valve_and_start(work, state)
-        else
-          {:reply, {:error, :gate_closed}, state}
+        cond do
+          state.held ->
+            {:reply, {:error, :suspended}, state}
+
+          state.gate_open ->
+            valve_and_start(work, state)
+
+          true ->
+            {:reply, {:error, :gate_closed}, state}
         end
 
       {:deny, _} = denial ->
