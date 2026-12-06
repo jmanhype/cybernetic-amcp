@@ -30,6 +30,19 @@ defmodule Cybernetic.VSM.Node.Config do
   allowance carried in its envelope; widening the allowance
   afterwards flows through the amendment path
   (`scale_child/2`), never an edit to a live config.
+
+  `cohesion_ceiling` and `cohesion_kinds` (Pedram-route
+  redesign, step 1) are grant-side too: the frame inside
+  which the node's own ChildS5 may widen its envelope on
+  its own authority (`self_scale_child/2`). Both are set
+  here, by the level above, at founding — only the level
+  above can change them. `nil` (the default) means zero
+  self-widening room: the founding envelope IS the ceiling,
+  the exact legacy behavior. The ceiling's shape is
+  validated by ChildS5 at grant time
+  (`:invalid_cohesion_ceiling`); `cohesion_kinds` is
+  shape-checked here and superset-checked against
+  `worker_kinds` by ChildS5.
   """
 
   alias Cybernetic.VSM.Node.Worker
@@ -45,6 +58,8 @@ defmodule Cybernetic.VSM.Node.Config do
     belief_namespace: nil,
     s3_budgets: %{},
     worker_kinds: nil,
+    cohesion_ceiling: nil,
+    cohesion_kinds: nil,
     target: %{},
     governor_check_interval_ms: 5_000
   ]
@@ -63,6 +78,14 @@ defmodule Cybernetic.VSM.Node.Config do
             optional(:memory_mb) => pos_integer()
           },
           worker_kinds: [atom()] | nil,
+          cohesion_ceiling:
+            %{
+              optional(:workers) => pos_integer(),
+              optional(:rate_limit) => pos_integer(),
+              optional(:memory_mb) => pos_integer()
+            }
+            | nil,
+          cohesion_kinds: [atom()] | nil,
           target: map(),
           governor_check_interval_ms: pos_integer()
         }
@@ -97,6 +120,9 @@ defmodule Cybernetic.VSM.Node.Config do
       not valid_worker_kinds?(config.worker_kinds) ->
         {:error, {:invalid_config, :invalid_worker_kinds}}
 
+      not valid_worker_kinds?(config.cohesion_kinds) ->
+        {:error, {:invalid_config, :invalid_cohesion_kinds}}
+
       true ->
         {:ok, config}
     end
@@ -125,6 +151,8 @@ defmodule Cybernetic.VSM.Node.Config do
       purpose: config.purpose,
       policies: config.policies,
       worker_kinds: config.worker_kinds,
+      cohesion_ceiling: config.cohesion_ceiling,
+      cohesion_kinds: config.cohesion_kinds,
       governor_check_interval_ms: config.governor_check_interval_ms,
       config: config
     }

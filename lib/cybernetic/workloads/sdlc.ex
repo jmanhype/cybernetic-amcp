@@ -22,8 +22,13 @@ defmodule Cybernetic.Workloads.SDLC do
      (`ChildS3.settle_cycle/2`). A settled tightening is
      executed here — the caller orchestrates the ChildS5
      push, per the codebase's amendment rule — and a settled
-     amendment need is recorded as a proposal on the
-     existing parent path. A rejected forecast is recorded
+     amendment need is routed by the node's cohesion frame
+     (Pedram-route redesign, step 1): an ask that fits the
+     frame its grant carries is executed through the
+     self-amendment seam, decided by the node's own S5; an
+     ask with no room — every legacy node — is recorded as
+     a proposal on the existing parent path, exactly as
+     before. A rejected forecast is recorded
      by ChildS3 and the cycle proceeds on the standing
      trajectory: S4 informs, it never gates the work.
      After the settlement the workload persists S4's trend
@@ -334,21 +339,7 @@ defmodule Cybernetic.Workloads.SDLC do
           {:settled, :tighten}
 
         {:settled, :amendment_proposed} ->
-          Log.record(:s4_amendment_proposal, %{
-            child_id: node_id,
-            cycle: forecast.cycle,
-            amendment: forecast.amendment
-          })
-
-          # The proposal escalates on the existing vertical
-          # fabric (telemetry [:cybernetic, :algedonic]),
-          # attributed by node_id, alongside the audit record.
-          :telemetry.execute([:cybernetic, :algedonic], %{intensity: 5}, %{
-            child_id: node_id,
-            kind: :amendment_proposal,
-            cycle: forecast.cycle
-          })
-
+          execute_amendment_outcome(config, forecast)
           {:settled, :amendment_proposed}
 
         {:settled, :hold} ->
@@ -388,6 +379,68 @@ defmodule Cybernetic.Workloads.SDLC do
       nil -> {:error, :s5_unavailable}
       s5 -> ChildS5.tighten(s5, bounds)
     end
+  end
+
+  # The Pedram-route seam (spec §4.2): a settled amendment
+  # need is the child's own ask, and the child's own S5 is
+  # its decider — inside the cohesion ceiling its grant
+  # carries. When the concluded amendment fits the frame
+  # (the read-only room check, which records nothing), the
+  # workload executes it through the self-amendment seam
+  # and the self-amendment records are the trail: nothing
+  # is proposed upward. When it does not fit — a legacy
+  # child with zero room, or an ask past the ceiling — the
+  # ask escalates on the parent path exactly as before:
+  # the bargain channel is the recourse for what the frame
+  # does not cover, not a second decider for what it does.
+  defp execute_amendment_outcome(config, forecast) do
+    if self_amendment_fits?(config.node_id, forecast.amendment) do
+      Supervisor.self_scale_child(config.node_id, forecast.amendment, %{
+        cycle: forecast.cycle
+      })
+    else
+      escalate_amendment_proposal(config, forecast)
+    end
+
+    :ok
+  end
+
+  defp self_amendment_fits?(node_id, amendment) do
+    case Supervisor.whereis(node_id, :s5) do
+      nil ->
+        false
+
+      s5 ->
+        try do
+          ChildS5.self_amendment_room(s5, amendment) == :ok
+        catch
+          :exit, _ -> false
+        end
+    end
+  end
+
+  # The legacy escalation, unchanged: the proposal record
+  # and the algedonic signal on the existing vertical
+  # fabric, attributed by node_id.
+  defp escalate_amendment_proposal(config, forecast) do
+    node_id = config.node_id
+
+    Log.record(:s4_amendment_proposal, %{
+      child_id: node_id,
+      cycle: forecast.cycle,
+      amendment: forecast.amendment
+    })
+
+    # The proposal escalates on the existing vertical
+    # fabric (telemetry [:cybernetic, :algedonic]),
+    # attributed by node_id, alongside the audit record.
+    :telemetry.execute([:cybernetic, :algedonic], %{intensity: 5}, %{
+      child_id: node_id,
+      kind: :amendment_proposal,
+      cycle: forecast.cycle
+    })
+
+    :ok
   end
 
   defp open_plan(config, cycle) do
