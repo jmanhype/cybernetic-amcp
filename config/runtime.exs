@@ -328,6 +328,72 @@ config :cybernetic, Cybernetic.VSM.System4.Providers.Ollama,
   max_tokens: 2048,
   temperature: 0.1
 
+# Embeddings provider selection (the single embedding source for
+# capabilities discovery, content semantic search, and S4 memory).
+# config.exs defaults to :ollama, which only exists on dev machines;
+# environments without Ollama (the fleet container) select a real
+# provider here, from the environment only — credentials are never
+# hardcoded. EMBEDDINGS_PROVIDER is :ollama, :openai, or
+# :openai_http; an unknown value raises at boot rather than silently
+# degrading the layer. For :openai_http, EMBEDDINGS_BASE_URL /
+# EMBEDDINGS_PATH / EMBEDDINGS_API_KEY configure
+# Cybernetic.Intelligence.Embeddings.OpenAICompatible (any
+# OpenAI-shaped embeddings endpoint, independent of the chat
+# endpoint — e.g. Google's Gemini OpenAI-compatibility endpoint with
+# EMBEDDINGS_MODEL=gemini-embedding-001 and EMBEDDINGS_DIMENSIONS=768).
+embeddings_config =
+  Enum.reduce(
+    [
+      provider:
+        case env_or_default.("EMBEDDINGS_PROVIDER", "") do
+          "" ->
+            nil
+
+          "ollama" ->
+            :ollama
+
+          "openai" ->
+            :openai
+
+          "openai_http" ->
+            :openai_http
+
+          other ->
+            raise "EMBEDDINGS_PROVIDER must be ollama, openai, or openai_http, got: #{other}"
+        end,
+      model:
+        case env_or_default.("EMBEDDINGS_MODEL", "") do
+          "" -> nil
+          model -> model
+        end,
+      dimensions:
+        case env_or_default.("EMBEDDINGS_DIMENSIONS", "") do
+          "" ->
+            nil
+
+          raw ->
+            case Integer.parse(raw) do
+              {dims, ""} when dims > 0 -> dims
+              _ -> raise "EMBEDDINGS_DIMENSIONS must be a positive integer, got: #{raw}"
+            end
+        end
+    ],
+    [],
+    fn
+      {_key, nil}, acc -> acc
+      {key, value}, acc -> Keyword.put(acc, key, value)
+    end
+  )
+
+if embeddings_config != [] do
+  config :cybernetic, :embeddings, embeddings_config
+end
+
+config :cybernetic, Cybernetic.Intelligence.Embeddings.OpenAICompatible,
+  base_url: env_or_default.("EMBEDDINGS_BASE_URL", "https://api.openai.com/v1"),
+  path: env_or_default.("EMBEDDINGS_PATH", "/embeddings"),
+  api_key: {:system, "EMBEDDINGS_API_KEY"}
+
 config :cybernetic, Cybernetic.VSM.System4.Providers.Together,
   api_key: {:system, "TOGETHER_API_KEY"},
   model: "meta-llama/Meta-Llama-3.1-70B-Instruct-Turbo",

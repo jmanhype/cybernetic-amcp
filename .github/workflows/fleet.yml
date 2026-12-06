@@ -113,6 +113,20 @@ jobs:
       OPENAI_BASE_URL: https://api.z.ai/api/coding/paas/v4
       OPENAI_CHAT_COMPLETIONS_PATH: /chat/completions
       OPENAI_MODEL: glm-4.7
+      # Embeddings: the z.ai chat account serves no embedding models,
+      # so the fleet's embedding source is Google's Gemini
+      # OpenAI-compatibility endpoint (gemini-embedding-001 at the
+      # system's native 768 dimensions). When the EMBEDDINGS_API_KEY
+      # secret is absent these evaluate empty, runtime.exs leaves the
+      # :ollama default in place, and the layer reports itself
+      # unavailable in the run record — degraded honestly, never
+      # fabricated vectors.
+      EMBEDDINGS_PROVIDER: openai_http
+      EMBEDDINGS_BASE_URL: https://generativelanguage.googleapis.com/v1beta/openai
+      EMBEDDINGS_PATH: /embeddings
+      EMBEDDINGS_MODEL: gemini-embedding-001
+      EMBEDDINGS_DIMENSIONS: "768"
+      EMBEDDINGS_API_KEY: ${{ secrets.EMBEDDINGS_API_KEY }}
       SDLC_FLEET_INTERVAL_MS: "60000"
       GITHUB_TOKEN: ${{ secrets.FLEET_GITHUB_TOKEN }}
       # The Craft Anything CLI's path INSIDE the fleet
@@ -250,6 +264,9 @@ jobs:
             -e SDLC_FLEET_CHECKOUT_DIR -e SDLC_FLEET_EVIDENCE_DIR \
             -e OPENAI_API_KEY -e OPENAI_BASE_URL \
             -e OPENAI_CHAT_COMPLETIONS_PATH -e OPENAI_MODEL \
+            -e EMBEDDINGS_PROVIDER -e EMBEDDINGS_BASE_URL \
+            -e EMBEDDINGS_PATH -e EMBEDDINGS_MODEL \
+            -e EMBEDDINGS_DIMENSIONS -e EMBEDDINGS_API_KEY \
             -e GITHUB_TOKEN \
             $FLEET_IMAGE
 
