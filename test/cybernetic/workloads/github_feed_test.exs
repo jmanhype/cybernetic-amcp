@@ -106,6 +106,32 @@ defmodule Cybernetic.Workloads.SDLC.GitHubFeedTest do
     refute Map.has_key?(item, :scope)
   end
 
+  test "snapshot parses a study hint with and without a target" do
+    body = """
+    Rebuild the widget.
+
+    <!-- s1-proof
+    work: coder
+    study: /targets/widget
+    -->
+    """
+
+    assert {:ok, %{items: [item]}} = GitHubFeed.snapshot([issue(8, body)], @rate)
+    assert item.study == %{target: "/targets/widget"}
+
+    bare = """
+    Fix it.
+
+    <!-- s1-proof
+    work: coder
+    study:
+    -->
+    """
+
+    assert {:ok, %{items: [bare_item]}} = GitHubFeed.snapshot([issue(9, bare)], @rate)
+    assert bare_item.study == %{}
+  end
+
   test "snapshot ignores an unknown work value — queue text never mints kinds" do
     body = "Hi.\n\n<!-- s1-proof\nwork: destroyer\n-->\n"
 

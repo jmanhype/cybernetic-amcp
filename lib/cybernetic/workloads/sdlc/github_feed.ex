@@ -27,8 +27,11 @@ defmodule Cybernetic.Workloads.SDLC.GitHubFeed do
   minted from queue text), `scope_paths:` / `max_files:`
   the mandate scope, `acceptance_tests:` /
   `acceptance_commands:` the mandate acceptance checks,
-  and `reproduction:` the coder gate's reproduction
-  command. An item carrying a hint block is
+  `reproduction:` the coder gate's reproduction
+  command, and `study:` a Craft Anything study of the
+  named target (or, with no value, of the node's repo
+  path) that the coder runs before it edits. An item
+  carrying a hint block is
   operator-authored task data, so its mandate strength is
   `:explicit`; an unhinted item keeps the feed default
   (`:inferred` — the node noticed it itself).
@@ -164,6 +167,7 @@ defmodule Cybernetic.Workloads.SDLC.GitHubFeed do
         |> put_scope(hints)
         |> put_acceptance(hints)
         |> put_reproduction(hints)
+        |> put_study(hints)
     end
   end
 
@@ -234,6 +238,20 @@ defmodule Cybernetic.Workloads.SDLC.GitHubFeed do
       Map.put(item, :reproduction, hints["reproduction"])
     else
       item
+    end
+  end
+
+  # `study:` asks the coder for a Craft Anything study
+  # before it edits (see Cybernetic.Workloads.SDLC.
+  # CraftStudy). A value names the study target; an
+  # empty value (or `repo`) means the node's own repo
+  # path, resolved by the worker at run time.
+  defp put_study(item, hints) do
+    case Map.fetch(hints, "study") do
+      :error -> item
+      {:ok, ""} -> Map.put(item, :study, %{})
+      {:ok, "repo"} -> Map.put(item, :study, %{})
+      {:ok, target} -> Map.put(item, :study, %{target: target})
     end
   end
 

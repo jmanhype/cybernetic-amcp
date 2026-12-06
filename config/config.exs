@@ -150,6 +150,8 @@ config :cybernetic, Cybernetic.Edge.Gateway.Endpoint,
 # ~/.local/bin; on hosts without the binary the bridge degrades to
 # a logged absence (CraftClient stops with :command_not_found and
 # the bridge stays up registering nothing) — no boot crash.
+# Run environments override the path via the CRAFT_ANYTHING_CLI
+# env var (see config/runtime.exs).
 # The --deep flag runs Craft in Deep mode (reads inside study
 # targets); the native toolset's tools are only listed in Deep mode.
 config :cybernetic, :craft_mcp,

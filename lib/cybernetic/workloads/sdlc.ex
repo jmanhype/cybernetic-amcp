@@ -523,6 +523,7 @@ defmodule Cybernetic.Workloads.SDLC do
           repo_path: Map.get(state.config.target, :repo_path),
           runner: Map.get(state.config.target, :runner),
           executor: Map.get(state.config.target, :executor),
+          craft_invoker: Map.get(state.config.target, :craft_invoker),
           eos: Map.get(state.config.target, :eos),
           eos_runner: Map.get(state.config.target, :eos_runner),
           belief_opts: Map.get(state.config.target, :belief_opts, [])
@@ -601,6 +602,7 @@ defmodule Cybernetic.Workloads.SDLC do
           files_changed: evidence.files_changed,
           executor_status: artifact.executor_status,
           turns: artifact.turns,
+          craft_study: artifact[:craft_study],
           eos: eos_completion
         }
 
