@@ -39,20 +39,23 @@ defmodule Cybernetic.VSM.Node.Fleet do
   An entry is either a full `%Cybernetic.VSM.Node.Config{}`
   (used as-is — tests and embedders inject feeds this way)
   or a repo spec map `%{repo: "owner/name"}` (optionally
-  with `:node_id`, `:s3_budgets`, `:worker_kinds`, and —
-  for kinds that work a local tree — `:repo_path` and
-  `:evidence_dir`, which land in the node's target), which
-  the Fleet turns into an SDLC config fed by
-  `Cybernetic.Workloads.SDLC.GitHubFeed`. In `runtime.exs`
-  the `SDLC_FLEET_REPOS` env var (comma-separated
-  `owner/name` list) populates the repo-spec form, the
-  `SDLC_FLEET_PRODUCING_REPOS` subset of it is granted the
-  producing worker kinds, `SDLC_FLEET_CHECKOUT_DIR` /
-  `SDLC_FLEET_EVIDENCE_DIR` give producing nodes their
-  host-prepared checkout and evidence paths, and
-  `SDLC_FLEET_INTERVAL_MS` overrides the cadence. The
-  shipped default is an empty fleet: the scheduler boots
-  and idles.
+  with `:node_id`, `:s3_budgets`, `:worker_kinds`,
+  `:tool_acquisition`, and — for kinds that work a local
+  tree — `:repo_path` and `:evidence_dir`, which land in
+  the node's target), which the Fleet turns into an SDLC
+  config fed by `Cybernetic.Workloads.SDLC.GitHubFeed`.
+  In `runtime.exs` the `SDLC_FLEET_REPOS` env var
+  (comma-separated `owner/name` list) populates the
+  repo-spec form, the `SDLC_FLEET_PRODUCING_REPOS` subset
+  of it is granted the producing worker kinds, the
+  `SDLC_FLEET_TOOL_ACQUISITION_REPOS` subset is granted
+  the tool-acquisition allowance (Track B: Magg management
+  tools, governed by `Cybernetic.VSM.Node.ToolAccess`),
+  `SDLC_FLEET_CHECKOUT_DIR` / `SDLC_FLEET_EVIDENCE_DIR`
+  give producing nodes their host-prepared checkout and
+  evidence paths, and `SDLC_FLEET_INTERVAL_MS` overrides
+  the cadence. The shipped default is an empty fleet: the
+  scheduler boots and idles.
   """
 
   use GenServer
@@ -314,6 +317,12 @@ defmodule Cybernetic.VSM.Node.Fleet do
       # (scale_child/2), never a config edit. An explicit
       # `worker_kinds` in the repo spec wins.
       worker_kinds: Map.get(spec, :worker_kinds, [:triage]),
+      # The tool-acquisition allowance rides the same
+      # founding grant (Track B): a repo spec carries it
+      # only when the host explicitly grants it — the
+      # runtime's SDLC_FLEET_TOOL_ACQUISITION_REPOS subset —
+      # and every other node stays at the default ceiling.
+      tool_acquisition: Map.get(spec, :tool_acquisition, false),
       target:
         %{repo: repo, credential_ref: "github-token", feed: GitHubFeed.for_repo(repo)}
         |> put_target_path(:repo_path, Map.get(spec, :repo_path))

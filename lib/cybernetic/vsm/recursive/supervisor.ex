@@ -239,6 +239,17 @@ defmodule Cybernetic.VSM.Recursive.Supervisor do
       by self-amendment. Must cover the grant's
       `worker_kinds` when both are present. Absent = the
       allowance is fixed for self-amendment.
+    * `:tool_acquisition` - Tool-acquisition allowance
+      (Track B): `true` founds the child's right to invoke
+      Magg's management tools (adding/enabling an MCP
+      server is self-widening, so it is granted, never
+      assumed) in ChildS5's envelope at start. Absent or
+      `false` = the default ceiling (aggregated backend
+      tools only). Widening it later flows through
+      `scale_child/2`, the amendment path — the cohesion
+      frame budgets no tool dimension, so
+      `self_scale_child/2` can never grant it. The gate is
+      `Cybernetic.VSM.Node.ToolAccess`.
     * `:id` - Caller-supplied child id (the node path,
       `Cybernetic.VSM.Node.Supervisor.spawn_node/1`, always
       supplies one). When absent, an id is generated. A supplied
@@ -263,7 +274,8 @@ defmodule Cybernetic.VSM.Recursive.Supervisor do
       limits: Map.merge(@default_quotas, limits),
       worker_kinds: Map.get(spec, :worker_kinds),
       cohesion_ceiling: Map.get(spec, :cohesion_ceiling),
-      cohesion_kinds: Map.get(spec, :cohesion_kinds)
+      cohesion_kinds: Map.get(spec, :cohesion_kinds),
+      tool_acquisition: Map.get(spec, :tool_acquisition)
     }
 
     case ChildS5.validate_grant(grant) do
@@ -1849,7 +1861,8 @@ defmodule Cybernetic.VSM.Recursive.ChildS5 do
   founding limit or above its constitutional ceiling, and
   `cohesion_kinds`, when present, a non-empty list of known
   kinds covering the grant's `worker_kinds` (Pedram-route
-  redesign, step 1). Used by the parent before the spawn
+  redesign, step 1); `tool_acquisition`, when present, a
+  boolean (Track B). Used by the parent before the spawn
   and by ChildS5 itself at start — a grant that passes one
   layer and fails the other is still refused.
   """
@@ -1889,6 +1902,9 @@ defmodule Cybernetic.VSM.Recursive.ChildS5 do
 
       not valid_cohesion_kinds?(grant) ->
         {:error, :invalid_cohesion_kinds}
+
+      not valid_tool_acquisition?(Map.get(grant, :tool_acquisition)) ->
+        {:error, :invalid_tool_acquisition}
 
       true ->
         :ok
@@ -1948,6 +1964,12 @@ defmodule Cybernetic.VSM.Recursive.ChildS5 do
   end
 
   defp covers_grant_kinds?(_cohesion_kinds, _other), do: false
+
+  # The tool-acquisition allowance is a boolean when it is
+  # carried at all; an absent key is the legacy grant (no
+  # allowance in force, the default ceiling).
+  defp valid_tool_acquisition?(nil), do: true
+  defp valid_tool_acquisition?(value), do: is_boolean(value)
 
   @doc """
   Decide an amendment proposal (called by
@@ -2184,7 +2206,8 @@ defmodule Cybernetic.VSM.Recursive.ChildS5 do
         merged = Map.merge(state.envelope, bounds)
 
         if Enum.any?(@bound_keys, fn k -> merged[k] > state.envelope[k] end) or
-             kinds_widen?(state.envelope, bounds) do
+             kinds_widen?(state.envelope, bounds) or
+             tool_acquisition_widens?(state.envelope, bounds) do
           refuse_amendment(state, bounds, :would_widen)
         else
           adopt_local(state, merged, :envelope_tightened, %{proposed: bounds})
@@ -2246,10 +2269,23 @@ defmodule Cybernetic.VSM.Recursive.ChildS5 do
   # amendment, tightening, restore, metrics — carries it
   # unchanged, and a grant with no allowance produces the
   # exact pre-seam envelope.
+  #
+  # The tool-acquisition allowance (Track B) folds the
+  # same way, with one asymmetry: it is folded only when
+  # granted (`true`), so a grant that withholds it produces
+  # the exact legacy envelope, and the gate reads absence
+  # as the default ceiling.
   defp envelope_for(grant) do
-    case Map.get(grant, :worker_kinds) do
-      nil -> grant.limits
-      kinds -> Map.put(grant.limits, :worker_kinds, kinds)
+    envelope =
+      case Map.get(grant, :worker_kinds) do
+        nil -> grant.limits
+        kinds -> Map.put(grant.limits, :worker_kinds, kinds)
+      end
+
+    if Map.get(grant, :tool_acquisition) == true do
+      Map.put(envelope, :tool_acquisition, true)
+    else
+      envelope
     end
   end
 
@@ -2497,7 +2533,7 @@ defmodule Cybernetic.VSM.Recursive.ChildS5 do
       keys == [] ->
         {:error, :invalid_bounds}
 
-      not Enum.all?(keys, &(&1 in @bound_keys or &1 == :worker_kinds)) ->
+      not Enum.all?(keys, &(&1 in @bound_keys or &1 == :worker_kinds or &1 == :tool_acquisition)) ->
         {:error, :invalid_bounds}
 
       not Enum.all?(limit_keys, fn k ->
@@ -2507,6 +2543,9 @@ defmodule Cybernetic.VSM.Recursive.ChildS5 do
         {:error, :invalid_bounds}
 
       not valid_amendment_kinds?(bounds) ->
+        {:error, :invalid_bounds}
+
+      not valid_amendment_tool_acquisition?(bounds) ->
         {:error, :invalid_bounds}
 
       true ->
@@ -2523,6 +2562,28 @@ defmodule Cybernetic.VSM.Recursive.ChildS5 do
     case Map.fetch(bounds, :worker_kinds) do
       :error -> true
       {:ok, kinds} -> is_list(kinds) and Enum.all?(kinds, &(&1 in Worker.kinds()))
+    end
+  end
+
+  # An amendment's tool-acquisition allowance is a boolean
+  # when it is carried at all (Track B).
+  defp valid_amendment_tool_acquisition?(bounds) do
+    case Map.fetch(bounds, :tool_acquisition) do
+      :error -> true
+      {:ok, value} -> is_boolean(value)
+    end
+  end
+
+  # Widening, for the tool-acquisition allowance, is the
+  # flip onto granted: a tightening may only drop the
+  # allowance (or restate it where it already stands),
+  # never grant it — granting is the amendment path's
+  # deliberate act, not a settlement's side effect.
+  defp tool_acquisition_widens?(envelope, bounds) do
+    case Map.fetch(bounds, :tool_acquisition) do
+      :error -> false
+      {:ok, true} -> Map.get(envelope, :tool_acquisition) != true
+      {:ok, _other} -> false
     end
   end
 
