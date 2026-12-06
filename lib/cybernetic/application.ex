@@ -221,7 +221,6 @@ defmodule Cybernetic.Application do
                {Cybernetic.Intelligence.CRDT.BeliefSet,
                 node_id: Cybernetic.Intelligence.NodeIdentity.id(), sync: true, persistence: true}
              ] ++
-             continuity_restore_children() ++
              [
                # Recursive VSM Supervisor (mop-up M6, Jay's ruling:
                # BOOT): the supervisor Phase 5 repaired is booted in
@@ -331,6 +330,7 @@ defmodule Cybernetic.Application do
           |> Kernel.++(health_children())
           |> Kernel.++(telemetry_children())
           |> Kernel.++(audit_children())
+          |> Kernel.++(continuity_restore_children())
         end
 
       opts = [
@@ -476,9 +476,18 @@ defmodule Cybernetic.Application do
 
   # Pedram-route step 5: the belief-state restore worker.
   # Present only when `:continuity_restore` is set (by
-  # config/runtime.exs, exactly when a fleet is configured):
-  # after the belief store, before the recursive supervisor,
-  # so every node's restore reads find the recovered store.
+  # config/runtime.exs, exactly when a fleet is configured).
+  # It runs LAST in the tree, after the audit log: the
+  # restore's own outcome record must land, and the audit
+  # log boots at the end of the assembly — a restore worker
+  # placed beside the belief store records into a log that
+  # is not running yet and its :belief_state_restored is
+  # silently dropped (proven by the first merged live runs:
+  # the beliefs themselves restored — the next run's cycles
+  # continued the restored numbering — but no record did).
+  # Nothing is lost by the late placement: nodes spawn only
+  # after boot, through the fleet, and every node's restore
+  # reads find the recovered store by then.
   defp continuity_restore_children do
     if Application.get_env(:cybernetic, :continuity_restore, false) do
       [{Cybernetic.VSM.Node.Continuity, []}]

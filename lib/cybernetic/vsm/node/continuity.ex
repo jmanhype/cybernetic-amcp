@@ -41,11 +41,16 @@ defmodule Cybernetic.VSM.Node.Continuity do
   own database snapshots carry on the daemon.
 
   Boot wiring: the application tree starts this module's
-  restore worker (see `child_spec/1`) after the belief
-  store and before the recursive supervisor, gated by the
-  `:continuity_restore` app config, which
-  `config/runtime.exs` sets exactly when a fleet is
-  configured. Outside that shape (tests, one-off shells)
+  restore worker (see `child_spec/1`) LAST — after the
+  belief store and after the audit log, whose boot ends
+  the assembly — gated by the `:continuity_restore` app
+  config, which `config/runtime.exs` sets exactly when a
+  fleet is configured. The late placement is load-bearing:
+  the restore's outcome is itself an audit record, and a
+  worker placed beside the store records into a log that
+  is not running yet. Nodes spawn only after boot, so
+  every node's restore reads still find the recovered
+  store. Outside that shape (tests, one-off shells)
   nothing restores and nothing is recorded.
   """
 
@@ -149,9 +154,9 @@ defmodule Cybernetic.VSM.Node.Continuity do
 
   @doc """
   The boot-time restore worker. Started by the application
-  tree only when `:continuity_restore` is set; its `init`
-  runs the restore synchronously, so the tree's later
-  children (the recursive supervisor, the fleet) start
+  tree only when `:continuity_restore` is set, last in the
+  tree; its `init` runs the restore synchronously, and
+  nodes — spawned through the fleet after boot — start
   against the already-recovered store. The process then
   idles — it holds no state and answers no calls.
   """
