@@ -58,6 +58,34 @@ defmodule Cybernetic.Workloads.SDLC.Executors.GLMExecutorTest do
   defp item,
     do: %{id: "issue-1", kind: :issue, title: "Greet the world", body: "Say hello world."}
 
+  test "working-tree dirt in the source never leaks into the candidate", ctx do
+    # The EOS live proof's catch: a board claim mutates
+    # tracked files in the source tree (card, state,
+    # generated files) and an operator edit may sit
+    # uncommitted beside it. The candidate must be the
+    # model's edits against the committed base — only.
+    File.write!(Path.join(ctx.repo, "lib/code.txt"), "uncommitted dirt\n")
+    File.write!(Path.join(ctx.repo, "stray.txt"), "untracked stray\n")
+
+    llm =
+      scripted_llm([
+        {:ok, "FILE: greeting.txt\n<<<\nhello world\n>>>\n"},
+        {:ok, "DONE\n"}
+      ])
+
+    assert {:ok, result} =
+             GLMExecutor.execute(mandate(), %{repo_path: ctx.repo, item: item(), llm: llm})
+
+    assert result.files_changed == ["greeting.txt"]
+    assert result.patch =~ "hello world"
+    refute result.patch =~ "uncommitted dirt"
+    refute result.patch =~ "stray"
+    # The source tree keeps its dirt — the executor
+    # resets only its own throwaway copy.
+    assert File.read!(Path.join(ctx.repo, "lib/code.txt")) == "uncommitted dirt\n"
+    assert File.read!(Path.join(ctx.repo, "stray.txt")) == "untracked stray\n"
+  end
+
   test "protocol edits land in the patch; the source repo is untouched", ctx do
     llm =
       scripted_llm([

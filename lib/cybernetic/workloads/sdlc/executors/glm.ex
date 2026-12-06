@@ -26,7 +26,15 @@ defmodule Cybernetic.Workloads.SDLC.Executors.GLMExecutor do
   like any other turn.
 
   The candidate patch is `git diff` of the working copy
-  against its base. The source repo is never written; the
+  against its base. The copy is reset to the committed
+  base (`HEAD`) before the loop starts — a candidate is
+  the model's edits against the base ref, never whatever
+  uncommitted state the source tree happened to carry
+  (the EOS adapter's live proof caught the leak: a board
+  claim's own working-tree mutations — card, state,
+  generated files — rode into the candidate and the
+  hygiene gate rightly rejected it as out of scope). The
+  source repo is never written; the
   copy is deleted once the diff is captured. Running out
   of turns with work in progress returns the partial diff
   labeled `:incomplete` — preserved, never presented as
@@ -209,13 +217,28 @@ defmodule Cybernetic.Workloads.SDLC.Executors.GLMExecutor do
 
   # -- plumbing ----------------------------------------------
 
+  # The isolated copy starts at the committed base:
+  # tracked modifications are reset and untracked
+  # (non-ignored) files are cleaned, so the captured
+  # diff is the model's work and nothing else. A copy
+  # that cannot be reset to base produces no candidate.
   defp isolated_copy(repo_path) do
     suffix = Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
     workdir = Path.join(System.tmp_dir!(), "s1_coder_#{suffix}")
 
-    case File.cp_r(repo_path, workdir) do
-      {:ok, _files} -> {:ok, workdir}
-      {:error, reason, _file} -> {:error, {:copy_failed, reason}}
+    with {:ok, _files} <- File.cp_r(repo_path, workdir),
+         {_, 0} <-
+           System.cmd("git", ["reset", "--hard", "HEAD"], cd: workdir, stderr_to_stdout: true),
+         {_, 0} <- System.cmd("git", ["clean", "-fd"], cd: workdir, stderr_to_stdout: true) do
+      {:ok, workdir}
+    else
+      {:error, reason, _file} ->
+        File.rm_rf(workdir)
+        {:error, {:copy_failed, reason}}
+
+      {output, _code} ->
+        File.rm_rf(workdir)
+        {:error, {:base_reset_failed, String.slice(output, 0, 200)}}
     end
   end
 
