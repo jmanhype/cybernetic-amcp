@@ -92,6 +92,39 @@ class CheckFleetVerdictTest(unittest.TestCase):
         summary = json.loads(output.read_text()) if output.exists() else None
         return result, summary
 
+    def test_min_seq_grades_only_this_runs_rows(self):
+        # Step 5 continuity: the audit directory is carried
+        # across runs, so it holds the prior run's records.
+        # With the floor at the prior run's head, a directory
+        # containing ONLY restored rows must fail every leg
+        # but audit_record -- history cannot launder a run
+        # that produced nothing.
+        rows = load_fixture()
+        result, summary = self.run_checker(rows, extra_args=["--min-seq", "13"])
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIsNotNone(summary)
+        self.assertEqual(summary["verdict"], "fail")
+        self.assertEqual(summary["records_restored"], 13)
+        self.assertEqual(summary["records_this_run"], 0)
+        legs = {entry["name"]: entry for entry in summary["legs"]}
+        self.assertEqual(legs["audit_record"]["status"], "present")
+        self.assertEqual(legs["fleet_passes"]["status"], "missing")
+
+    def test_min_seq_two_run_directory_passes_on_the_second_run(self):
+        # The same directory after a second full run: the
+        # first run's rows sit below the floor, the second
+        # run's above it, and the verdict grades the second.
+        first = load_fixture()
+        second = [dict(row, seq=row["seq"] + 13) for row in load_fixture()]
+        result, summary = self.run_checker(
+            first + second, extra_args=["--min-seq", "13"]
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIsNotNone(summary)
+        self.assertEqual(summary["verdict"], "pass")
+        self.assertEqual(summary["records_restored"], 13)
+        self.assertEqual(summary["records_this_run"], 13)
+
     def test_complete_fixture_passes_and_writes_summary(self):
         result, summary = self.run_checker(load_fixture())
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
