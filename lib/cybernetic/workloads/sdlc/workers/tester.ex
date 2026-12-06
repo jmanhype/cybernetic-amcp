@@ -24,6 +24,25 @@ defmodule Cybernetic.Workloads.SDLC.Workers.Tester do
   `{:error, reason}`. Every outcome is recorded as
   `:s1_test_run` with the command, the exit code, the
   duration, and an output tail.
+
+  **Database checks (Track F, part 1).** A mandate's
+  acceptance may also name `db_checks` — tables whose
+  live state the verdict is reached against. Before the
+  command runs, the worker reads each named table's
+  exact row count and size through the database tool
+  (`Cybernetic.Workloads.SDLC.DatabaseState`, the
+  registry-backed read) and records the result with
+  the run: the `:s1_test_run` record then states the
+  database state behind the verdict, so a failure can
+  be read against an empty or swollen table instead of
+  guessed at. The read is best-effort by design: an
+  unavailable database degrades the record
+  (`db_checks.status: :unavailable`), never the run —
+  the command executes and its verdict stands exactly
+  as it does for a mandate that names no checks.
+  `ctx.db_lookup` is the injectable seam,
+  `fun.(tables, config) :: {:ok, checks} | {:error, _}`;
+  the default is `DatabaseState.analyze_tables/2`.
   """
   @behaviour Cybernetic.VSM.Node.Worker
 
@@ -33,6 +52,7 @@ defmodule Cybernetic.Workloads.SDLC.Workers.Tester do
   alias Cybernetic.VSM.Node.Config
   alias Cybernetic.VSM.Node.Mandate
   alias Cybernetic.Workloads.SDLC.CommandEnv
+  alias Cybernetic.Workloads.SDLC.DatabaseState
 
   @impl true
   def kind, do: :tester
@@ -43,6 +63,7 @@ defmodule Cybernetic.Workloads.SDLC.Workers.Tester do
     with {:ok, command} <- test_command(mandate),
          {:ok, repo_path} <- repo_path(ctx),
          {:ok, workdir} <- isolated_copy(repo_path) do
+      db_checks = db_checks(mandate, config, ctx)
       runner = ctx[:runner] || (&default_runner/2)
       started = System.monotonic_time(:millisecond)
 
@@ -58,7 +79,8 @@ defmodule Cybernetic.Workloads.SDLC.Workers.Tester do
           command: command,
           exit_code: exit_code,
           duration_ms: duration_ms,
-          output_tail: tail(output)
+          output_tail: tail(output),
+          db_checks: db_checks
         }
 
         record(config, mandate, artifact, ctx)
@@ -83,6 +105,27 @@ defmodule Cybernetic.Workloads.SDLC.Workers.Tester do
         )
 
         {:error, reason}
+    end
+  end
+
+  # The mandate's named database checks, read before
+  # the command runs (the state the verdict is reached
+  # against). No named tables → nil: the run and its
+  # record are exactly what they were before this seam.
+  # A failed read is a recorded degradation, never a
+  # failed run.
+  defp db_checks(mandate, config, ctx) do
+    case mandate.acceptance[:db_checks] do
+      tables when is_list(tables) and tables != [] ->
+        lookup = ctx[:db_lookup] || (&DatabaseState.analyze_tables/2)
+
+        case lookup.(tables, config) do
+          {:ok, checks} -> %{status: :ok, tables: checks}
+          {:error, reason} -> %{status: :unavailable, reason: json_safe(reason)}
+        end
+
+      _other ->
+        nil
     end
   end
 
@@ -129,6 +172,16 @@ defmodule Cybernetic.Workloads.SDLC.Workers.Tester do
 
   defp tail(_other), do: nil
 
+  # Audit payloads must be JSON-safe (the log
+  # Jason-encodes them); a failed read's reason is an
+  # arbitrary term, so anything that is not already a
+  # JSON scalar is recorded inspected (the workload's
+  # own convention).
+  defp json_safe(value) when is_binary(value) or is_atom(value) or is_number(value),
+    do: value
+
+  defp json_safe(value), do: inspect(value)
+
   defp record(config, mandate, artifact, ctx) do
     Log.record(:s1_test_run, %{
       node_id: config.node_id,
@@ -138,7 +191,8 @@ defmodule Cybernetic.Workloads.SDLC.Workers.Tester do
       command: artifact.command,
       exit_code: artifact.exit_code,
       duration_ms: artifact.duration_ms,
-      output_tail: artifact.output_tail
+      output_tail: artifact.output_tail,
+      db_checks: Map.get(artifact, :db_checks)
     })
 
     # The run's outcome is also the node's belief about

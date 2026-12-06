@@ -313,6 +313,20 @@ defmodule Cybernetic.Core.MCP.Hermes.Registry do
          capabilities: ["telemetry", "metrics", "events"]
        }},
 
+      # Database Tools
+      {"database",
+       %Tool{
+         name: "database",
+         description:
+           "Database query and management tool (Cybernetic.MCP.Tools.DatabaseTool). " <>
+             "Params carry the operation name under the operation key, plus the " <>
+             "operation's own params; the tool enforces authorization and " <>
+             "read-only query rules itself.",
+         parameters: %{operation: :string, sql: :string, table: :string, metrics: :list},
+         handler: {Cybernetic.MCP.Tools.DatabaseTool, :invoke},
+         capabilities: ["database", "query", "analyze"]
+       }},
+
       # Security Tools
       {"generate_nonce",
        %Tool{
@@ -367,6 +381,12 @@ defmodule Cybernetic.Core.MCP.Hermes.Registry do
 
   defp invoke_handler(%Tool{handler: {module, function}}, params, context) do
     try do
+      # function_exported?/3 does not load the module: a
+      # handler whose module nothing has referenced yet
+      # would fall through every arity check to the
+      # one-argument default below and fail. Load first.
+      _ = Code.ensure_loaded(module)
+
       # Add context to params if the handler supports it
       args =
         cond do

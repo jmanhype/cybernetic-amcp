@@ -522,6 +522,7 @@ defmodule Cybernetic.Workloads.SDLC do
           llm: Map.get(state.config.target, :llm),
           repo_path: Map.get(state.config.target, :repo_path),
           runner: Map.get(state.config.target, :runner),
+          db_lookup: Map.get(state.config.target, :db_lookup),
           executor: Map.get(state.config.target, :executor),
           craft_invoker: Map.get(state.config.target, :craft_invoker),
           eos: Map.get(state.config.target, :eos),
