@@ -99,9 +99,10 @@ defmodule Cybernetic.Workloads.SDLCEOSDispatchTest do
     runner = fn _executable, argv, _cd ->
       Agent.update(calls, &(&1 ++ [argv]))
 
-      cond do
-        "stale" in argv -> {Jason.encode!(%{"count" => 0, "items" => []}), 0}
-        true -> {"ok", 0}
+      if "stale" in argv do
+        {Jason.encode!(%{"count" => 0, "items" => []}), 0}
+      else
+        {"ok", 0}
       end
     end
 

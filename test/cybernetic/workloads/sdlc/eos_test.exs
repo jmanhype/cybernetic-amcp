@@ -334,9 +334,10 @@ defmodule Cybernetic.Workloads.SDLC.EOSTest do
     test "complete_card binds, releases, and returns the stale scan", %{repo: repo, epic: epic} do
       {runner, calls} =
         scripted_runner(fn argv ->
-          cond do
-            "stale" in argv -> {Jason.encode!(%{"count" => 0, "items" => []}), 0}
-            true -> {"", 0}
+          if "stale" in argv do
+            {Jason.encode!(%{"count" => 0, "items" => []}), 0}
+          else
+            {"", 0}
           end
         end)
 
