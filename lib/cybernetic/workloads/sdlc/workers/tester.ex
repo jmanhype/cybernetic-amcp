@@ -32,6 +32,7 @@ defmodule Cybernetic.Workloads.SDLC.Workers.Tester do
   alias Cybernetic.VSM.Node.Beliefs
   alias Cybernetic.VSM.Node.Config
   alias Cybernetic.VSM.Node.Mandate
+  alias Cybernetic.Workloads.SDLC.CommandEnv
 
   @impl true
   def kind, do: :tester
@@ -108,7 +109,16 @@ defmodule Cybernetic.Workloads.SDLC.Workers.Tester do
   end
 
   defp default_runner(command, cwd) do
-    System.cmd("sh", ["-c", command], cd: cwd, stderr_to_stdout: true)
+    # The command runs with the release's runtime identity
+    # scrubbed (CommandEnv): inherited as-is, the release
+    # PATH makes a child `mix` boot the release's Erlang
+    # instead of the system one, and the run dies before
+    # the command starts.
+    System.cmd("sh", ["-c", command],
+      cd: cwd,
+      stderr_to_stdout: true,
+      env: CommandEnv.child_env()
+    )
   end
 
   defp tail(output) when is_binary(output) do

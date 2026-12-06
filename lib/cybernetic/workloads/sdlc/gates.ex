@@ -43,6 +43,7 @@ defmodule Cybernetic.Workloads.SDLC.Gates do
   """
 
   alias Cybernetic.VSM.Node.Mandate
+  alias Cybernetic.Workloads.SDLC.CommandEnv
 
   @test_file_patterns [
     ~r{(^|/)test/},
@@ -306,6 +307,13 @@ defmodule Cybernetic.Workloads.SDLC.Gates do
   end
 
   defp default_runner(command, cwd) do
-    System.cmd("sh", ["-c", command], cd: cwd, stderr_to_stdout: true)
+    # Same scrub as the tester's runner (CommandEnv): the
+    # gates' commands are repo commands, and a child `mix`
+    # on the inherited release PATH never reaches them.
+    System.cmd("sh", ["-c", command],
+      cd: cwd,
+      stderr_to_stdout: true,
+      env: CommandEnv.child_env()
+    )
   end
 end
