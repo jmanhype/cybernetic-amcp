@@ -1,0 +1,525 @@
+#!/usr/bin/env python3
+"""Grade a standing-fleet run from its own audit record.
+
+The fleet workflow runs this after the passes complete.  The checker
+reads the audit JSONL produced by that same run (plus the container
+log, for the one leg whose startup evidence is a log line rather than
+an audit record) and exits non-zero when a leg the run was configured
+to exercise left no record.  Expectations are derived from the fleet
+configuration passed in by the workflow -- the SDLC_FLEET_* repo
+lists, SDLC_NODE_BUS, and the EMBEDDINGS_* settings -- never from a
+hardcoded picture of what a good run once looked like.
+
+Stdlib only, so the GitHub Actions runner's stock python3 runs it.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from collections import Counter
+from pathlib import Path
+from typing import Any, Iterable
+
+
+def csv_values(raw: str | None) -> list[str]:
+    if not raw:
+        return []
+    return [part.strip() for part in raw.split(",") if part.strip()]
+
+
+def node_id_for(repo: str) -> str:
+    """The fleet's node id for a repo: `sdlc/<last path segment>`.
+
+    Mirrors Cybernetic.VSM.Node.Fleet.normalize_entry/1, which builds
+    the id from the repo's last segment.
+    """
+    return "sdlc/" + repo.rstrip("/").split("/")[-1]
+
+
+def payload(row: dict[str, Any]) -> dict[str, Any]:
+    value = row.get("payload")
+    return value if isinstance(value, dict) else {}
+
+
+def rows_of_type(rows: list[dict[str, Any]], record_type: str) -> list[dict[str, Any]]:
+    return [row for row in rows if row.get("type") == record_type]
+
+
+def rows_for_node(rows: list[dict[str, Any]], record_type: str, node_id: str) -> list[dict[str, Any]]:
+    return [
+        row
+        for row in rows_of_type(rows, record_type)
+        if payload(row).get("node_id") == node_id
+    ]
+
+
+def leg(
+    name: str,
+    source: str,
+    looked_for: list[str],
+    counts: dict[str, Any],
+    missing: list[str],
+    *,
+    expected: bool = True,
+    notes: list[str] | None = None,
+) -> dict[str, Any]:
+    return {
+        "name": name,
+        "expected": expected,
+        "status": "present" if expected and not missing else ("missing" if expected else "not_expected"),
+        "source": source,
+        "looked_for": looked_for,
+        "counts": counts,
+        "missing": missing,
+        "notes": notes or [],
+    }
+
+
+def load_audit_rows(audit_path: Path) -> tuple[list[dict[str, Any]], list[str], int]:
+    """Load every audit JSONL row under a file or directory path."""
+    if audit_path.is_file():
+        files = [audit_path]
+    elif audit_path.is_dir():
+        files = sorted(audit_path.rglob("*.jsonl"))
+    else:
+        return [], [], 0
+
+    rows: list[dict[str, Any]] = []
+    parse_errors = 0
+    for path in files:
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            if not line.strip():
+                continue
+            try:
+                value = json.loads(line)
+            except json.JSONDecodeError:
+                # The verdict step runs while the fleet container is
+                # still up (the stop step comes after the upload), so
+                # a line can be mid-append.  Count it and move on; a
+                # record that never lands still fails its leg below.
+                parse_errors += 1
+                continue
+            if isinstance(value, dict):
+                rows.append(value)
+            else:
+                parse_errors += 1
+    return rows, [str(path) for path in files], parse_errors
+
+
+def check_fleet_passes(rows: list[dict[str, Any]], minimum: int) -> dict[str, Any]:
+    count = len(rows_of_type(rows, "fleet_pass"))
+    missing = [] if count >= minimum else [f"fleet_pass: found {count}, need at least {minimum}"]
+    return leg(
+        "fleet_passes",
+        "fleet.yml pass wait (--min-fleet-passes)",
+        ["fleet_pass"],
+        {"fleet_pass": count, "minimum": minimum},
+        missing,
+    )
+
+
+def check_node_cycles(rows: list[dict[str, Any]], fleet_repos: list[str]) -> dict[str, Any]:
+    counts: dict[str, int] = {}
+    missing: list[str] = []
+    for repo in fleet_repos:
+        node_id = node_id_for(repo)
+        count = len(rows_for_node(rows, "sdlc_cycle", node_id))
+        counts[node_id] = count
+        if count < 1:
+            missing.append(f"sdlc_cycle for node {node_id} (repo {repo})")
+    return leg(
+        "node_cycles",
+        "SDLC_FLEET_REPOS",
+        ["sdlc_cycle per configured fleet node"],
+        counts,
+        missing,
+    )
+
+
+def check_embeddings(
+    rows: list[dict[str, Any]],
+    *,
+    provider: str,
+    model: str,
+    dimensions: int | None,
+    api_key_present: bool,
+) -> dict[str, Any]:
+    if not provider:
+        return leg(
+            "embeddings_status",
+            "EMBEDDINGS_PROVIDER (unset)",
+            ["embeddings_status"],
+            {},
+            [],
+            expected=False,
+            notes=["No embeddings provider configured for the run; leg not expected."],
+        )
+
+    cycles = {
+        (payload(row).get("node_id"), payload(row).get("cycle"))
+        for row in rows_of_type(rows, "sdlc_cycle")
+        if payload(row).get("node_id") is not None
+    }
+    statuses = {
+        (payload(row).get("node_id"), payload(row).get("cycle")): payload(row)
+        for row in rows_of_type(rows, "embeddings_status")
+    }
+
+    missing: list[str] = []
+    available = 0
+    for node_id, cycle in sorted(cycles, key=lambda pair: (str(pair[0]), str(pair[1]))):
+        status = statuses.get((node_id, cycle))
+        if status is None:
+            missing.append(
+                f"embeddings_status for node {node_id} cycle {cycle} "
+                "(record type embeddings_status)"
+            )
+            continue
+        if provider and status.get("provider") != provider:
+            missing.append(
+                f"embeddings_status for node {node_id} cycle {cycle}: "
+                f"provider {status.get('provider')!r}, expected {provider!r}"
+            )
+        if model and status.get("model") != model:
+            missing.append(
+                f"embeddings_status for node {node_id} cycle {cycle}: "
+                f"model {status.get('model')!r}, expected {model!r}"
+            )
+        if dimensions is not None and status.get("dimensions") != dimensions:
+            missing.append(
+                f"embeddings_status for node {node_id} cycle {cycle}: "
+                f"dimensions {status.get('dimensions')!r}, expected {dimensions!r}"
+            )
+        if status.get("available") is True:
+            available += 1
+        if api_key_present and status.get("available") is not True:
+            missing.append(
+                f"embeddings_status for node {node_id} cycle {cycle}: "
+                "available is not true although EMBEDDINGS_API_KEY is set"
+            )
+        if api_key_present and status.get("probe") != "ok":
+            missing.append(
+                f"embeddings_status for node {node_id} cycle {cycle}: "
+                f"probe {status.get('probe')!r}, expected 'ok'"
+            )
+
+    return leg(
+        "embeddings_status",
+        "EMBEDDINGS_PROVIDER / EMBEDDINGS_MODEL / EMBEDDINGS_DIMENSIONS "
+        "(+ EMBEDDINGS_API_KEY presence for availability)",
+        ["embeddings_status matching every sdlc_cycle (node_id, cycle)"],
+        {
+            "sdlc_cycles": len(cycles),
+            "embeddings_status": len(statuses),
+            "available_true": available,
+            "api_key_present": api_key_present,
+        },
+        missing,
+        notes=[]
+        if api_key_present
+        else [
+            "EMBEDDINGS_API_KEY is not set: status records are required, "
+            "but availability is not (the layer degrades honestly without a key)."
+        ],
+    )
+
+
+def check_producing(rows: list[dict[str, Any]], producing_repos: list[str]) -> dict[str, Any]:
+    if not producing_repos:
+        return leg(
+            "producing_core",
+            "SDLC_FLEET_PRODUCING_REPOS (unset)",
+            ["s1_task_accepted", "s1_patch_gated"],
+            {},
+            [],
+            expected=False,
+            notes=["No producing repos configured for the run; leg not expected."],
+        )
+
+    counts: dict[str, Any] = {}
+    missing: list[str] = []
+    for repo in producing_repos:
+        node_id = node_id_for(repo)
+        accepted = rows_for_node(rows, "s1_task_accepted", node_id)
+        gated = rows_for_node(rows, "s1_patch_gated", node_id)
+        statuses = Counter(str(payload(row).get("status")) for row in gated)
+        counts[node_id] = {
+            "s1_task_accepted": len(accepted),
+            "s1_patch_gated": len(gated),
+            "gate_statuses": dict(statuses),
+        }
+        if not accepted:
+            missing.append(f"s1_task_accepted for node {node_id} (repo {repo})")
+        if not gated:
+            missing.append(f"s1_patch_gated for node {node_id} (repo {repo})")
+    return leg(
+        "producing_core",
+        "SDLC_FLEET_PRODUCING_REPOS",
+        ["s1_task_accepted per producing node", "s1_patch_gated per producing node"],
+        counts,
+        missing,
+    )
+
+
+def check_tool_gate(rows: list[dict[str, Any]], tool_repos: list[str]) -> dict[str, Any]:
+    if not tool_repos:
+        return leg(
+            "tool_gate",
+            "SDLC_FLEET_TOOL_ACQUISITION_REPOS (unset)",
+            ["tool_invocation", "s1_tool_call", "tool_acquisition"],
+            {},
+            [],
+            expected=False,
+            notes=["No tool-acquisition repos configured for the run; leg not expected."],
+        )
+
+    counts: dict[str, Any] = {}
+    missing: list[str] = []
+    for repo in tool_repos:
+        node_id = node_id_for(repo)
+        invocations = rows_for_node(rows, "tool_invocation", node_id)
+        calls = rows_for_node(rows, "s1_tool_call", node_id)
+        acquisitions = rows_for_node(rows, "tool_acquisition", node_id)
+        counts[node_id] = {
+            "tool_invocation": len(invocations),
+            "s1_tool_call": len(calls),
+            "tool_acquisition": len(acquisitions),
+        }
+        if not invocations:
+            missing.append(f"tool_invocation for node {node_id} (repo {repo})")
+        if not calls:
+            missing.append(f"s1_tool_call for node {node_id} (repo {repo})")
+        if not acquisitions:
+            missing.append(f"tool_acquisition for node {node_id} (repo {repo})")
+    return leg(
+        "tool_gate",
+        "SDLC_FLEET_TOOL_ACQUISITION_REPOS",
+        [
+            "tool_invocation per granted node",
+            "s1_tool_call per granted node",
+            "tool_acquisition per granted node",
+        ],
+        counts,
+        missing,
+    )
+
+
+def check_bus(
+    rows: list[dict[str, Any]],
+    logs_text: str,
+    *,
+    node_bus: str,
+    fleet_repos: list[str],
+    require_items: bool,
+    bus_item_repos: list[str],
+) -> dict[str, Any]:
+    if node_bus != "amqp":
+        return leg(
+            "node_bus",
+            "SDLC_NODE_BUS (not 'amqp')",
+            ["Node bus consumer startup line per fleet node (fleet-logs.txt)"],
+            {},
+            [],
+            expected=False,
+            notes=["Per-node bus not enabled for the run; leg not expected."],
+        )
+
+    counts: dict[str, Any] = {}
+    missing: list[str] = []
+    for repo in fleet_repos:
+        node_id = node_id_for(repo)
+        startup_line = f"Node bus consumer for {node_id} consuming "
+        started = startup_line in logs_text
+        delivered = len(rows_for_node(rows, "node_bus_work_item", node_id))
+        counts[node_id] = {"consumer_started": started, "node_bus_work_item": delivered}
+        if not started:
+            missing.append(
+                f"bus consumer startup for node {node_id} (repo {repo}): "
+                f"looked for log line '{startup_line.strip()}' in fleet-logs.txt"
+            )
+
+    notes = [
+        "Standing cadence has no external publisher, so delivered-item "
+        "records (node_bus_work_item) are counted but not required; they "
+        "are required only for repos named by --bus-item-repos "
+        "(proof runs that plant a bus item)."
+    ]
+    item_repos = bus_item_repos or fleet_repos
+    if require_items:
+        for repo in item_repos:
+            node_id = node_id_for(repo)
+            if counts.get(node_id, {}).get("node_bus_work_item", 0) < 1:
+                missing.append(f"node_bus_work_item for node {node_id} (repo {repo})")
+
+    return leg(
+        "node_bus",
+        "SDLC_NODE_BUS=amqp (+ fleet-logs.txt for consumer startup)",
+        ["Node bus consumer startup line per fleet node (fleet-logs.txt)"],
+        counts,
+        missing,
+        notes=notes,
+    )
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Fail a fleet run when a configured leg left no record."
+    )
+    parser.add_argument("--audit", required=True, help="Audit JSONL file or directory")
+    parser.add_argument("--logs", help="Container log file (fleet-logs.txt)")
+    parser.add_argument("--output", help="Write the verdict summary JSON here")
+    parser.add_argument(
+        "--fleet-repos", default=os.environ.get("SDLC_FLEET_REPOS", "")
+    )
+    parser.add_argument(
+        "--producing-repos",
+        default=os.environ.get("SDLC_FLEET_PRODUCING_REPOS", ""),
+    )
+    parser.add_argument(
+        "--tool-acquisition-repos",
+        default=os.environ.get("SDLC_FLEET_TOOL_ACQUISITION_REPOS", ""),
+    )
+    parser.add_argument("--node-bus", default=os.environ.get("SDLC_NODE_BUS", ""))
+    parser.add_argument(
+        "--embeddings-provider", default=os.environ.get("EMBEDDINGS_PROVIDER", "")
+    )
+    parser.add_argument(
+        "--embeddings-model", default=os.environ.get("EMBEDDINGS_MODEL", "")
+    )
+    parser.add_argument(
+        "--embeddings-dimensions", default=os.environ.get("EMBEDDINGS_DIMENSIONS", "")
+    )
+    parser.add_argument(
+        "--embeddings-api-key-present",
+        action=argparse.BooleanOptionalAction,
+        default=bool(os.environ.get("EMBEDDINGS_API_KEY")),
+        help="Whether EMBEDDINGS_API_KEY was set for the run (value is never read)",
+    )
+    parser.add_argument("--min-fleet-passes", type=int, default=1)
+    parser.add_argument(
+        "--require-bus-items",
+        action="store_true",
+        default=os.environ.get("FLEET_VERDICT_REQUIRE_BUS_ITEMS", "").lower()
+        in {"1", "true", "yes"},
+        help="Require node_bus_work_item records (proof runs that plant bus items)",
+    )
+    parser.add_argument(
+        "--bus-item-repos",
+        default=os.environ.get("FLEET_VERDICT_BUS_ITEM_REPOS", ""),
+        help="Repos whose nodes must show node_bus_work_item when --require-bus-items is set",
+    )
+    return parser
+
+
+def main(argv: Iterable[str] | None = None) -> int:
+    args = build_parser().parse_args(list(argv) if argv is not None else None)
+
+    dimensions: int | None = None
+    if args.embeddings_dimensions:
+        try:
+            dimensions = int(args.embeddings_dimensions)
+        except ValueError:
+            print(
+                f"EMBEDDINGS_DIMENSIONS is not an integer: {args.embeddings_dimensions!r}",
+                file=sys.stderr,
+            )
+            return 2
+
+    audit_path = Path(args.audit)
+    rows, audit_files, parse_errors = load_audit_rows(audit_path)
+    logs_text = ""
+    if args.logs:
+        logs_path = Path(args.logs)
+        if logs_path.is_file():
+            logs_text = logs_path.read_text(encoding="utf-8", errors="replace")
+
+    fleet_repos = csv_values(args.fleet_repos)
+    producing_repos = csv_values(args.producing_repos)
+    tool_repos = csv_values(args.tool_acquisition_repos)
+    bus_item_repos = csv_values(args.bus_item_repos)
+
+    legs: list[dict[str, Any]] = []
+    if not audit_files or not rows:
+        legs.append(
+            leg(
+                "audit_record",
+                "--audit (the run's fleet-priv directory)",
+                ["at least one parseable audit JSONL row"],
+                {"audit_files": len(audit_files), "records": len(rows)},
+                [f"no audit JSONL rows found under {audit_path}"],
+            )
+        )
+    else:
+        legs.append(
+            leg(
+                "audit_record",
+                "--audit (the run's fleet-priv directory)",
+                ["at least one parseable audit JSONL row"],
+                {"audit_files": len(audit_files), "records": len(rows)},
+                [],
+            )
+        )
+        legs.extend(
+            [
+                check_fleet_passes(rows, args.min_fleet_passes),
+                check_node_cycles(rows, fleet_repos),
+                check_embeddings(
+                    rows,
+                    provider=args.embeddings_provider,
+                    model=args.embeddings_model,
+                    dimensions=dimensions,
+                    api_key_present=args.embeddings_api_key_present,
+                ),
+                check_producing(rows, producing_repos),
+                check_tool_gate(rows, tool_repos),
+                check_bus(
+                    rows,
+                    logs_text,
+                    node_bus=args.node_bus,
+                    fleet_repos=fleet_repos,
+                    require_items=args.require_bus_items,
+                    bus_item_repos=bus_item_repos,
+                ),
+            ]
+        )
+
+    missing = [
+        f"{entry['name']}: {item}" for entry in legs for item in entry["missing"]
+    ]
+    summary = {
+        "verdict": "fail" if missing else "pass",
+        "records_total": len(rows),
+        "parse_errors": parse_errors,
+        "audit_files": [Path(path).name for path in audit_files],
+        "legs": legs,
+        "missing": missing,
+    }
+
+    if args.output:
+        output_path = Path(args.output)
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+
+    print(f"Fleet verdict: {summary['verdict'].upper()}")
+    for entry in legs:
+        print(
+            f"  {entry['name']}: {entry['status']} "
+            f"(looked for: {', '.join(entry['looked_for'])}) counts={entry['counts']}"
+        )
+        for note in entry["notes"]:
+            print(f"    note: {note}")
+    for item in missing:
+        print(f"MISSING {item}", file=sys.stderr)
+    if parse_errors:
+        print(
+            f"note: {parse_errors} unparseable audit line(s) ignored "
+            "(the verdict step can read the log while a line is mid-append)"
+        )
+    return 1 if missing else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
