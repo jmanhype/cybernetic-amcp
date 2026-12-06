@@ -317,11 +317,17 @@ defmodule Cybernetic.VSM.Recursive.Supervisor do
   kill path).
 
   A deliberate retirement never lands on in-flight work: if
-  the child's ChildS3 still has active workers at decision
-  time, the retirement is refused with
+  the child's ChildS3 still has active workers when the
+  retire is decided, the retirement is refused with
   `{:error, {:workers_in_flight, count}}` and the refusal is
   audit-recorded (`:node_retire_refused`) — the caller waits
-  for the work to drain and retries. (Lifecycle's own
+  for the work to drain and retries. The decision first
+  gives the count a short grace to settle: ChildS3 reaps a
+  finished task when it processes the completion, so a task
+  that has already landed can still read as active for a
+  few milliseconds. The grace absorbs that bookkeeping lag
+  only — it never waits out real work (the workload's own
+  drain rule is what waits for those). (Lifecycle's own
   terminations for cause do not pass through here and are
   not guarded: a child being stopped for cause is stopped.)
 
@@ -334,7 +340,7 @@ defmodule Cybernetic.VSM.Recursive.Supervisor do
   def kill_child(child_id), do: kill_child(child_id, :operator_kill)
 
   def kill_child(child_id, cause) when cause in [:operator_kill, :policy_directive] do
-    case workers_in_flight(child_id) do
+    case await_drain(child_id) do
       0 ->
         request_stop(child_id, cause)
 
@@ -351,6 +357,28 @@ defmodule Cybernetic.VSM.Recursive.Supervisor do
         )
 
         {:error, {:workers_in_flight, active}}
+    end
+  end
+
+  # The retire decision's settle grace (see kill_child/2's
+  # doc): poll the in-flight count briefly so a task that
+  # has landed but is not yet reaped does not refuse a
+  # retire it should not. Sized for bookkeeping lag
+  # (milliseconds), never for work (seconds to minutes).
+  @retire_grace_ms 2_000
+  @retire_poll_ms 25
+
+  defp await_drain(child_id, budget_ms \\ @retire_grace_ms) do
+    case workers_in_flight(child_id) do
+      0 ->
+        0
+
+      active when budget_ms <= 0 ->
+        active
+
+      _active ->
+        Process.sleep(@retire_poll_ms)
+        await_drain(child_id, budget_ms - @retire_poll_ms)
     end
   end
 
