@@ -120,16 +120,18 @@ defmodule Cybernetic.VSM.Node.ToolAccessTest do
                ToolAccess.authorize(%{tool_acquisition: true}, "magg_magg_add_server")
     end
 
-    test "a cohesion ceiling that does not budget acquisition blocks it (fail-closed)" do
-      envelope = %{tool_acquisition: true, cohesion_ceiling: %{workers: 40}}
+    test "the cohesion ceiling is not an envelope input: the grant alone governs" do
+      # The Step 1 ceiling lives in ChildS5 state beside the
+      # envelope and binds self-amendment; it never rides
+      # the envelope, so it cannot widen or narrow the
+      # gate's decision. (The self-amendment refusal that
+      # keeps the allowance un-self-grantable is proven in
+      # the SDLC dispatch suite, against a live node.)
+      assert :ok =
+               ToolAccess.authorize(%{tool_acquisition: true}, "magg_magg_add_server")
 
-      assert {:error, {:tool_access_denied, :cohesion_ceiling_silent}} =
-               ToolAccess.authorize(envelope, "magg_magg_add_server")
-    end
-
-    test "a cohesion ceiling that budgets acquisition lets the grant govern" do
-      envelope = %{tool_acquisition: true, cohesion_ceiling: %{tool_acquisition: true}}
-      assert :ok = ToolAccess.authorize(envelope, "magg_magg_add_server")
+      assert {:error, {:tool_access_denied, :tool_acquisition_not_granted}} =
+               ToolAccess.authorize(%{}, "magg_magg_add_server")
     end
 
     test "non-Magg tools pass regardless of the envelope" do
@@ -200,6 +202,27 @@ defmodule Cybernetic.VSM.Node.ToolAccessTest do
       assert payload["grant"]["tool_acquisition"] == true
 
       assert length(wait_entries(:tool_invocation, "node/governed", 1)) == 1
+    end
+
+    test "an acquisition record carries the cohesion ceiling the node stood in" do
+      invoker = fn _name, _params, _ctx -> {:ok, %{"status" => "added"}} end
+      ceiling = %{workers: 40, rate_limit: 200, memory_mb: 512}
+
+      assert {:ok, _} =
+               ToolAccess.invoke(
+                 "node/framed",
+                 "magg_magg_add_server",
+                 %{"name" => "echo888"},
+                 envelope: %{tool_acquisition: true},
+                 cohesion_ceiling: ceiling,
+                 invoker: invoker
+               )
+
+      acquisitions = wait_entries(:tool_acquisition, "node/framed", 1)
+      grant = hd(acquisitions)["payload"]["grant"]
+      assert grant["tool_acquisition"] == true
+      assert grant["cohesion_ceiling"]["workers"] == 40
+      assert grant["cohesion_ceiling"]["memory_mb"] == 512
     end
 
     test "a governed non-acquisition management call records no acquisition" do

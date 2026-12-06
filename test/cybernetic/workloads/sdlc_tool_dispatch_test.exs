@@ -263,4 +263,25 @@ defmodule Cybernetic.Workloads.SDLCToolDispatchTest do
 
     assert :ok = NodeSupervisor.retire_node("sdlc/tool-tighten")
   end
+
+  test "the allowance can never be self-granted: the cohesion frame budgets no tool dimension" do
+    items = [tool_item("tool-7", "magg_magg_add_server", %{"name" => "selfish"})]
+    _workload = spawn_sdlc("sdlc/tool-self-amend", [:tool], false, items)
+
+    # Pedram-route step 1 integration: the child's own S5
+    # may widen inside its cohesion ceiling, but the
+    # ceiling's vocabulary (numeric bounds, cohesion
+    # kinds) denominates no tool acquisition — the flip
+    # is refused as beyond the frame, and the envelope is
+    # unchanged.
+    assert {:error, :amendment_refused, :exceeds_cohesion_ceiling} =
+             RecursiveSupervisor.self_scale_child("sdlc/tool-self-amend", %{
+               tool_acquisition: true
+             })
+
+    s5 = RecursiveSupervisor.whereis("sdlc/tool-self-amend", :s5)
+    refute Cybernetic.VSM.Recursive.ChildS5.metrics(s5).envelope[:tool_acquisition]
+
+    assert :ok = NodeSupervisor.retire_node("sdlc/tool-self-amend")
+  end
 end

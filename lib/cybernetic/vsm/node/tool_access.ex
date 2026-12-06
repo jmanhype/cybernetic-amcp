@@ -25,14 +25,20 @@ defmodule Cybernetic.VSM.Node.ToolAccess do
     allowance (`tool_acquisition` in the envelope, founded
     by the grant and widen-able only through the amendment
     path, exactly like the worker-kind allowance).
-  - **Cohesion ceiling.** When the envelope carries a
-    `cohesion_ceiling` (the Pedram-route Step 1 frame),
-    acquisition must also be budgeted by the ceiling: a
-    ceiling that does not itself carry
-    `tool_acquisition: true` blocks management invocation
-    fail-closed. An absent ceiling imposes nothing beyond
-    the grant — the gate degrades cleanly on envelopes
-    founded before the ceiling exists.
+  - **Cohesion ceiling.** The Pedram-route Step 1 frame
+    integrates at the amendment seam, not here: the
+    ceiling's vocabulary — the numeric bounds and the
+    cohesion kinds — budgets no tool dimension, so a
+    child's own ChildS5 can never widen itself onto this
+    allowance (`self_scale_child/2` refuses the flip
+    `:exceeds_cohesion_ceiling` in ChildS5's cohesion
+    check). The allowance reaches a node only from the
+    level above — the founding grant or the amendment
+    path — which is the same authority that sets the
+    ceiling. The gate therefore follows the envelope,
+    and every acquisition record carries the effective
+    cohesion ceiling the node stood in, so the trail
+    shows the frame alongside the grant.
 
   Every decision lands in the audit record:
   `:tool_invocation` for an invocation that ran (with its
@@ -113,27 +119,10 @@ defmodule Cybernetic.VSM.Node.ToolAccess do
   end
 
   defp authorize_management(envelope) do
-    cond do
-      Map.get(envelope, :tool_acquisition) != true ->
-        {:error, {:tool_access_denied, :tool_acquisition_not_granted}}
-
-      ceiling_blocks?(envelope) ->
-        {:error, {:tool_access_denied, :cohesion_ceiling_silent}}
-
-      true ->
-        :ok
-    end
-  end
-
-  # The ceiling, when present, is the frame the grant's
-  # allowance lives inside: it must budget acquisition
-  # itself, or the management surface stays closed. A
-  # non-map or absent ceiling is the pre-Step-1 world and
-  # imposes nothing.
-  defp ceiling_blocks?(envelope) do
-    case Map.get(envelope, :cohesion_ceiling) do
-      ceiling when is_map(ceiling) -> Map.get(ceiling, :tool_acquisition) != true
-      _other -> false
+    if Map.get(envelope, :tool_acquisition) == true do
+      :ok
+    else
+      {:error, {:tool_access_denied, :tool_acquisition_not_granted}}
     end
   end
 
@@ -142,10 +131,12 @@ defmodule Cybernetic.VSM.Node.ToolAccess do
   gate. The node's envelope is read live from its ChildS5
   (so an amendment is in force the moment it is adopted);
   `opts[:envelope]` overrides the read (the test seam),
-  and `opts[:invoker]` overrides the registry call
-  (likewise). A node whose envelope cannot be read fails
-  closed: `{:error, :envelope_unavailable}`, recorded as
-  a refusal.
+  `opts[:cohesion_ceiling]` overrides the ceiling carried
+  into an acquisition record (likewise), and
+  `opts[:invoker]` overrides the registry call (likewise).
+  A node whose envelope cannot be read fails closed:
+  `{:error, :envelope_unavailable}`, recorded as a
+  refusal.
 
   Returns the registry's own result: `{:ok, result}` or
   `{:error, reason}`.
@@ -153,10 +144,10 @@ defmodule Cybernetic.VSM.Node.ToolAccess do
   @spec invoke(String.t(), String.t(), map(), keyword()) ::
           {:ok, term()} | {:error, term()}
   def invoke(node_id, tool_name, params \\ %{}, opts \\ []) do
-    case resolve_envelope(node_id, opts) do
-      {:ok, envelope} ->
+    case resolve_context(node_id, opts) do
+      {:ok, envelope, ceiling} ->
         case authorize(envelope, tool_name) do
-          :ok -> run_invocation(node_id, tool_name, params, envelope, opts)
+          :ok -> run_invocation(node_id, tool_name, params, ceiling, opts)
           {:error, denial} -> refuse(node_id, tool_name, denial)
         end
 
@@ -165,26 +156,29 @@ defmodule Cybernetic.VSM.Node.ToolAccess do
     end
   end
 
-  defp resolve_envelope(node_id, opts) do
+  defp resolve_context(node_id, opts) do
     case Keyword.get(opts, :envelope) do
-      nil -> live_envelope(node_id)
-      envelope when is_map(envelope) -> {:ok, envelope}
+      nil -> live_context(node_id)
+      envelope when is_map(envelope) -> {:ok, envelope, Keyword.get(opts, :cohesion_ceiling)}
     end
   end
 
-  # The envelope is ChildS5's state, read through its
+  # The context is ChildS5's state, read through its
   # metrics — the same inspection read the workload's
-  # settlement path uses. Any failure (no such node, no
-  # live S5, the registry itself down) is an unavailable
-  # envelope, never a crash and never an allow.
-  defp live_envelope(node_id) do
+  # settlement path uses; the envelope and the effective
+  # cohesion ceiling ride the same reply. Any failure (no
+  # such node, no live S5, the registry itself down) is
+  # an unavailable envelope, never a crash and never an
+  # allow.
+  defp live_context(node_id) do
     case RecursiveSupervisor.whereis(node_id, :s5) do
       nil ->
         :error
 
       s5 ->
         try do
-          {:ok, ChildS5.metrics(s5).envelope}
+          metrics = ChildS5.metrics(s5)
+          {:ok, metrics.envelope, Map.get(metrics, :cohesion_ceiling)}
         catch
           :exit, _ -> :error
         end
@@ -204,7 +198,7 @@ defmodule Cybernetic.VSM.Node.ToolAccess do
     {:error, denial}
   end
 
-  defp run_invocation(node_id, tool_name, params, envelope, opts) do
+  defp run_invocation(node_id, tool_name, params, ceiling, opts) do
     invoker = Keyword.get(opts, :invoker, &Registry.invoke_tool/3)
     class = classify(tool_name)
 
@@ -222,10 +216,7 @@ defmodule Cybernetic.VSM.Node.ToolAccess do
         node_id: node_id,
         tool: tool_name,
         server: server_name(params),
-        grant: %{
-          tool_acquisition: true,
-          cohesion_ceiling: is_map(Map.get(envelope, :cohesion_ceiling))
-        }
+        grant: %{tool_acquisition: true, cohesion_ceiling: ceiling}
       })
     end
 
