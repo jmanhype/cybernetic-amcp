@@ -359,14 +359,17 @@ jobs:
         # job's own env (the SDLC_FLEET_* lists,
         # SDLC_NODE_BUS, EMBEDDINGS_*), which the script
         # reads as its defaults. The verdict summary lands
-        # in FLEET_PRIV, so the upload below carries it
-        # either way.
+        # in the workspace (FLEET_PRIV is owned by the app
+        # user, uid 1000 -- the runner cannot write into
+        # it; the first live dispatch, run 47667183651,
+        # failed on exactly that), and the upload below
+        # carries it either way.
         run: |
           python3 --version
           python3 fleet-verdict/scripts/fleet_verdict/check_fleet_verdict.py \
             --audit "$FLEET_PRIV" \
             --logs fleet-logs.txt \
-            --output "$FLEET_PRIV/fleet-verdict.json" \
+            --output fleet-verdict.json \
             --min-fleet-passes 3
 
       - name: Upload the audit record
@@ -378,6 +381,7 @@ jobs:
             ${{ env.FLEET_PRIV }}
             ${{ env.FLEET_EVIDENCE }}
             fleet-logs.txt
+            fleet-verdict.json
           retention-days: 90
 
       - name: Stop the container

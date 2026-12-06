@@ -45,6 +45,7 @@ class CheckFleetVerdictTest(unittest.TestCase):
         *,
         logs_text: str | None = None,
         extra_args: list[str] | None = None,
+        output_path: Path | None = None,
     ) -> tuple[subprocess.CompletedProcess, dict | None]:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -57,7 +58,7 @@ class CheckFleetVerdictTest(unittest.TestCase):
             if logs_text is not None
             else (FIXTURES / "complete.log").read_text()
         )
-        output = root / "fleet-verdict.json"
+        output = output_path if output_path is not None else root / "fleet-verdict.json"
         cmd = [
             sys.executable,
             str(SCRIPT),
@@ -113,6 +114,23 @@ class CheckFleetVerdictTest(unittest.TestCase):
             ],
             0,
         )
+
+    def test_unwritable_summary_path_still_grades_the_run(self):
+        # Regression (run 47667183651): the first live dispatch
+        # pointed --output into the app-owned audit directory, the
+        # write raised PermissionError, and the checker died with a
+        # traceback on a run whose legs all passed.  Recording the
+        # verdict is best-effort; the grade must still land.
+        with tempfile.TemporaryDirectory() as tmp:
+            blocker = Path(tmp) / "blocker"
+            blocker.write_text("a regular file, not a directory")
+            result, summary = self.run_checker(
+                load_fixture(), output_path=blocker / "fleet-verdict.json"
+            )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Fleet verdict: PASS", result.stdout)
+        self.assertIn("could not write verdict summary", result.stderr)
+        self.assertIsNone(summary)
 
     def test_missing_embeddings_status_fails_and_names_the_record(self):
         rows = without_types(load_fixture(), "embeddings_status")

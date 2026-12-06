@@ -4,8 +4,13 @@
 record. The fleet workflow runs it after the passes complete and
 before the artifact upload; it exits non-zero when a leg the run was
 configured to exercise left no record, and writes a verdict summary
-(`fleet-verdict.json`) into the audit directory so the evidence is in
-the artifact whether the run is red or green.
+(`fleet-verdict.json`) alongside `fleet-logs.txt` so the evidence is
+in the artifact whether the run is red or green. (The summary does
+not live in the audit directory itself: that directory is owned by
+the app user, and the runner cannot write into it — the first live
+dispatch, run 47667183651, failed on exactly that before the
+location was moved. The script also treats an unwritable summary
+path as a warning, never a crash: grading the run is the job.)
 
 It exists because of the combined-dogfood failure mode (2026-12-06):
 legs can be unreachable or unrecorded while every workflow step
@@ -60,7 +65,7 @@ comes from the job env:
 python3 scripts/fleet_verdict/check_fleet_verdict.py \
   --audit "$FLEET_PRIV" \
   --logs fleet-logs.txt \
-  --output "$FLEET_PRIV/fleet-verdict.json" \
+  --output fleet-verdict.json \
   --min-fleet-passes 3
 ```
 
