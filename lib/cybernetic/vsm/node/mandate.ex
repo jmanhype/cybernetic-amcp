@@ -60,7 +60,11 @@ defmodule Cybernetic.VSM.Node.Mandate do
           base_ref: String.t() | nil,
           policy_version: term(),
           scope: %{paths: [String.t()], max_files: non_neg_integer() | nil},
-          acceptance: %{tests: [String.t()], commands: [String.t()]},
+          acceptance: %{
+            required(:tests) => [String.t()],
+            required(:commands) => [String.t()],
+            optional(:db_checks) => [String.t()]
+          },
           strength: :explicit | :inferred,
           budget: %{
             max_turns: pos_integer(),
@@ -135,7 +139,8 @@ defmodule Cybernetic.VSM.Node.Mandate do
       },
       acceptance: %{
         tests: mandate.acceptance.tests,
-        commands: mandate.acceptance.commands
+        commands: mandate.acceptance.commands,
+        db_checks: Map.get(mandate.acceptance, :db_checks, [])
       },
       strength: mandate.strength,
       policy_version: json_safe(mandate.policy_version),

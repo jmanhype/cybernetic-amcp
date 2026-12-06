@@ -68,6 +68,32 @@ defmodule Cybernetic.MCP.Tools.DatabaseTool do
     end
   end
 
+  @doc """
+  Registry invocation entry point. The Hermes MCP
+  registry (`Cybernetic.Core.MCP.Hermes.Registry`) —
+  the codebase's single source of truth for tool
+  invocation — dispatches `{module, function}` handlers
+  with `[params, context]`, so this adapts that shape
+  to `execute/3`: the operation rides in the params
+  under `"operation"` and the remaining params are the
+  tool's own. Authorization and read-only enforcement
+  are `execute/3`'s, unchanged; this function adds no
+  capability the protocol surface does not already
+  expose.
+  """
+  @spec invoke(map(), map()) :: {:ok, map()} | {:error, term()}
+  def invoke(params, context) when is_map(params) and is_map(context) do
+    params = Map.new(params, fn {key, value} -> {to_string(key), value} end)
+
+    case Map.pop(params, "operation") do
+      {operation, tool_params} when is_binary(operation) ->
+        execute(operation, tool_params, context)
+
+      _other ->
+        {:error, :missing_operation}
+    end
+  end
+
   @impl true
   def validate_params(operation, params) do
     case operation do

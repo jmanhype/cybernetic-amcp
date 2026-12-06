@@ -100,15 +100,29 @@ defmodule Cybernetic.Workloads.SDLC do
   surfaced, never bypassed. EOS is environment on both
   sides of the seam; nothing about the board grants or
   withholds authority here.
+
+  **Tracing (Track F, part 2).** The cycle path is
+  spanned (`Cybernetic.Telemetry.OTEL`): `sdlc.cycle`
+  over the whole cycle, `sdlc.settle` over the
+  settlement, `sdlc.worker` over each admitted
+  worker's run, and `sdlc.gates` over the gate
+  evaluation of a coder candidate. The spans are
+  recorded by the OTel SDK and exported only when a
+  collector endpoint is configured
+  (`OTEL_EXPORTER_OTLP_ENDPOINT`, config/runtime.exs);
+  without one, export is off and the cycle runs
+  exactly as it did before the spans existed.
   """
   use GenServer
   require Logger
+  require Cybernetic.Telemetry.OTEL
 
   @behaviour Cybernetic.VSM.Node.Workload
 
   alias Cybernetic.Audit.Log
   alias Cybernetic.Capabilities.PlanBoard
   alias Cybernetic.Goldrush.Engine
+  alias Cybernetic.Telemetry.OTEL
   alias Cybernetic.VSM.Node.Beliefs
   alias Cybernetic.VSM.Node.Config
   alias Cybernetic.VSM.Node.Mandate
@@ -208,6 +222,14 @@ defmodule Cybernetic.Workloads.SDLC do
 
   @impl true
   def handle_call(:run_cycle, _from, state) do
+    OTEL.with_span(
+      "sdlc.cycle",
+      %{"node_id" => state.config.node_id, "cycle" => state.cycle + 1},
+      fn -> do_run_cycle(state) end
+    )
+  end
+
+  defp do_run_cycle(state) do
     config = state.config
     cycle = state.cycle + 1
 
@@ -330,6 +352,18 @@ defmodule Cybernetic.Workloads.SDLC do
   # writes — persistence is the workload's hand, exactly
   # like the ChildS5 push above.
   defp settle_and_persist(config, s4, s3, forecast) do
+    result =
+      OTEL.with_span(
+        "sdlc.settle",
+        %{"node_id" => config.node_id, "cycle" => forecast.cycle},
+        fn -> settle_forecast(config, s3, forecast) end
+      )
+
+    persist_s4_state(config, s4)
+    result
+  end
+
+  defp settle_forecast(config, s3, forecast) do
     node_id = config.node_id
 
     result =
@@ -349,7 +383,6 @@ defmodule Cybernetic.Workloads.SDLC do
           {:rejected, reason}
       end
 
-    persist_s4_state(config, s4)
     result
   end
 
@@ -563,6 +596,18 @@ defmodule Cybernetic.Workloads.SDLC do
   end
 
   defp run_worker(state, mandate, item, plan_id) do
+    OTEL.with_span(
+      "sdlc.worker",
+      %{
+        "node_id" => state.config.node_id,
+        "item_id" => json_safe(mandate.item_id),
+        "kind" => Atom.to_string(mandate.kind)
+      },
+      fn -> do_run_worker(state, mandate, item, plan_id) end
+    )
+  end
+
+  defp do_run_worker(state, mandate, item, plan_id) do
     case Map.get(state.workers, mandate.kind) do
       nil ->
         {:error, :worker_unavailable}
@@ -575,6 +620,7 @@ defmodule Cybernetic.Workloads.SDLC do
           llm: Map.get(state.config.target, :llm),
           repo_path: Map.get(state.config.target, :repo_path),
           runner: Map.get(state.config.target, :runner),
+          db_lookup: Map.get(state.config.target, :db_lookup),
           executor: Map.get(state.config.target, :executor),
           craft_invoker: Map.get(state.config.target, :craft_invoker),
           eos: Map.get(state.config.target, :eos),
@@ -600,11 +646,20 @@ defmodule Cybernetic.Workloads.SDLC do
   # promotes a verified patch.
   defp gate_patch(state, mandate, item, artifact, ctx) do
     evidence =
-      Gates.evaluate(mandate, artifact, %{
-        repo_path: ctx.repo_path,
-        item: item,
-        runner: ctx.runner
-      })
+      OTEL.with_span(
+        "sdlc.gates",
+        %{
+          "node_id" => state.config.node_id,
+          "item_id" => json_safe(mandate.item_id)
+        },
+        fn ->
+          Gates.evaluate(mandate, artifact, %{
+            repo_path: ctx.repo_path,
+            item: item,
+            runner: ctx.runner
+          })
+        end
+      )
 
     Log.record(:s1_patch_gated, %{
       node_id: state.config.node_id,
