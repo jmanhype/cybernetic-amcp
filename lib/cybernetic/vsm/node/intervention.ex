@@ -606,19 +606,24 @@ defmodule Cybernetic.VSM.Node.Intervention do
   # The beliefs probe counts a node's consecutive seam
   # failures. It runs only when the store is deployed
   # (see the moduledoc): with no store process there is
-  # nothing to lose, and the counters stand.
+  # nothing to lose, and live nodes' counters stand (a
+  # dead node's counter is pruned with its row either
+  # way).
   defp update_memory_probes(probes, children) do
-    if Process.whereis(BeliefSet) do
-      probes = Map.take(probes, Enum.map(children, & &1.id))
+    deployed = Process.whereis(BeliefSet) != nil
+    probes = Map.take(probes, Enum.map(children, & &1.id))
 
-      Enum.reduce(children, probes, fn %{id: id}, acc ->
-        case memory_probe(id) do
-          :failed -> Map.update(acc, id, 1, &(&1 + 1))
-          _other -> Map.delete(acc, id)
-        end
-      end)
-    else
-      probes
+    Enum.reduce(children, probes, fn %{id: id}, acc ->
+      count_memory_probe(acc, id, deployed)
+    end)
+  end
+
+  defp count_memory_probe(acc, _id, false), do: acc
+
+  defp count_memory_probe(acc, id, true) do
+    case memory_probe(id) do
+      :failed -> Map.update(acc, id, 1, &(&1 + 1))
+      _other -> Map.delete(acc, id)
     end
   end
 
