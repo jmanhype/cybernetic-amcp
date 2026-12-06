@@ -169,6 +169,27 @@ defmodule Cybernetic.VSM.Node.Improvement do
   incarnation ends are recorded `:improvement_unscored`
   at shutdown.
 
+  ## Continuity (Pedram-route step 5)
+
+  The organ's bookkeeping persists: open windows, the
+  improvement counter, the refused/applied fingerprints,
+  and the cooldowns are written to the node's belief
+  namespace (`"improvement:windows"`) at every mutation
+  and restored at start, alongside the parameters
+  (`"improvement:params"`, step 3). A restart that is not
+  a Lifecycle termination — a crash, a host restart under
+  the Stage 2 daemon — resumes open windows, and they
+  close on their scores. The final close at shutdown
+  moved accordingly: Lifecycle termination is now the one
+  ending that closes persisted windows as
+  `:improvement_unscored` (`:incarnation_ended`, via
+  `close_persisted_windows/2`). A window the record shows
+  applied but no incarnation can account for (a crash
+  mid-mutation) is reconciled at restore as
+  `:improvement_unscored` with reason
+  `:window_state_lost` — accounted for, never silently
+  dropped and never resurrected from the log.
+
   ## Per-class scoring and the regression budget
 
   The aggregate verdict is not the whole story: a change
@@ -235,6 +256,7 @@ defmodule Cybernetic.VSM.Node.Improvement do
   alias Cybernetic.VSM.Recursive.Supervisor, as: Recursive
 
   @params_key "improvement:params"
+  @windows_key "improvement:windows"
   @bound_keys [:workers, :rate_limit, :memory_mb]
   @mix_classes [:issue, :pr]
   @threshold 0.7
@@ -829,26 +851,213 @@ defmodule Cybernetic.VSM.Node.Improvement do
   def init(opts) do
     config = Keyword.get(opts, :config)
 
-    # Trapping exits so terminate/2 runs on supervisor
-    # shutdown — the open windows' :improvement_unscored
-    # records are written there. The parent's own death is
-    # handled in handle_info: a trapping child that ignored
-    # it would orphan itself under a dead supervisor.
+    # Trapping exits so the parent's own death is handled in
+    # handle_info: a trapping child that ignored it would
+    # orphan itself under a dead supervisor. (Before step 5
+    # terminate/2 also closed open windows as unscored;
+    # that finality now belongs to Lifecycle termination —
+    # see terminate/2.)
     Process.flag(:trap_exit, true)
 
-    {:ok,
-     %{
-       config: config,
-       node_id: Keyword.get(opts, :child_id),
-       namespace: Beliefs.namespace(config),
-       params: read_params(config),
-       parent: parent_pid(),
-       windows: [],
-       refused: MapSet.new(),
-       applied: MapSet.new(),
-       cooldowns: %{},
-       counter: 0
-     }}
+    state = %{
+      config: config,
+      node_id: Keyword.get(opts, :child_id),
+      namespace: Beliefs.namespace(config),
+      params: read_params(config),
+      parent: parent_pid(),
+      windows: [],
+      refused: MapSet.new(),
+      applied: MapSet.new(),
+      cooldowns: %{},
+      counter: 0
+    }
+
+    {:ok, restore_organ_state(state)}
+  end
+
+  # Continuity (Pedram-route step 5, spec §8 + §10 step
+  # 5): the organ's bookkeeping — open scoring windows,
+  # the improvement counter, the refused/applied
+  # fingerprints, the cooldowns — persists in the node's
+  # belief namespace at every mutation and restores here.
+  # A window open across a restart that is not a Lifecycle
+  # termination (a crash, a host restart) resumes and
+  # closes on its score, not on an unscored technicality.
+  #
+  # Restore is exact or it is reported: a present but
+  # malformed record starts the organ fresh under an
+  # `:improvement_restore_failed` record, and any window
+  # the audit record shows applied but neither persisted
+  # nor closed (a crash mid-mutation) is closed honestly
+  # as `:improvement_unscored` with reason
+  # `:window_state_lost` — never silently dropped, never
+  # resurrected from the log (the log is the record, not
+  # working memory; spec §8.2's rule).
+  defp restore_organ_state(state) do
+    state =
+      case Beliefs.read_ns(state.namespace, @windows_key) do
+        {:ok, stored} -> apply_restored_state(state, stored)
+        {:error, _reason} -> state
+      end
+
+    reconcile_lost_windows(state)
+  end
+
+  defp apply_restored_state(state, stored) do
+    case decode_organ_state(stored) do
+      {:ok, restored} ->
+        if restored.windows != [] or restored.counter > 0 do
+          Log.record(:improvement_restored, %{
+            child_id: state.node_id,
+            windows: length(restored.windows),
+            counter: restored.counter
+          })
+        end
+
+        %{
+          state
+          | windows: restored.windows,
+            refused: restored.refused,
+            applied: restored.applied,
+            cooldowns: restored.cooldowns,
+            counter: restored.counter
+        }
+
+      :error ->
+        Log.record(:improvement_restore_failed, %{
+          child_id: state.node_id,
+          reason: :invalid_persisted_state
+        })
+
+        state
+    end
+  end
+
+  defp decode_organ_state(%{
+         windows: windows,
+         counter: counter,
+         refused: refused,
+         applied: applied,
+         cooldowns: cooldowns
+       })
+       when is_list(windows) and is_integer(counter) and counter >= 0 and is_list(refused) and
+              is_list(applied) and is_map(cooldowns) do
+    if Enum.all?(windows, &valid_window?/1) do
+      {:ok,
+       %{
+         windows: windows,
+         counter: counter,
+         refused: MapSet.new(refused),
+         applied: MapSet.new(applied),
+         cooldowns: cooldowns
+       }}
+    else
+      :error
+    end
+  end
+
+  defp decode_organ_state(_other), do: :error
+
+  defp valid_window?(window) when is_map(window) do
+    is_binary(Map.get(window, :id)) and is_atom(Map.get(window, :type)) and
+      is_atom(Map.get(window, :key)) and is_integer(Map.get(window, :applied_cycle)) and
+      is_integer(Map.get(window, :applied_seq)) and is_map(Map.get(window, :before_image)) and
+      is_map(Map.get(window, :after_image))
+  end
+
+  defp valid_window?(_other), do: false
+
+  # Close, from the durable record, any window an earlier
+  # incarnation applied but this incarnation cannot account
+  # for: not among the restored windows, and never closed
+  # by a scored / rolled-back / unscored record.
+  defp reconcile_lost_windows(state) do
+    entries = node_entries(state.node_id)
+
+    applied_ids =
+      MapSet.new(
+        for %{"type" => "improvement_applied", "payload" => %{"improvement_id" => id}} <- entries,
+            is_binary(id),
+            do: id
+      )
+
+    closed_ids =
+      MapSet.new(
+        for %{"type" => type, "payload" => %{"improvement_id" => id}} <- entries,
+            type in ["improvement_scored", "improvement_rolled_back", "improvement_unscored"],
+            is_binary(id),
+            do: id
+      )
+
+    open_ids = MapSet.new(Enum.map(state.windows, & &1.id))
+
+    lost =
+      applied_ids
+      |> MapSet.difference(closed_ids)
+      |> MapSet.difference(open_ids)
+
+    Enum.each(lost, fn id ->
+      Log.record(:improvement_unscored, %{
+        child_id: state.node_id,
+        improvement_id: id,
+        reason: :window_state_lost
+      })
+    end)
+
+    state
+  end
+
+  # Persist the organ's bookkeeping after every mutation,
+  # through the same belief seam the parameters use.
+  # Best-effort, like every belief write; the audit record
+  # remains canonical, and the restore-time reconciliation
+  # above accounts for anything a crash kept from landing.
+  defp persist_organ_state(state) do
+    Beliefs.put_ns(state.namespace, @windows_key, %{
+      windows: state.windows,
+      counter: state.counter,
+      refused: MapSet.to_list(state.refused),
+      applied: MapSet.to_list(state.applied),
+      cooldowns: state.cooldowns
+    })
+
+    state
+  end
+
+  @doc """
+  Close a terminated unit's persisted open windows,
+  finally (Pedram-route step 5). Called by Lifecycle when
+  a termination actually executes: the unit's death is the
+  one ending that closes windows as `:improvement_unscored`
+  (`:incarnation_ended`) — a restart that is not a
+  termination resumes them instead. The persisted
+  bookkeeping is rewritten with the window list emptied;
+  parameters, fingerprints, and the counter survive, as
+  they did before step 5 (a respawn under the same id
+  resumes its parameters).
+  """
+  @spec close_persisted_windows(Cybernetic.VSM.Node.Config.t(), String.t()) :: :ok
+  def close_persisted_windows(%Cybernetic.VSM.Node.Config{} = config, node_id) do
+    namespace = Beliefs.namespace(config)
+
+    case Beliefs.read_ns(namespace, @windows_key) do
+      {:ok, %{windows: windows} = stored} when is_list(windows) ->
+        Enum.each(windows, fn window ->
+          Log.record(:improvement_unscored, %{
+            child_id: node_id,
+            improvement_id: Map.get(window, :id),
+            type: Map.get(window, :type),
+            key: Map.get(window, :key),
+            reason: :incarnation_ended
+          })
+        end)
+
+        Beliefs.put_ns(namespace, @windows_key, %{stored | windows: []})
+        :ok
+
+      _other ->
+        :ok
+    end
   end
 
   defp parent_pid do
@@ -900,7 +1109,7 @@ defmodule Cybernetic.VSM.Node.Improvement do
           scored: scored
         }
 
-        {:reply, {:ok, report}, state}
+        {:reply, {:ok, report}, persist_organ_state(state)}
 
       {:error, reason} ->
         {:reply, {:error, reason}, state}
@@ -909,25 +1118,27 @@ defmodule Cybernetic.VSM.Node.Improvement do
 
   def handle_call({:apply_candidate, change, cycle}, _from, state) do
     case do_apply(state, change, cycle, node_entries(state.node_id)) do
-      {:ok, state, improvement_id} -> {:reply, {:ok, improvement_id}, state}
-      {:error, state, reply} -> {:reply, reply, state}
+      {:ok, state, improvement_id} ->
+        {:reply, {:ok, improvement_id}, persist_organ_state(state)}
+
+      {:error, state, reply} ->
+        {:reply, reply, persist_organ_state(state)}
     end
   end
 
   @impl true
-  def terminate(_reason, state) do
-    # Windows still open at the incarnation's end close
-    # honestly: unscored, never silently a success (§6.5).
-    Enum.each(state.windows, fn window ->
-      Log.record(:improvement_unscored, %{
-        child_id: state.node_id,
-        improvement_id: window.id,
-        type: window.type,
-        key: window.key,
-        reason: :incarnation_ended
-      })
-    end)
-
+  def terminate(_reason, _state) do
+    # Step 5 moved the final close of open windows out of
+    # this callback: a shutdown that is not a Lifecycle
+    # termination is a restart-to-come, and the persisted
+    # windows resume in the next incarnation. Lifecycle
+    # terminations close them finally, from the persisted
+    # state, via close_persisted_windows/2 — the unit's
+    # death is the only ending that closes a window
+    # unscored on finality grounds (§6.5's honesty is
+    # preserved: a window never vanishes silently — it is
+    # scored, rolled back, closed at termination, or
+    # reconciled as lost at restore).
     :ok
   end
 
