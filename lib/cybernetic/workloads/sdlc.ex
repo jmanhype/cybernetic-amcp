@@ -78,6 +78,23 @@ defmodule Cybernetic.Workloads.SDLC do
   The workload holds no authority of its own: admission is
   ChildS3's, authorization is ChildS5's, the trajectory is
   settled by ChildS3 with ChildS4's forecast as an input.
+
+  **The repo's own board (post-build directive 2).** When
+  the target repo carries an EOS board, the feed
+  composition (`Cybernetic.Workloads.SDLC.EOSFeed`) folds
+  the board into the same snapshot ChildS4 scans — ready
+  cards, the stale-evidence scan, the Owner Inbox — and
+  its summary rides this workload's `:sdlc_cycle` record.
+  A coder whose item is board-linked claims its card
+  before editing (see the Coder worker), and the gate
+  step completes the card here: the gate record is bound
+  into the epic's evidence with the same section hash
+  EOS's audit overlay computes, the card is released at
+  the mapped status, and the post-completion stale scan
+  joins the evidence record — a stale verdict is
+  surfaced, never bypassed. EOS is environment on both
+  sides of the seam; nothing about the board grants or
+  withholds authority here.
   """
   use GenServer
   require Logger
@@ -95,6 +112,7 @@ defmodule Cybernetic.Workloads.SDLC do
   alias Cybernetic.VSM.Recursive.ChildS4
   alias Cybernetic.VSM.Recursive.ChildS5
   alias Cybernetic.VSM.Recursive.Supervisor
+  alias Cybernetic.Workloads.SDLC.EOS
   alias Cybernetic.Workloads.SDLC.Gates
   alias Cybernetic.Workloads.SDLC.Workers.Coder
   alias Cybernetic.Workloads.SDLC.Workers.Reviewer
@@ -209,7 +227,8 @@ defmodule Cybernetic.Workloads.SDLC do
               items_new: length(new_items),
               admitted: admitted,
               denied: denied,
-              settlement: settlement_label(settlement)
+              settlement: settlement_label(settlement),
+              eos: snapshot[:eos]
             })
 
             report = %{
@@ -504,6 +523,8 @@ defmodule Cybernetic.Workloads.SDLC do
           repo_path: Map.get(state.config.target, :repo_path),
           runner: Map.get(state.config.target, :runner),
           executor: Map.get(state.config.target, :executor),
+          eos: Map.get(state.config.target, :eos),
+          eos_runner: Map.get(state.config.target, :eos_runner),
           belief_opts: Map.get(state.config.target, :belief_opts, [])
         }
 
@@ -539,7 +560,10 @@ defmodule Cybernetic.Workloads.SDLC do
       files_changed: evidence.files_changed
     })
 
-    write_evidence(state.config, mandate, artifact, evidence)
+    eos_completion =
+      complete_eos_claim(state, mandate, artifact, evidence, ctx)
+
+    write_evidence(state.config, mandate, artifact, evidence, eos_completion)
 
     # The gated state is the node's settled belief about
     # the item (step 2.5): it supersedes the coder's
@@ -561,7 +585,7 @@ defmodule Cybernetic.Workloads.SDLC do
     {:ok, Map.put(artifact, :gate_status, evidence.status)}
   end
 
-  defp write_evidence(config, mandate, artifact, evidence) do
+  defp write_evidence(config, mandate, artifact, evidence, eos_completion) do
     case Map.get(config.target, :evidence_dir) do
       dir when is_binary(dir) ->
         File.mkdir_p!(dir)
@@ -576,7 +600,8 @@ defmodule Cybernetic.Workloads.SDLC do
           gates: evidence.gates,
           files_changed: evidence.files_changed,
           executor_status: artifact.executor_status,
-          turns: artifact.turns
+          turns: artifact.turns,
+          eos: eos_completion
         }
 
         File.write!(base <> ".evidence.json", Jason.encode!(payload, pretty: true))
@@ -586,6 +611,153 @@ defmodule Cybernetic.Workloads.SDLC do
         :ok
     end
   end
+
+  # --- EOS card completion (directive 2) --------------
+  #
+  # When the coder claimed a board card for this item,
+  # the gate verdict completes it: the gate record is
+  # bound into the epic's evidence (hash-bound — a later
+  # change to the bound section, e.g. a re-verification
+  # after the verified files move, makes `epic.py stale`
+  # flag the claim), the card is released at the status
+  # the verdict maps to, and the post-completion stale
+  # scan is returned so it lands in the node's evidence
+  # record. A completion failure is recorded and returned
+  # as an error slice — never hidden, never retried
+  # silently, and it never un-gates the patch: the gate
+  # verdict stands on its own audit record either way.
+  defp complete_eos_claim(state, mandate, artifact, evidence, ctx) do
+    case artifact[:eos_claim] do
+      %{card_id: card_id, epic: epic, agent: agent} ->
+        do_complete_eos_claim(state, mandate, artifact, evidence, ctx, %{
+          card_id: card_id,
+          epic: epic,
+          agent: agent
+        })
+
+      _other ->
+        nil
+    end
+  end
+
+  defp do_complete_eos_claim(state, mandate, artifact, evidence, ctx, claim) do
+    opts = if runner = ctx[:eos_runner], do: [runner: runner], else: []
+    binding = eos_binding(ctx.repo_path, mandate, artifact, evidence, claim.card_id)
+
+    completion = %{
+      release_status: eos_release_status(evidence.status),
+      note: "SDLC gate verdict: #{evidence.status}",
+      binding: binding
+    }
+
+    ident = %{card_id: claim.card_id, agent: claim.agent}
+
+    case EOS.complete_card(ctx.repo_path, claim.epic, ident, completion, opts) do
+      {:ok, %{stale: stale}} ->
+        Log.record(:s1_eos_completion, %{
+          node_id: state.config.node_id,
+          item_id: json_safe(mandate.item_id),
+          card_id: claim.card_id,
+          gate_status: evidence.status,
+          release_status: completion.release_status,
+          stale_count: stale.count,
+          stale_items: stale.items
+        })
+
+        %{
+          card_id: claim.card_id,
+          claim_id: binding && binding.claim_id,
+          gate_status: evidence.status,
+          release_status: completion.release_status,
+          stale_count: stale.count,
+          stale_items: stale.items
+        }
+
+      {:error, reason} ->
+        Log.record(:s1_eos_completion_failed, %{
+          node_id: state.config.node_id,
+          item_id: json_safe(mandate.item_id),
+          card_id: claim.card_id,
+          gate_status: evidence.status,
+          reason: inspect(reason)
+        })
+
+        %{card_id: claim.card_id, gate_status: evidence.status, error: inspect(reason)}
+    end
+  end
+
+  # The claim binding for a gated candidate. The
+  # per-file hashes are of the PATCHED tree (what the
+  # gates actually evaluated), recomputed from the
+  # patch itself; if they cannot be computed the
+  # binding is skipped — the card still completes and
+  # the stale scan still runs, but no hash claim is
+  # made the adapter cannot stand behind.
+  defp eos_binding(repo_path, mandate, artifact, evidence, card_id) do
+    case EOS.patched_file_hashes(repo_path, artifact.patch, evidence.files_changed) do
+      {:ok, hashes} ->
+        %{
+          card_id: card_id,
+          claim_id: "AMCP-" <> card_id,
+          title: "SDLC gate record for card #{card_id} (#{mandate.item_id})",
+          summary:
+            "The coder candidate for #{mandate.item_id} was evaluated by the SDLC 5-gate stack: #{evidence.status}.",
+          reuse:
+            "Promote only while this binding is fresh; re-verify after any change to the bound files.",
+          remaining: eos_remaining(evidence.status),
+          verdict: eos_verdict(evidence.status),
+          resolution: eos_resolution(evidence.status),
+          heading: "Gate record — #{mandate.item_id}",
+          section_body: eos_section_body(mandate, evidence, hashes)
+        }
+
+      {:error, _reason} ->
+        nil
+    end
+  end
+
+  defp eos_section_body(mandate, evidence, hashes) do
+    gate_lines =
+      evidence.gates
+      |> Enum.sort_by(fn {gate, _result} -> Atom.to_string(gate) end)
+      |> Enum.map_join("; ", fn {gate, result} -> "#{gate}: #{result.verdict}" end)
+
+    hash_lines =
+      hashes
+      |> Enum.sort()
+      |> Enum.map_join("", fn {path, sha} -> "- #{path} sha256 (patched tree): #{sha}\n" end)
+
+    "- Item: #{mandate.item_id}\n" <>
+      "- Gate status: #{evidence.status}\n" <>
+      "- Gates: #{gate_lines}\n" <>
+      "- Files changed: #{Enum.join(evidence.files_changed, ", ")}\n" <>
+      hash_lines <>
+      "- Full patch + JSON evidence: the node's evidence record (:s1_patch_gated) and its evidence dir.\n"
+  end
+
+  defp eos_release_status(:verified), do: "done"
+  defp eos_release_status(:human_required), do: "blocked"
+  defp eos_release_status(:incomplete), do: "todo"
+  defp eos_release_status(:rejected), do: "blocked"
+  defp eos_release_status(_other), do: "blocked"
+
+  defp eos_verdict(:verified), do: "established"
+  defp eos_verdict(:human_required), do: "conditional"
+  defp eos_verdict(:rejected), do: "refuted"
+  defp eos_verdict(_other), do: "open"
+
+  defp eos_resolution(:verified), do: "answered"
+  defp eos_resolution(:rejected), do: "answered"
+  defp eos_resolution(:human_required), do: "partial"
+  defp eos_resolution(_other), do: "open"
+
+  defp eos_remaining(:verified), do: "A human promotes the verified patch to a draft PR."
+
+  defp eos_remaining(:rejected),
+    do: "The candidate was rejected by the gates; see the gate record."
+
+  defp eos_remaining(:human_required), do: "A human reviews the flagged gate outcomes."
+  defp eos_remaining(_other), do: "The gate run was incomplete; see the gate record."
 
   # The drain rule (see the moduledoc): admitted tasks are
   # owned by ChildS3, and the cycle is done only when the

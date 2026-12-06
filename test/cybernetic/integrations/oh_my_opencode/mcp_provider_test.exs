@@ -19,6 +19,12 @@ defmodule Cybernetic.Integrations.OhMyOpencode.MCPProviderTest do
     assert "code_analysis.generate" in tool_names
     assert "code_analysis.scaffold" in tool_names
     assert "database.query" in tool_names
+    assert "eos_board.ready" in tool_names
+    assert "eos_board.stale" in tool_names
+    assert "eos_board.inbox" in tool_names
+    assert "eos_board.claim" in tool_names
+    assert "eos_board.release" in tool_names
+    assert "eos_board.reserve" in tool_names
   end
 
   test "executes a tool and returns a structured response" do
