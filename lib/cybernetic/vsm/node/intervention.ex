@@ -106,15 +106,23 @@ defmodule Cybernetic.VSM.Node.Intervention do
 
   ## State
 
-  Ladder state is in-memory in this process: episodes,
-  poll counters, witnessed self-stops. A restart forgets
-  them — an episode restarts at witness, which is the
-  conservative direction, and a hold placed before the
-  restart stands in the node's ChildS3 until the node
-  dies or a later episode's all-clear lifts it. Stage 1
-  is episodic in any case: nothing here outlives a run,
-  and the audit record — not this process — is the
-  durable account of every rung.
+  Ladder state lives in this process: episodes, poll
+  counters, witnessed self-stops. Step 5 rebuilds what
+  the durable record can account for: at start, open
+  episodes and the witnessed set are reconstructed by
+  replaying this ladder's own `:algedonic_intervention`
+  and `:algedonic_cleared` records in sequence order, so
+  an episode resumes at its recorded rung — persistence
+  of the signal escalates from there, never back at
+  witness — and a self-stop witnessed before the restart
+  is not witnessed twice. The poll counters
+  (`:gate_stuck`, `:memory_loss`) cannot be rebuilt —
+  polls are observations, not records — and restart
+  fresh; a hold placed before the restart stands in the
+  node's ChildS3 (which re-derives it from the record at
+  its own start) until the node dies or a later episode's
+  all-clear lifts it. The audit record — not this
+  process — remains the durable account of every rung.
   """
 
   use GenServer
@@ -184,14 +192,103 @@ defmodule Cybernetic.VSM.Node.Intervention do
 
   @impl true
   def init(opts) do
-    {:ok,
-     %{
-       clock: Keyword.get(opts, :clock, &DateTime.utc_now/0),
-       episodes: %{},
-       gate_polls: %{},
-       memory_probes: %{},
-       witnessed: MapSet.new()
-     }}
+    state = %{
+      clock: Keyword.get(opts, :clock, &DateTime.utc_now/0),
+      episodes: %{},
+      gate_polls: %{},
+      memory_probes: %{},
+      witnessed: MapSet.new()
+    }
+
+    {:ok, rebuild_state(state)}
+  end
+
+  # Continuity (Pedram-route step 5): rebuild the episodes
+  # and the witnessed set from the ladder's own records,
+  # in sequence order. A rung record for a non-self-stop
+  # signal opens or advances the node's episode to that
+  # rung (the rung-2 record's evidence carries the rung-1
+  # outcome as `prior_attenuation`; both shapes are read);
+  # a retire record or an all-clear record closes it.
+  # Self-stop witnessing is reconstructed by pairing: each
+  # self-stop intervention record answers the oldest
+  # still-unwitnessed self-stop confirmation for that
+  # child, in order — deaths nobody witnessed (the ladder
+  # was down) stay unwitnessed and are witnessed by the
+  # first evaluation after the restart, exactly as
+  # witness_self_stops/2 would have done live.
+  defp rebuild_state(state) do
+    {episodes, witnessed, _pending} =
+      Enum.reduce(Log.entries_between(), {state.episodes, state.witnessed, %{}}, &replay_entry/2)
+
+    %{state | episodes: episodes, witnessed: witnessed}
+  end
+
+  defp replay_entry(
+         %{"type" => "child_terminated_confirmed", "seq" => seq, "payload" => payload},
+         acc
+       ) do
+    {episodes, witnessed, pending} = acc
+
+    if payload["cause"] == "self_stop" do
+      queue = Map.get(pending, payload["child_id"], [])
+      {episodes, witnessed, Map.put(pending, payload["child_id"], queue ++ [seq])}
+    else
+      acc
+    end
+  end
+
+  defp replay_entry(%{"type" => "algedonic_intervention", "payload" => payload}, acc) do
+    {episodes, witnessed, pending} = acc
+    child_id = payload["child_id"]
+
+    case payload["signal"] do
+      "self_stop" ->
+        case Map.get(pending, child_id, []) do
+          [seq | rest] ->
+            {episodes, MapSet.put(witnessed, {child_id, seq}), Map.put(pending, child_id, rest)}
+
+          [] ->
+            acc
+        end
+
+      signal_name ->
+        case rung_number(payload["rung"]) do
+          nil ->
+            acc
+
+          3 ->
+            {Map.delete(episodes, child_id), witnessed, pending}
+
+          rung ->
+            episode = %{
+              signal: signal_named(signal_name),
+              rung: rung,
+              attenuation:
+                payload["evidence"]["attenuation"] || payload["evidence"]["prior_attenuation"],
+              clear: 0
+            }
+
+            {Map.put(episodes, child_id, episode), witnessed, pending}
+        end
+    end
+  end
+
+  defp replay_entry(%{"type" => "algedonic_cleared", "payload" => payload}, acc) do
+    {episodes, witnessed, pending} = acc
+    {Map.delete(episodes, payload["child_id"]), witnessed, pending}
+  end
+
+  defp replay_entry(_entry, acc), do: acc
+
+  defp rung_number(name) do
+    Enum.find_value(@rung_names, fn {number, rung} ->
+      if Atom.to_string(rung) == name, do: number
+    end)
+  end
+
+  defp signal_named(name) do
+    Enum.find(Map.keys(@intensities), fn signal -> Atom.to_string(signal) == name end)
   end
 
   @impl true
