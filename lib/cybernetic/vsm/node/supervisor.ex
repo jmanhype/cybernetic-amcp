@@ -68,11 +68,17 @@ defmodule Cybernetic.VSM.Node.Supervisor do
   @doc """
   Retire a node (termination for cause `:operator_kill`, the
   operator path). Returns `:ok`, `{:error, :not_found}` for an
-  unknown node, or `{:error, :termination_conflict}` when a
+  unknown node, `{:error, {:workers_in_flight, count}}` when
+  the node's ChildS3 still has active workers (a deliberate
+  retirement never lands on in-flight work; the refusal is
+  audit-recorded), or `{:error, :termination_conflict}` when a
   termination for this node already won.
   """
   @spec retire_node(String.t()) ::
-          :ok | {:error, :not_found} | {:error, :termination_conflict}
+          :ok
+          | {:error, :not_found}
+          | {:error, {:workers_in_flight, non_neg_integer()}}
+          | {:error, :termination_conflict}
   def retire_node(node_id), do: Supervisor.kill_child(node_id)
 
   @doc "List all live nodes with purpose, envelope, and metrics."

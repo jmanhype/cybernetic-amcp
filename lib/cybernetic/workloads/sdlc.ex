@@ -60,6 +60,21 @@ defmodule Cybernetic.Workloads.SDLC do
      recorded with the cycle, never retried inside the
      cycle.
 
+  **The drain rule.** A cycle is done only when the
+  node's admitted workers have actually drained
+  (ChildS3's live worker count reaches zero). The wait
+  is bounded by the node's `target.drain_timeout_ms`
+  (default five minutes — producing work runs far past
+  the seconds a triage takes), and a timeout FAILS the
+  cycle: `{:error, :drain_timeout}` to the caller, an
+  `:sdlc_cycle` record carrying the outcome and the
+  in-flight count, and the plan left open for the tasks
+  still contributing to it. A cycle never closes over
+  in-flight work — and a deliberate retirement refuses
+  the same way
+  (`Cybernetic.VSM.Recursive.Supervisor.kill_child/2`),
+  so no path retires a node onto a live task.
+
   The workload holds no authority of its own: admission is
   ChildS3's, authorization is ChildS5's, the trajectory is
   settled by ChildS3 with ChildS4's forecast as an input.
@@ -86,6 +101,13 @@ defmodule Cybernetic.Workloads.SDLC do
   alias Cybernetic.Workloads.SDLC.Workers.Tester
   alias Cybernetic.Workloads.SDLC.Workers.Triage
 
+  # The drain rule's bounds (see the moduledoc): the wait
+  # for admitted workers to finish is polled, and its
+  # default bound is sized for producing cycles — a coder
+  # task plus its gate stack runs for minutes.
+  @default_drain_timeout_ms 300_000
+  @drain_poll_ms 50
+
   # Client API
 
   @doc "Start the SDLC workload process for a node (called by the node's supervisor)."
@@ -96,10 +118,17 @@ defmodule Cybernetic.Workloads.SDLC do
     GenServer.start_link(__MODULE__, config, name: name)
   end
 
-  @doc "Run one full work cycle synchronously and return its report."
+  @doc """
+  Run one full work cycle synchronously and return its
+  report. The call waits for the cycle's admitted work to
+  drain under the drain rule (see the moduledoc), so its
+  timeout is sized for producing cycles, not triage
+  seconds; a drain timeout answers
+  `{:error, :drain_timeout}`.
+  """
   @spec run_cycle(GenServer.server()) :: {:ok, map()} | {:error, atom()}
   def run_cycle(server) do
-    GenServer.call(server, :run_cycle, 60_000)
+    GenServer.call(server, :run_cycle, 360_000)
   end
 
   @doc """
@@ -167,30 +196,54 @@ defmodule Cybernetic.Workloads.SDLC do
         settlement = run_forecast_and_settlement(config)
         plan_id = open_plan(config, cycle)
         {admitted, denied} = admit_items(state, new_items, plan_id)
-        wait_for_drain(config.node_id)
-        close_plan(plan_id)
-        evaluate_goldrush()
-
-        Log.record(:sdlc_cycle, %{
-          node_id: config.node_id,
-          cycle: cycle,
-          items_new: length(new_items),
-          admitted: admitted,
-          denied: denied,
-          settlement: settlement_label(settlement)
-        })
-
         seen = Enum.reduce(new_items, state.seen, &MapSet.put(&2, &1[:id]))
 
-        report = %{
-          cycle: cycle,
-          new_items: length(new_items),
-          admitted: admitted,
-          denied: denied,
-          settlement: settlement
-        }
+        case wait_for_drain(config) do
+          :ok ->
+            close_plan(plan_id)
+            evaluate_goldrush()
 
-        {:reply, {:ok, report}, %{state | cycle: cycle, seen: seen}}
+            Log.record(:sdlc_cycle, %{
+              node_id: config.node_id,
+              cycle: cycle,
+              items_new: length(new_items),
+              admitted: admitted,
+              denied: denied,
+              settlement: settlement_label(settlement)
+            })
+
+            report = %{
+              cycle: cycle,
+              new_items: length(new_items),
+              admitted: admitted,
+              denied: denied,
+              settlement: settlement
+            }
+
+            {:reply, {:ok, report}, %{state | cycle: cycle, seen: seen}}
+
+          {:error, {:drain_timeout, active}} ->
+            # The drain rule's loud failure: the cycle does
+            # not close over in-flight work. The plan stays
+            # open (its tasks are still contributing), the
+            # record carries the outcome and the in-flight
+            # count, and the caller hears the error. The
+            # items stay seen — they were admitted, and
+            # their workers will record their own outcomes
+            # when they land.
+            Log.record(:sdlc_cycle, %{
+              node_id: config.node_id,
+              cycle: cycle,
+              outcome: :drain_timeout,
+              workers_active: active,
+              items_new: length(new_items),
+              admitted: admitted,
+              denied: denied,
+              settlement: settlement_label(settlement)
+            })
+
+            {:reply, {:error, :drain_timeout}, %{state | cycle: cycle, seen: seen}}
+        end
 
       {:error, reason} ->
         Log.record(:sdlc_cycle, %{
@@ -534,25 +587,48 @@ defmodule Cybernetic.Workloads.SDLC do
     end
   end
 
-  # Admitted tasks are owned by ChildS3; the cycle is done
-  # when the node's live worker count drains to zero
-  # (bounded — a stuck task fails the cycle loudly in the
-  # caller's timeout, never silently).
-  defp wait_for_drain(node_id, attempts \\ 200)
+  # The drain rule (see the moduledoc): admitted tasks are
+  # owned by ChildS3, and the cycle is done only when the
+  # node's live worker count actually reaches zero. The
+  # wait is bounded by the node's `target.drain_timeout_ms`
+  # (default five minutes), and a timeout is a loud cycle
+  # failure — `{:error, {:drain_timeout, active}}` with the
+  # in-flight count — never a silent pass. (The bound this
+  # replaces was ~10 seconds and returned `:ok` either
+  # way, so a cycle could close — and its node retire —
+  # over a live coder task; the step-4.5 re-proof's
+  # missing-belief anomaly traced to exactly that.)
+  defp wait_for_drain(config) do
+    timeout = Map.get(config.target, :drain_timeout_ms) || @default_drain_timeout_ms
+    deadline = System.monotonic_time(:millisecond) + timeout
+    poll_drain(config.node_id, deadline)
+  end
 
-  defp wait_for_drain(_node_id, 0), do: :ok
-
-  defp wait_for_drain(node_id, attempts) do
-    case Supervisor.whereis(node_id, :s3) do
-      nil ->
+  defp poll_drain(node_id, deadline) do
+    case workers_active(node_id) do
+      0 ->
         :ok
 
-      s3 ->
-        if ChildS3.metrics(s3).workers_active == 0 do
-          :ok
+      active ->
+        if System.monotonic_time(:millisecond) >= deadline do
+          {:error, {:drain_timeout, active}}
         else
-          Process.sleep(50)
-          wait_for_drain(node_id, attempts - 1)
+          Process.sleep(@drain_poll_ms)
+          poll_drain(node_id, deadline)
+        end
+    end
+  end
+
+  defp workers_active(node_id) do
+    case Supervisor.whereis(node_id, :s3) do
+      nil ->
+        0
+
+      s3 ->
+        try do
+          ChildS3.metrics(s3).workers_active
+        catch
+          :exit, _ -> 0
         end
     end
   end
