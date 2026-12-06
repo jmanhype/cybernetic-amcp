@@ -16,12 +16,21 @@ defmodule Cybernetic.Core.Transport.AMQP.Topology do
 
   No other module declares VSM queues or bindings: the AMQP
   Connection only connects, and the Publisher only publishes.
+
+  Per-node bindings (Track E) are declared here too, at
+  runtime: a bus-enabled node's work queue
+  (`cyb.node.<slug>.work`, see
+  `Cybernetic.VSM.Node.Bus`) is declared and bound through
+  `ensure_node_topology/1` / `declare_node_topology/2` —
+  dynamic in count, but still declared by this module and
+  no other.
   """
 
   use GenServer
   require Logger
   alias AMQP.{Exchange, Queue}
   alias Cybernetic.Core.Transport.AMQP.Connection
+  alias Cybernetic.VSM.Node.Bus
 
   # @exchanges attribute was unused - commented out for now
   # Static exchanges are managed in config/runtime.exs instead
@@ -155,6 +164,79 @@ defmodule Cybernetic.Core.Transport.AMQP.Topology do
   @spec bindings() :: [{String.t(), String.t(), String.t()}]
   def bindings, do: @bindings
 
+  # Per-node topology (Track E): the queue profile for a
+  # node's work queue mirrors the S1 ops queue (dead-letter
+  # to vsm.dlx, bounded, short TTL — a work item is a
+  # trigger, not a record; the audit log is the record).
+  @node_queue_opts [
+    durable: true,
+    arguments: [
+      {"x-dead-letter-exchange", :longstr, "vsm.dlx"},
+      {"x-max-length", :long, 10_000},
+      {"x-message-ttl", :long, 300_000},
+      {"x-overflow", :longstr, "drop-head"}
+    ]
+  ]
+
+  @doc """
+  The queue declaration for one node's work queue, as
+  `{name, opts}` data (see `queues/0`).
+  """
+  @spec node_queue(String.t()) :: {String.t(), keyword()}
+  def node_queue(node_id) do
+    {Bus.work_queue(node_id), @node_queue_opts}
+  end
+
+  @doc """
+  The bindings for one node, as `{exchange, queue,
+  routing_key}` data: exactly one binding — the node's
+  work key to its own queue. There is deliberately no
+  binding toward any System 4 queue and no node-to-node
+  binding (Child System 4 spec §7: no S4-to-S4 channel);
+  a node's upward traffic is published, not bound, and
+  rides the standing `s3.#` binding to the parent's S3
+  queue.
+  """
+  @spec node_bindings(String.t()) :: [{String.t(), String.t(), String.t()}]
+  def node_bindings(node_id) do
+    [{Bus.exchange(), Bus.work_queue(node_id), Bus.work_routing_key(node_id)}]
+  end
+
+  @doc """
+  Declare one node's work queue and binding on an open
+  channel. Idempotent — AMQP queue/binding declaration
+  already is — so a consumer may call it on every
+  (re)connect.
+  """
+  @spec declare_node_topology(AMQP.Channel.t(), String.t()) :: :ok | {:error, term()}
+  def declare_node_topology(channel, node_id) do
+    {queue, opts} = node_queue(node_id)
+    [{exchange, _queue, routing_key}] = node_bindings(node_id)
+
+    case Queue.declare(channel, queue, opts) do
+      {:ok, _info} -> Queue.bind(channel, queue, exchange, routing_key: routing_key)
+      {:error, _reason} = error -> error
+    end
+  end
+
+  @doc """
+  Ask the running Topology process to declare one node's
+  queue and binding on its own channel — the runtime
+  entry point node consumers use, so the declaration
+  still happens inside this module (the single
+  declaration site) even though nodes are dynamic.
+  Returns `{:error, :topology_unavailable}` when the
+  Topology process is not running or has no channel yet
+  (AMQP disabled, broker down): the caller retries, and
+  nothing about the node depends on the answer.
+  """
+  @spec ensure_node_topology(String.t()) :: :ok | {:error, :topology_unavailable}
+  def ensure_node_topology(node_id) do
+    GenServer.call(__MODULE__, {:ensure_node_topology, node_id})
+  catch
+    :exit, _ -> {:error, :topology_unavailable}
+  end
+
   # GenServer callbacks
 
   def start_link(opts \\ []) do
@@ -181,6 +263,17 @@ defmodule Cybernetic.Core.Transport.AMQP.Topology do
         # Schedule a delayed retry instead of failing
         Process.send_after(self(), :retry_setup, 5_000)
         {:ok, %{channel: nil}}
+    end
+  end
+
+  def handle_call({:ensure_node_topology, node_id}, _from, %{channel: nil} = state) do
+    {:reply, {:error, :topology_unavailable}, state}
+  end
+
+  def handle_call({:ensure_node_topology, node_id}, _from, %{channel: channel} = state) do
+    case declare_node_topology(channel, node_id) do
+      :ok -> {:reply, :ok, state}
+      {:error, _reason} -> {:reply, {:error, :topology_unavailable}, state}
     end
   end
 

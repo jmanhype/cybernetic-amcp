@@ -1051,7 +1051,11 @@ defmodule Cybernetic.VSM.Recursive.ChildVSM do
      into ChildS3's per-cycle settlement.
   4. The workload process — node children with a startable
      workload module only.
-  5. `Task.Supervisor` — the unit's operational capacity,
+  5. The bus consumer — bus-enabled node children only
+     (`Cybernetic.VSM.Node.BusConsumer`, Track E): consumes
+     the node's own AMQP work queue into the workload's
+     cycle.
+  6. `Task.Supervisor` — the unit's operational capacity,
      unnamed (reached by pid through this root), with
      `max_children` at the constitutional ceiling as a
      backstop; the operative worker bound lives in ChildS3.
@@ -1141,7 +1145,26 @@ defmodule Cybernetic.VSM.Recursive.ChildVSM do
         []
       end
 
-    [s4] ++ workload
+    [s4] ++ workload ++ bus_consumer(config, child_id)
+  end
+
+  # The node's bus consumer (Track E): present only when
+  # the node's target opts into the AMQP bus
+  # (`Cybernetic.VSM.Node.Bus.enabled?/1`). It consumes the
+  # node's own work queue and buffers items for the
+  # workload's cycle; with the bus off the tree is exactly
+  # the pre-bus tree. The consumer idles without a broker
+  # (retry timer, never a crash), so its presence cannot
+  # fail the node's :one_for_all start in AMQP-disabled
+  # environments.
+  defp bus_consumer(config, child_id) do
+    if Cybernetic.VSM.Node.Bus.enabled?(config) do
+      [
+        {Cybernetic.VSM.Node.BusConsumer, name: Recursive.via(child_id, :bus), node_id: child_id}
+      ]
+    else
+      []
+    end
   end
 
   defp startable_workload?(module) when is_atom(module) and not is_nil(module) do
