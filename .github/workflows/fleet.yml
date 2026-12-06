@@ -340,6 +340,35 @@ jobs:
         if: always()
         run: docker logs cybernetic-fleet > fleet-logs.txt 2>&1 || true
 
+      # The verdict step needs the checker script from this
+      # repo; the workflow otherwise checks out only the
+      # sandbox repo (for the producing node's tree).
+      - name: Check out this repo (for the fleet verdict checker)
+        uses: actions/checkout@v4
+        with:
+          path: fleet-verdict
+
+      - name: Grade the run from its own record (fleet verdict)
+        # Self-grading regression proof: the checker reads
+        # this run's audit JSONL (plus fleet-logs.txt for the
+        # bus consumers' startup lines) and fails the run
+        # when a leg the fleet was configured to exercise
+        # left no record -- the dogfood failure mode, where
+        # legs were unreachable or unrecorded while the run
+        # reported success. Expectations derive from this
+        # job's own env (the SDLC_FLEET_* lists,
+        # SDLC_NODE_BUS, EMBEDDINGS_*), which the script
+        # reads as its defaults. The verdict summary lands
+        # in FLEET_PRIV, so the upload below carries it
+        # either way.
+        run: |
+          python3 --version
+          python3 fleet-verdict/scripts/fleet_verdict/check_fleet_verdict.py \
+            --audit "$FLEET_PRIV" \
+            --logs fleet-logs.txt \
+            --output "$FLEET_PRIV/fleet-verdict.json" \
+            --min-fleet-passes 3
+
       - name: Upload the audit record
         if: always()
         uses: actions/upload-artifact@v4

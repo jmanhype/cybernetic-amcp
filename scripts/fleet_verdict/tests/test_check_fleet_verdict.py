@@ -1,0 +1,178 @@
+"""Black-box tests for the fleet verdict checker.
+
+The fixtures are compact, sanitized excerpts in the exact shape of
+the real re-proof audit JSONL (run 47661938931): one object per line,
+`type` plus a `payload` carrying `node_id` and friends.  Negative
+cases doctor the complete fixture by dropping a record type, which
+is precisely the failure mode the verdict step exists to catch -- a
+leg that silently left no record while the run reported success.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve()
+SCRIPT = HERE.parents[1] / "check_fleet_verdict.py"
+FIXTURES = HERE.parent / "fixtures"
+
+FLEET_REPOS = "jmanhype/cybernetic-amcp,jmanhype/amcp-s1-proof-sandbox"
+PRODUCING_REPOS = "jmanhype/amcp-s1-proof-sandbox"
+TOOL_REPOS = "jmanhype/amcp-s1-proof-sandbox"
+
+
+def load_fixture(name: str = "complete.jsonl") -> list[dict]:
+    return [
+        json.loads(line)
+        for line in (FIXTURES / name).read_text().splitlines()
+        if line.strip()
+    ]
+
+
+def without_types(rows: list[dict], *types: str) -> list[dict]:
+    return [row for row in rows if row.get("type") not in types]
+
+
+class CheckFleetVerdictTest(unittest.TestCase):
+    def run_checker(
+        self,
+        rows: list[dict],
+        *,
+        logs_text: str | None = None,
+        extra_args: list[str] | None = None,
+    ) -> tuple[subprocess.CompletedProcess, dict | None]:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        audit = root / "audit.jsonl"
+        audit.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        logs = root / "fleet-logs.txt"
+        logs.write_text(
+            logs_text
+            if logs_text is not None
+            else (FIXTURES / "complete.log").read_text()
+        )
+        output = root / "fleet-verdict.json"
+        cmd = [
+            sys.executable,
+            str(SCRIPT),
+            "--audit",
+            str(audit),
+            "--logs",
+            str(logs),
+            "--output",
+            str(output),
+            "--fleet-repos",
+            FLEET_REPOS,
+            "--producing-repos",
+            PRODUCING_REPOS,
+            "--tool-acquisition-repos",
+            TOOL_REPOS,
+            "--node-bus",
+            "amqp",
+            "--embeddings-provider",
+            "openai_http",
+            "--embeddings-model",
+            "gemini-embedding-001",
+            "--embeddings-dimensions",
+            "768",
+            "--embeddings-api-key-present",
+            "--min-fleet-passes",
+            "3",
+        ]
+        if extra_args:
+            cmd.extend(extra_args)
+        result = subprocess.run(cmd, capture_output=True, text=True)
+        summary = json.loads(output.read_text()) if output.exists() else None
+        return result, summary
+
+    def test_complete_fixture_passes_and_writes_summary(self):
+        result, summary = self.run_checker(load_fixture())
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIsNotNone(summary)
+        self.assertEqual(summary["verdict"], "pass")
+        self.assertEqual(summary["missing"], [])
+        legs = {entry["name"]: entry for entry in summary["legs"]}
+        self.assertEqual(legs["embeddings_status"]["counts"]["available_true"], 2)
+        self.assertEqual(
+            legs["tool_gate"]["counts"]["sdlc/amcp-s1-proof-sandbox"][
+                "tool_acquisition"
+            ],
+            1,
+        )
+        # The standing cadence plants no bus items: the delivered-item
+        # record is counted (zero here) but not required.
+        self.assertEqual(
+            legs["node_bus"]["counts"]["sdlc/amcp-s1-proof-sandbox"][
+                "node_bus_work_item"
+            ],
+            0,
+        )
+
+    def test_missing_embeddings_status_fails_and_names_the_record(self):
+        rows = without_types(load_fixture(), "embeddings_status")
+        result, summary = self.run_checker(rows)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(summary["verdict"], "fail")
+        self.assertIn("embeddings_status", result.stderr)
+        self.assertTrue(
+            any("embeddings_status" in item for item in summary["missing"])
+        )
+
+    def test_missing_tool_acquisition_fails_and_names_the_record(self):
+        rows = without_types(load_fixture(), "tool_acquisition")
+        result, summary = self.run_checker(rows)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("tool_acquisition", result.stderr)
+        self.assertTrue(
+            any("tool_acquisition" in item for item in summary["missing"])
+        )
+
+    def test_missing_bus_startup_line_fails(self):
+        result, summary = self.run_checker(load_fixture(), logs_text="")
+        self.assertEqual(result.returncode, 1)
+        self.assertTrue(
+            any("bus consumer startup" in item for item in summary["missing"])
+        )
+
+    def test_missing_gated_patch_fails(self):
+        rows = without_types(load_fixture(), "s1_patch_gated")
+        result, summary = self.run_checker(rows)
+        self.assertEqual(result.returncode, 1)
+        self.assertTrue(
+            any("s1_patch_gated" in item for item in summary["missing"])
+        )
+
+    def test_tool_leg_not_expected_without_the_grant(self):
+        rows = without_types(
+            load_fixture(), "tool_invocation", "s1_tool_call", "tool_acquisition"
+        )
+        result, summary = self.run_checker(
+            rows, extra_args=["--tool-acquisition-repos", ""]
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        legs = {entry["name"]: entry for entry in summary["legs"]}
+        self.assertEqual(legs["tool_gate"]["status"], "not_expected")
+
+    def test_bus_items_required_only_when_asked(self):
+        result, summary = self.run_checker(
+            load_fixture(),
+            extra_args=[
+                "--require-bus-items",
+                "--bus-item-repos",
+                PRODUCING_REPOS,
+            ],
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertTrue(
+            any("node_bus_work_item" in item for item in summary["missing"])
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

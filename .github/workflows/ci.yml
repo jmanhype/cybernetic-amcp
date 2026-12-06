@@ -113,3 +113,18 @@ jobs:
 
       - name: Credo Ratchet Check
         run: ./scripts/credo_ratchet.sh
+
+  fleet-verdict:
+    name: Fleet Verdict Checker
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Run fleet verdict checker tests
+        run: python -m unittest discover -s scripts/fleet_verdict/tests -v

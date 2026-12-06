@@ -1,0 +1,13 @@
+{"type": "fleet_pass", "seq": 1, "payload": {"cycles_ok": 2, "cycles_error": 0, "spawned": ["sdlc/cybernetic-amcp", "sdlc/amcp-s1-proof-sandbox"]}}
+{"type": "fleet_pass", "seq": 2, "payload": {"cycles_ok": 2, "cycles_error": 0, "spawned": []}}
+{"type": "fleet_pass", "seq": 3, "payload": {"cycles_ok": 2, "cycles_error": 0, "spawned": []}}
+{"type": "sdlc_cycle", "seq": 4, "payload": {"node_id": "sdlc/cybernetic-amcp", "cycle": 1, "admitted": 3, "denied": 0}}
+{"type": "sdlc_cycle", "seq": 5, "payload": {"node_id": "sdlc/amcp-s1-proof-sandbox", "cycle": 1, "admitted": 4, "denied": 0}}
+{"type": "embeddings_status", "seq": 6, "payload": {"node_id": "sdlc/cybernetic-amcp", "cycle": 1, "available": true, "probe": "ok", "provider": "openai_http", "model": "gemini-embedding-001", "dimensions": 768}}
+{"type": "embeddings_status", "seq": 7, "payload": {"node_id": "sdlc/amcp-s1-proof-sandbox", "cycle": 1, "available": true, "probe": "ok", "provider": "openai_http", "model": "gemini-embedding-001", "dimensions": 768}}
+{"type": "s1_task_accepted", "seq": 8, "payload": {"node_id": "sdlc/amcp-s1-proof-sandbox", "item_id": "issue-1", "kind": "coder"}}
+{"type": "s1_patch_gated", "seq": 9, "payload": {"node_id": "sdlc/amcp-s1-proof-sandbox", "item_id": "issue-1", "status": "verified", "gates": {"ci": "pass", "hygiene": "pass", "regression": "pass", "reproduction": "pass", "security": "pass"}}}
+{"type": "tool_invocation", "seq": 10, "payload": {"node_id": "sdlc/amcp-s1-proof-sandbox", "tool": "magg_proxy", "class": "backend", "outcome": "ok"}}
+{"type": "s1_tool_call", "seq": 11, "payload": {"node_id": "sdlc/amcp-s1-proof-sandbox", "item_id": "issue-2", "tool": "magg_proxy", "outcome": "ok"}}
+{"type": "tool_invocation", "seq": 12, "payload": {"node_id": "sdlc/amcp-s1-proof-sandbox", "tool": "magg_magg_add_server", "class": "management", "outcome": "ok"}}
+{"type": "tool_acquisition", "seq": 13, "payload": {"node_id": "sdlc/amcp-s1-proof-sandbox", "tool": "magg_magg_add_server", "server": "fixture-echo", "grant": {"tool_acquisition": true, "cohesion_ceiling": {"workers": 10, "rate_limit": 100, "memory_mb": 256}}}}
