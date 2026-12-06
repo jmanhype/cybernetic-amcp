@@ -219,7 +219,10 @@ defmodule Cybernetic.Application do
                # per-boot random suffix would orphan its stamps,
                # clock keys, and (from branch 4) its snapshot.
                {Cybernetic.Intelligence.CRDT.BeliefSet,
-                node_id: Cybernetic.Intelligence.NodeIdentity.id(), sync: true, persistence: true},
+                node_id: Cybernetic.Intelligence.NodeIdentity.id(), sync: true, persistence: true}
+             ] ++
+             continuity_restore_children() ++
+             [
                # Recursive VSM Supervisor (mop-up M6, Jay's ruling:
                # BOOT): the supervisor Phase 5 repaired is booted in
                # the full tree as a :permanent root child — a crash
@@ -469,6 +472,19 @@ defmodule Cybernetic.Application do
     ]
 
     Keyword.merge(defaults, Application.get_env(:cybernetic, :zombie_detector, []))
+  end
+
+  # Pedram-route step 5: the belief-state restore worker.
+  # Present only when `:continuity_restore` is set (by
+  # config/runtime.exs, exactly when a fleet is configured):
+  # after the belief store, before the recursive supervisor,
+  # so every node's restore reads find the recovered store.
+  defp continuity_restore_children do
+    if Application.get_env(:cybernetic, :continuity_restore, false) do
+      [{Cybernetic.VSM.Node.Continuity, []}]
+    else
+      []
+    end
   end
 
   # The audit log (Phase 1, IP-27): the system's record-keeper. It

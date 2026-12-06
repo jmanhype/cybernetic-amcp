@@ -67,6 +67,7 @@ defmodule Cybernetic.VSM.Node.Fleet do
 
   alias Cybernetic.Audit.Log
   alias Cybernetic.VSM.Node.Config
+  alias Cybernetic.VSM.Node.Continuity
   alias Cybernetic.VSM.Node.Intervention
   alias Cybernetic.VSM.Node.Supervisor, as: NodeSupervisor
   alias Cybernetic.Workloads.SDLC
@@ -197,6 +198,7 @@ defmodule Cybernetic.VSM.Node.Fleet do
     {spawned, already_live, spawn_errors} = ensure_spawned(state.entries)
     cycles = run_cycles(state.entries)
     interventions = evaluate_interventions()
+    beliefs_snapshot = snapshot_beliefs()
 
     report = %{
       spawned: spawned,
@@ -211,10 +213,25 @@ defmodule Cybernetic.VSM.Node.Fleet do
       already_live: already_live,
       cycles_ok: Enum.count(cycles, fn {_id, result} -> match?({:ok, _}, result) end),
       cycles_error: Enum.count(cycles, fn {_id, result} -> match?({:error, _}, result) end),
-      interventions: interventions
+      interventions: interventions,
+      beliefs_snapshot: beliefs_snapshot
     })
 
     {report, state}
+  end
+
+  # Step 5: the belief store's cross-restart carry — the
+  # snapshot the next boot restores (the next run, on
+  # Stage 1; the next daemon start, on Stage 2). Written
+  # only in the fleet shape (`:continuity_restore` set by
+  # runtime config when a fleet is configured); everywhere
+  # else the pass records `:skipped` and writes nothing.
+  defp snapshot_beliefs do
+    if Application.get_env(:cybernetic, :continuity_restore, false) do
+      Continuity.write_snapshot()
+    else
+      :skipped
+    end
   end
 
   defp ensure_spawned(entries) do
