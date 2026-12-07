@@ -95,14 +95,18 @@ RUN apk add --no-cache \
     libffi-dev
 
 # Playwright's channel="chrome" lookup expects Google
-# Chrome at its conventional path; the image's browser
-# is Alpine's Chromium. Link the name the lookup wants
-# to the browser the image carries.
+# Chrome at its conventional install path,
+# /opt/google/chrome/chrome; the image's browser is
+# Alpine's Chromium. Link the paths the lookup wants
+# (the fixed install path, and the conventional binary
+# name) to the browser the image carries.
 RUN if [ -x /usr/bin/chromium ]; then \
       ln -sf /usr/bin/chromium /usr/bin/google-chrome; \
     elif [ -x /usr/bin/chromium-browser ]; then \
       ln -sf /usr/bin/chromium-browser /usr/bin/google-chrome; \
-    fi
+    fi && \
+    mkdir -p /opt/google/chrome && \
+    ln -sf /usr/bin/google-chrome /opt/google/chrome/chrome
 
 # The Magg MCP aggregator sidecar (Track B): a pinned
 # venv at /opt/magg, spawned by the bridge over stdio.
