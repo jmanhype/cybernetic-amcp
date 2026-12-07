@@ -78,4 +78,33 @@ defmodule Cybernetic.Workloads.SDLC.Executors.GLMExecutorDefaultTest do
     assert {:error, {:llm_unavailable, :service_unavailable}} =
              GLMExecutor.execute(mandate(), %{repo_path: ctx.repo, item: item()})
   end
+
+  test "the default path requests the coder envelope on every call", ctx do
+    # Executor fix (2026-12-06): the provider defaults
+    # (4,096 tokens, 30 s receive wait) are what killed
+    # the recastroom coder in fleet runs C and D — the
+    # call needs ~66 s and room for reasoning plus a
+    # whole-file answer. The shipped default llm must
+    # therefore ask for the raised envelope per call:
+    # 16,384 completion tokens, 180 s receive wait —
+    # and reasoning disabled, without which the model
+    # was measured live spending the entire 16K budget
+    # on reasoning and emitting no content at all.
+    {:ok, _} =
+      GenerateProviderDouble.script([
+        GenerateProviderDouble.ok_result("FILE: greeting.txt\n<<<\nhello world\n>>>\n"),
+        GenerateProviderDouble.ok_result("DONE\n")
+      ])
+
+    assert {:ok, _result} =
+             GLMExecutor.execute(mandate(), %{repo_path: ctx.repo, item: item()})
+
+    assert [first, second] = GenerateProviderDouble.call_opts()
+    assert Keyword.get(first, :max_tokens) == 16_384
+    assert Keyword.get(first, :recv_timeout) == 180_000
+    assert Keyword.get(first, :thinking) == %{"type" => "disabled"}
+    assert Keyword.get(second, :max_tokens) == 16_384
+    assert Keyword.get(second, :recv_timeout) == 180_000
+    assert Keyword.get(second, :thinking) == %{"type" => "disabled"}
+  end
 end

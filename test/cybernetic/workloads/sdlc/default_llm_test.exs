@@ -45,6 +45,22 @@ defmodule Cybernetic.Workloads.SDLC.DefaultLLMTest do
     assert {:error, :service_unavailable} = DefaultLLM.generate("review this")
   end
 
+  test "generate/2 passes the caller's opts to the provider untouched" do
+    {:ok, _} = GenerateProviderDouble.script([GenerateProviderDouble.ok_result("DONE\n")])
+
+    assert {:ok, "DONE\n"} =
+             DefaultLLM.generate("code this", max_tokens: 16_384, recv_timeout: 180_000)
+
+    assert GenerateProviderDouble.call_opts() == [[max_tokens: 16_384, recv_timeout: 180_000]]
+  end
+
+  test "generate/1 asks for no envelope: the provider sees empty opts" do
+    {:ok, _} = GenerateProviderDouble.script([GenerateProviderDouble.ok_result("DONE\n")])
+
+    assert {:ok, "DONE\n"} = DefaultLLM.generate("review this")
+    assert GenerateProviderDouble.call_opts() == [[]]
+  end
+
   test "a result with no :text falls back honestly instead of crashing" do
     {:ok, _} =
       GenerateProviderDouble.script([

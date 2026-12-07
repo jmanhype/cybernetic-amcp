@@ -59,7 +59,7 @@ defmodule Cybernetic.VSM.System4.Providers.OpenAI do
   def generate(messages, opts) when is_list(messages) do
     start_time = System.monotonic_time(:millisecond)
 
-    case make_openai_request(build_generate_payload(messages, opts)) do
+    case make_openai_request(build_generate_payload(messages, opts), nil, opts) do
       {:ok, response} ->
         latency = System.monotonic_time(:millisecond) - start_time
         parse_generate_response(response, latency)
@@ -217,15 +217,39 @@ defmodule Cybernetic.VSM.System4.Providers.OpenAI do
   end
 
   defp build_generate_payload(messages, opts) do
-    %{
+    payload = %{
       "model" => get_model(opts),
       "messages" => messages,
       "max_tokens" => get_max_tokens(opts),
       "temperature" => get_temperature(opts)
     }
+
+    # A caller may carry a GLM `thinking` directive
+    # (e.g. `%{"type" => "disabled"}`) for endpoints
+    # that accept the field; without the opt the
+    # payload carries no `thinking` key at all, exactly
+    # as before. The SDLC coder path passes it —
+    # measured live (2026-12-06), glm-4.7 otherwise
+    # spends an entire 16K completion budget on
+    # reasoning and emits no content.
+    case Keyword.get(opts, :thinking) do
+      nil -> payload
+      thinking -> Map.put(payload, "thinking", thinking)
+    end
   end
 
-  defp make_openai_request(payload, endpoint \\ nil) do
+  # The HTTP envelope: HTTPoison's `:timeout` is
+  # hackney's CONNECT timeout and `:recv_timeout` is
+  # hackney's wait for the response — the receive wait
+  # is the one a long generation strains. Both default
+  # to 30 s, the shape the analysis callers are sized
+  # for; a caller may raise either per call through its
+  # `generate/2` opts (the SDLC coder path does —
+  # executor fix, 2026-12-06) without moving any other
+  # caller's envelope.
+  @default_http_timeout_ms 30_000
+
+  defp make_openai_request(payload, endpoint \\ nil, opts \\ []) do
     path = endpoint || get_chat_path()
     url = "#{get_base_url()}#{path}"
 
@@ -235,8 +259,8 @@ defmodule Cybernetic.VSM.System4.Providers.OpenAI do
     ]
 
     options = [
-      timeout: 30_000,
-      recv_timeout: 30_000
+      timeout: Keyword.get(opts, :timeout, @default_http_timeout_ms),
+      recv_timeout: Keyword.get(opts, :recv_timeout, @default_http_timeout_ms)
     ]
 
     with {:ok, json} <- Jason.encode(payload),
