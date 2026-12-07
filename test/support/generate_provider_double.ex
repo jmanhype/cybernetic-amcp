@@ -23,7 +23,7 @@ defmodule Cybernetic.TestSupport.GenerateProviderDouble do
   """
   @spec script([{:ok, map()} | {:error, term()}]) :: {:ok, pid()}
   def script(results) when is_list(results) do
-    {:ok, pid} = Agent.start_link(fn -> %{results: results, prompts: []} end)
+    {:ok, pid} = Agent.start_link(fn -> %{results: results, prompts: [], opts: []} end)
     Application.put_env(:cybernetic, __MODULE__, agent: pid)
     {:ok, pid}
   end
@@ -32,6 +32,12 @@ defmodule Cybernetic.TestSupport.GenerateProviderDouble do
   @spec prompts() :: [String.t()]
   def prompts do
     Agent.get(agent!(), & &1.prompts)
+  end
+
+  @doc "The opts each `generate/2` call received, in order."
+  @spec call_opts() :: [keyword()]
+  def call_opts do
+    Agent.get(agent!(), & &1.opts)
   end
 
   @doc """
@@ -56,9 +62,9 @@ defmodule Cybernetic.TestSupport.GenerateProviderDouble do
   next scripted result and records the prompt.
   """
   @spec generate(String.t() | list(), keyword()) :: {:ok, map()} | {:error, term()}
-  def generate(prompt, _opts \\ []) do
+  def generate(prompt, opts \\ []) do
     Agent.get_and_update(agent!(), fn state ->
-      state = %{state | prompts: state.prompts ++ [prompt]}
+      state = %{state | prompts: state.prompts ++ [prompt], opts: state.opts ++ [opts]}
 
       case state.results do
         [head | tail] -> {head, %{state | results: tail}}

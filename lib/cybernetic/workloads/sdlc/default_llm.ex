@@ -28,6 +28,14 @@ defmodule Cybernetic.Workloads.SDLC.DefaultLLM do
 
       config :cybernetic, Cybernetic.Workloads.SDLC.DefaultLLM,
         provider: MyProvider
+
+  Callers may pass provider options through `generate/2`
+  — a per-call envelope (`max_tokens`, `recv_timeout`,
+  ...) for callers whose replies are not the short
+  analysis shape the provider defaults are sized for.
+  The coder executor does (executor fix, 2026-12-06);
+  callers that pass nothing get the provider defaults,
+  exactly as before the passthrough existed.
   """
 
   @default_provider Cybernetic.VSM.System4.Providers.OpenAI
@@ -35,12 +43,16 @@ defmodule Cybernetic.Workloads.SDLC.DefaultLLM do
   @doc """
   Generates a raw completion for `prompt` through the
   configured provider and returns the model's reply
-  text. A provider error propagates as `{:error, _}` —
-  surfaced honestly by the callers, never masked.
+  text. `opts` are the provider's own generation
+  options, passed through untouched. A provider error
+  propagates as `{:error, _}` — surfaced honestly by
+  the callers, never masked.
   """
-  @spec generate(String.t()) :: {:ok, String.t()} | {:error, term()}
-  def generate(prompt) when is_binary(prompt) do
-    case provider().generate(prompt) do
+  @spec generate(String.t(), keyword()) :: {:ok, String.t()} | {:error, term()}
+  def generate(prompt, opts \\ [])
+
+  def generate(prompt, opts) when is_binary(prompt) do
+    case provider().generate(prompt, opts) do
       {:ok, result} when is_map(result) -> {:ok, extract_text(result)}
       {:ok, other} -> {:ok, inspect(other)}
       {:error, reason} -> {:error, reason}

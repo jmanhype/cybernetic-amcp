@@ -25,6 +25,20 @@ defmodule Cybernetic.Workloads.SDLC.Executors.GLMExecutor do
   is fed back as the next turn's note, consuming budget
   like any other turn.
 
+  The prompt is GROUNDED (executor fix, 2026-12-06):
+  alongside the mandate and the item it carries the
+  current contents of the in-scope files — the files
+  under the mandate's scope paths, files the item names
+  first, under a fixed byte budget with truncation
+  marked in the prompt — and the repository file list is
+  scoped to those same paths. The pre-fix prompt carried
+  paths only, never contents, so on a real repo the
+  model had to plan whole-file rewrites of files it
+  could not see; the fleet record and a local
+  reproduction both showed it spending the entire
+  completion budget on reasoning and emitting nothing
+  (see the envelope note at `default_llm/1`).
+
   The candidate patch is `git diff` of the working copy
   against its base. The copy is reset to the committed
   base (`HEAD`) before the loop starts — a candidate is
@@ -208,10 +222,157 @@ defmodule Cybernetic.Workloads.SDLC.Executors.GLMExecutor do
     end
   end
 
-  defp file_list(workdir) do
+  defp tracked_files(workdir) do
     case System.cmd("git", ["ls-files"], cd: workdir, stderr_to_stdout: true) do
-      {output, 0} -> output |> String.split("\n", trim: true) |> Enum.take(200)
+      {output, 0} -> output |> String.split("\n", trim: true)
       _ -> []
+    end
+  end
+
+  # The files the mandate's scope covers: every tracked
+  # file when the scope names no paths (the executor's
+  # `in_scope?/2` admits any path then), otherwise only
+  # the files under a scope prefix — the same prefix rule
+  # the edit path enforces, so the prompt never shows the
+  # model a file it would refuse to let it edit.
+  defp scoped_files(workdir, %Mandate{scope: %{paths: []}}), do: tracked_files(workdir)
+
+  defp scoped_files(workdir, %Mandate{scope: %{paths: paths}}) do
+    Enum.filter(tracked_files(workdir), fn file ->
+      Enum.any?(paths, fn prefix -> String.starts_with?(file, prefix) end)
+    end)
+  end
+
+  # The prompt's file list: the scoped files, capped so a
+  # huge tree cannot crowd out the grounding; the caller
+  # marks the cap in the prompt when it bites.
+  @file_list_cap 500
+
+  defp file_list(files), do: Enum.take(files, @file_list_cap)
+
+  # -- grounding -------------------------------------------
+  #
+  # The prompt carries the current contents of the
+  # in-scope files, read from the working copy each turn
+  # (so a later turn sees earlier turns' edits). The
+  # budget caps the total CONTENT bytes shown: 48,000 —
+  # the 13,674-byte target file of the fleet failure this
+  # fix answers fits whole with room for its neighbours,
+  # and at roughly 3.5 chars/token the section stays
+  # near 14K input tokens, far inside the model's
+  # context and the mandate's 2M-token budget even
+  # repeated over the full 40-turn cap. Files the item
+  # names (its title/body mention the path) ground
+  # first, then the remaining scoped files in `git
+  # ls-files` order. A file that does not fit whole in
+  # the remaining budget is shown from its start and
+  # marked TRUNCATED in the prompt; binary or non-UTF-8
+  # files are never shown. Nothing is silently dropped:
+  # when any scoped file is left out or truncated, the
+  # section's closing line says how many of the scoped
+  # files are shown and why the rest are not.
+  @grounding_budget_bytes 48_000
+
+  defp grounding_section(workdir, item, files) do
+    {entries, shown_bytes} =
+      files
+      |> prioritize_named(item)
+      |> Enum.reduce_while({[], 0}, &grounding_step(workdir, &1, &2))
+
+    entries = Enum.reverse(entries)
+
+    case entries do
+      [] ->
+        ""
+
+      _ ->
+        body =
+          Enum.map_join(entries, "\n", fn {path, text, note} ->
+            "--- #{path} (#{note}) ---\n#{text}"
+          end)
+
+        """
+        Current contents of the in-scope files — work from
+        these actual contents; your edits replace whole files:
+
+        #{body}
+        #{omission_note(entries, files, shown_bytes)}
+        """
+    end
+  end
+
+  defp omission_note(entries, files, _shown_bytes) do
+    shown = length(entries)
+    total = length(files)
+    truncated? = Enum.any?(entries, fn {_path, _text, note} -> note =~ "TRUNCATED" end)
+
+    if shown < total or truncated? do
+      "(Showing #{shown} of #{total} in-scope files under a " <>
+        "#{@grounding_budget_bytes}-byte grounding budget. Binary or " <>
+        "non-UTF-8 files are never shown; a file marked TRUNCATED is " <>
+        "shown from its start only, and files past the budget are " <>
+        "omitted.)\n"
+    else
+      ""
+    end
+  end
+
+  # Files the item names first: a path mentioned in the
+  # item's title or body is the task's subject (the
+  # fleet failure's issue names its test file outright),
+  # so it grounds ahead of alphabetical neighbours.
+  defp prioritize_named(files, item) do
+    text = "#{item[:title]}\n#{item[:body]}"
+    {named, rest} = Enum.split_with(files, fn file -> String.contains?(text, file) end)
+    named ++ rest
+  end
+
+  # One budget step of the grounding walk: halt when
+  # the budget is spent, skip files that cannot be
+  # shown, otherwise take the file (whole or truncated
+  # to what remains) and charge its shown bytes.
+  defp grounding_step(workdir, path, {acc, used}) do
+    remaining = @grounding_budget_bytes - used
+
+    if remaining <= 0 do
+      {:halt, {acc, used}}
+    else
+      case grounding_entry(workdir, path, remaining) do
+        {:ok, entry, bytes} -> {:cont, {[entry | acc], used + bytes}}
+        :skip -> {:cont, {acc, used}}
+      end
+    end
+  end
+
+  defp grounding_entry(workdir, path, remaining) do
+    with {:ok, content} <- File.read(Path.join(workdir, path)),
+         true <- showable?(content) do
+      size = byte_size(content)
+      shown = min(size, remaining)
+      text = content |> binary_part(0, shown) |> trim_to_valid_utf8()
+      {:ok, {path, text, grounding_note(size, shown)}, shown}
+    else
+      _ -> :skip
+    end
+  end
+
+  defp grounding_note(size, shown) when shown < size,
+    do: "#{size} bytes, TRUNCATED: first #{shown} bytes shown"
+
+  defp grounding_note(size, _shown), do: "#{size} bytes"
+
+  # Contents ride into a JSON-encoded provider payload,
+  # so only valid UTF-8 text without NUL bytes is shown.
+  defp showable?(content), do: String.valid?(content) and not String.contains?(content, <<0>>)
+
+  # A byte cap can split a multi-byte codepoint; trim the
+  # tail back to a valid boundary so the prompt stays
+  # encodable.
+  defp trim_to_valid_utf8(text) do
+    if String.valid?(text) do
+      text
+    else
+      trim_to_valid_utf8(binary_part(text, 0, byte_size(text) - 1))
     end
   end
 
@@ -248,12 +409,77 @@ defmodule Cybernetic.Workloads.SDLC.Executors.GLMExecutor do
   # FILE-block protocol cannot survive, and its result
   # never carried the `:content` key the old default
   # matched on — both proven live in step 4.
-  defp default_llm(prompt), do: DefaultLLM.generate(prompt)
+  #
+  # The coder call envelope (executor fix, 2026-12-06):
+  # the provider's defaults — a 4,096-token completion
+  # cap and a 30-second `recv_timeout`, retried 3 times
+  # with no sleep — are sized for short analysis replies.
+  # A grounded coder turn is not one: the diagnosis
+  # reproduced the fleet failure locally and measured
+  # the ungrounded call at ~66 s with the whole 4,096
+  # budget spent on reasoning and zero content emitted,
+  # so every 30 s attempt died and the executor failed
+  # at ~91 s (3 attempts × 30 s). The coder path
+  # therefore requests its own envelope per call, and
+  # only on this path — the reviewer and the analysis
+  # callers keep the provider defaults untouched:
+  #
+  #   * `max_tokens` 16,384: room for reasoning PLUS a
+  #     whole-file answer. Worst case against the
+  #     mandate budget: 16,384 × the 40-turn cap is
+  #     ~655K completion tokens, under the 2M-token
+  #     mandate budget with the grounded input (~14K
+  #     tokens a turn) counted in.
+  #   * `recv_timeout` 180,000 ms: hackney's wait for
+  #     the response (HTTPoison's `:timeout` is the
+  #     CONNECT timeout and stays at the provider's
+  #     30 s — connecting is not the slow part). The
+  #     provider retries a timed-out call for 3 attempts
+  #     total, so one turn's call is bounded at ~540 s —
+  #     inside the mandate's 30-minute wall figure, and
+  #     a call that still cannot finish fails as
+  #     `:llm_unavailable`, never as a partial patch.
+  #   * `thinking` disabled: the envelope alone was
+  #     NOT sufficient — verified live against the
+  #     grounded prompt (2026-12-06): with reasoning
+  #     enabled, glm-4.7 spent 16,383 of the 16,384
+  #     completion tokens on `reasoning_content` over
+  #     237 s and still emitted zero content
+  #     (`finish_reason: length`). The same prompt with
+  #     `thinking: %{"type" => "disabled"}` returned in
+  #     47.6 s with `finish_reason: stop`, 4,431
+  #     completion tokens, and a complete FILE-block
+  #     answer. The coder's work is whole-file editing
+  #     from grounded contents, not open-ended analysis,
+  #     so this path trades the model's deliberation
+  #     for finished output; the gates, not the
+  #     executor's own reasoning, judge the result.
+  @coder_max_tokens 16_384
+  @coder_recv_timeout_ms 180_000
+  @coder_thinking %{"type" => "disabled"}
+
+  defp default_llm(prompt) do
+    DefaultLLM.generate(prompt,
+      max_tokens: @coder_max_tokens,
+      recv_timeout: @coder_recv_timeout_ms,
+      thinking: @coder_thinking
+    )
+  end
 
   defp build_prompt(mandate, item, workdir, notes) do
     feedback =
       if notes do
         "\nPrevious turn feedback (fix this before anything else):\n#{notes}\n"
+      else
+        ""
+      end
+
+    files = scoped_files(workdir, mandate)
+    listed = file_list(files)
+
+    list_note =
+      if length(listed) < length(files) do
+        "\n(File list truncated at #{@file_list_cap} entries.)"
       else
         ""
       end
@@ -283,7 +509,8 @@ defmodule Cybernetic.Workloads.SDLC.Executors.GLMExecutor do
     Turn budget: #{mandate.budget.max_turns} turns total.
 
     Repository files:
-    #{Enum.join(file_list(workdir), "\n")}
+    #{Enum.join(listed, "\n")}#{list_note}
+    #{grounding_section(workdir, item, files)}
     """
   end
 end
