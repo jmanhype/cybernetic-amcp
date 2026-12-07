@@ -915,6 +915,7 @@ defmodule Cybernetic.Workloads.SDLC do
           mandate: Mandate.to_audit(mandate),
           status: evidence.status,
           gates: evidence.gates,
+          setup: evidence[:setup],
           files_changed: evidence.files_changed,
           executor_status: artifact.executor_status,
           turns: artifact.turns,

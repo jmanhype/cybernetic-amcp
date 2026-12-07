@@ -55,6 +55,24 @@ FROM alpine:3.21
 # image must carry the toolchain the work needs
 # (RESEARCH-SIX-QUESTIONS.md Q4: the job is the session).
 # python3 + py3-pip carry the Magg sidecar (next RUN).
+#
+# The Python-target toolchain (container-capability
+# build, 2026-12-06) rides the same principle for the
+# gates' Python targets: ffmpeg is a documented
+# prerequisite of real Python suites (recastroom-
+# studio's setup.sh refuses to run without it, and its
+# evidence builders shell out to it); chromium is the
+# browser those suites' Playwright fixtures drive —
+# Playwright's own browser downloads are glibc builds
+# that cannot run on this musl image, so the musl
+# Chromium is registered with the target venv's
+# Playwright by the gate setup instead (RepoSetup);
+# nodejs is the runtime that Playwright's driver —
+# itself a glibc node binary as shipped — is re-pointed
+# at by the same registration; and the compiler set
+# (gcc/g++/make/libc-dev/python3-dev/libffi-dev) is
+# what pip falls back to when a dependency ships no
+# musl wheel and must build from source.
 RUN apk add --no-cache \
     openssl \
     ncurses-libs \
@@ -65,7 +83,26 @@ RUN apk add --no-cache \
     git \
     elixir \
     python3 \
-    py3-pip
+    py3-pip \
+    ffmpeg \
+    chromium \
+    nodejs \
+    gcc \
+    g++ \
+    make \
+    libc-dev \
+    python3-dev \
+    libffi-dev
+
+# Playwright's channel="chrome" lookup expects Google
+# Chrome at its conventional path; the image's browser
+# is Alpine's Chromium. Link the name the lookup wants
+# to the browser the image carries.
+RUN if [ -x /usr/bin/chromium ]; then \
+      ln -sf /usr/bin/chromium /usr/bin/google-chrome; \
+    elif [ -x /usr/bin/chromium-browser ]; then \
+      ln -sf /usr/bin/chromium-browser /usr/bin/google-chrome; \
+    fi
 
 # The Magg MCP aggregator sidecar (Track B): a pinned
 # venv at /opt/magg, spawned by the bridge over stdio.
