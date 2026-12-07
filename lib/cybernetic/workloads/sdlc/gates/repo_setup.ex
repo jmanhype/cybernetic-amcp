@@ -286,22 +286,33 @@ defmodule Cybernetic.Workloads.SDLC.Gates.RepoSetup do
 
   defp link_driver_node(_copy, nil), do: :no_system_node
 
+  # Playwright resolves its driver node from PLAYWRIGHT_NODEJS_PATH, else
+  # the bundled driver/node file next to the installed package — and the
+  # source distribution ships WITHOUT that file (on musl, where no wheel
+  # matches, pip installs the sdist). Gate grandchildren may run under a
+  # scrubbed environment, so the env var alone is not enough: make the
+  # bundled path itself resolve to the system node — replacing the wheel's
+  # glibc binary (which cannot exec on musl) or creating the file the
+  # sdist never shipped.
   defp link_driver_node(copy, node) do
-    case Path.wildcard(Path.join(copy, ".venv/lib/python*/site-packages/playwright/driver/node")) do
-      [bundled] ->
-        if File.read_link(bundled) == {:ok, node} do
-          :linked
-        else
-          with :ok <- File.rm(bundled),
-               :ok <- File.ln_s(node, bundled) do
-            :linked
-          else
-            _ -> :link_failed
-          end
-        end
+    driver_glob = Path.join(copy, ".venv/lib/python*/site-packages/playwright/driver")
 
-      _other ->
-        :not_found
+    case Path.wildcard(driver_glob) do
+      [driver_dir] -> relink_driver_node(Path.join(driver_dir, "node"), node)
+      _other -> :not_found
+    end
+  end
+
+  defp relink_driver_node(bundled, node) do
+    if File.read_link(bundled) == {:ok, node} do
+      :linked
+    else
+      _ = File.rm(bundled)
+
+      case File.ln_s(node, bundled) do
+        :ok -> :linked
+        {:error, _reason} -> :link_failed
+      end
     end
   end
 

@@ -109,7 +109,8 @@ defmodule Cybernetic.Workloads.SDLC.Gates.RepoSetupTest do
     if opts[:playwright] do
       driver = Path.join(cwd, ".venv/lib/python3.12/site-packages/playwright/driver")
       File.mkdir_p!(Path.join(driver, "package"))
-      File.write!(Path.join(driver, "node"), "bundled-node")
+      # The sdist layout ships the driver without a bundled node binary.
+      unless opts[:sdist], do: File.write!(Path.join(driver, "node"), "bundled-node")
       File.write!(Path.join(driver, "package/browsers.json"), @browsers_json)
     end
   end
@@ -237,6 +238,27 @@ defmodule Cybernetic.Workloads.SDLC.Gates.RepoSetupTest do
     assert {raw, 0} = wrapped.("python -m pytest -q", ctx.dir)
     assert raw =~ "PLAYWRIGHT_NODEJS_PATH=\"#{node}\""
     assert raw =~ "PLAYWRIGHT_BROWSERS_PATH="
+  end
+
+  test "sdist layout (no bundled driver node): the node path is created", ctx do
+    File.write!(Path.join(ctx.dir, "pyproject.toml"), @pyproject)
+    node = Path.join(ctx.dir, "fake-node")
+    File.write!(node, "node")
+
+    runner =
+      sim_runner(
+        pytest: :present,
+        playwright: true,
+        sdist: true,
+        chrome: "/usr/bin/chromium",
+        node: node
+      )
+
+    assert {:ok, _wrapped, record} = RepoSetup.prepare(ctx.dir, runner)
+    assert record.browser.driver_node == :linked
+
+    driver_node = Path.join(ctx.dir, ".venv/lib/python3.12/site-packages/playwright/driver/node")
+    assert File.read_link(driver_node) == {:ok, node}
   end
 
   test "playwright present but no system browser: recorded, setup still succeeds", ctx do
