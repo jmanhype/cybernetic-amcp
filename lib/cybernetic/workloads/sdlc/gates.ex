@@ -40,10 +40,23 @@ defmodule Cybernetic.Workloads.SDLC.Gates do
   `:human_required`; otherwise `:verified` — the only
   status a human should promote to a draft PR, and the
   system itself never opens one.
+
+  Before gates 1–3 run, each copy is prepared by
+  `Cybernetic.Workloads.SDLC.Gates.RepoSetup`: a Python
+  target's copy is set up with its own `.venv` and
+  installed deps so its commands execute the way its
+  docs prescribe. A copy that cannot be prepared fails
+  the three command gates with reason `:setup_failed`
+  and the setup record in the evidence — preparation
+  failure is never read as a test verdict. Every gate
+  command's output tail is recorded with its result:
+  a verdict without the command's own words is how an
+  interpreter-startup death once read as a test failure.
   """
 
   alias Cybernetic.VSM.Node.Mandate
   alias Cybernetic.Workloads.SDLC.CommandEnv
+  alias Cybernetic.Workloads.SDLC.Gates.RepoSetup
 
   @test_file_patterns [
     ~r{(^|/)test/},
@@ -98,22 +111,56 @@ defmodule Cybernetic.Workloads.SDLC.Gates do
       security: security
     }
 
-    %{status: overall_status(artifact, gates), gates: gates, files_changed: files}
+    evidence = %{status: overall_status(artifact, gates), gates: gates, files_changed: files}
+
+    # The copies' setup records (RepoSetup) ride the
+    # evidence when a copy was actually prepared — a
+    # Python target's venv/install/browser record, or a
+    # setup failure. Non-Python targets prepare nothing
+    # and their evidence is exactly what it was.
+    case run_gates do
+      %{setup: setup} when is_map(setup) -> Map.put(evidence, :setup, setup)
+      _no_setup -> evidence
+    end
   end
 
   # The command-running gates share one setup: a base copy
   # and a patched copy (the artifact patch applied to a
   # fresh copy of the base — never the worker's workdir).
+  # Each copy is then prepared by RepoSetup: a Python
+  # target's copy gets its own `.venv` and installed
+  # deps, and the gates' commands run through the
+  # prepared runner so `python` resolves to that venv.
+  # A copy that cannot be prepared fails all three
+  # command gates as `:setup_failed` — a preparation
+  # failure is recorded as itself, never as a test
+  # verdict (the failure mode this replaces compared two
+  # identical interpreter-startup deaths as a
+  # reproduction reading).
   defp evaluate_run_gates(mandate, artifact, ctx, runner) do
     with {:ok, base_copy} <- isolated_copy(ctx.repo_path),
          {:ok, patched_copy} <- isolated_copy(ctx.repo_path),
          :ok <- apply_patch(patched_copy, artifact.patch) do
       try do
-        %{
-          reproduction: gate_reproduction(ctx.item, base_copy, patched_copy, runner),
-          regression: gate_regression(mandate, base_copy, patched_copy, runner),
-          ci: gate_ci(mandate, patched_copy, runner)
-        }
+        case prepare_copies(base_copy, patched_copy, runner) do
+          {:ok, prepared_runner, setup} ->
+            %{
+              reproduction: gate_reproduction(ctx.item, base_copy, patched_copy, prepared_runner),
+              regression: gate_regression(mandate, base_copy, patched_copy, prepared_runner),
+              ci: gate_ci(mandate, patched_copy, prepared_runner),
+              setup: setup
+            }
+
+          {:error, setup} ->
+            failure = %{verdict: :fail, reason: :setup_failed}
+
+            %{
+              reproduction: failure,
+              regression: failure,
+              ci: failure,
+              setup: setup
+            }
+        end
       after
         File.rm_rf(base_copy)
         File.rm_rf(patched_copy)
@@ -130,11 +177,38 @@ defmodule Cybernetic.Workloads.SDLC.Gates do
     end
   end
 
+  # Prepare both copies, threading the runner: each
+  # preparation wraps the runner for its own copy only,
+  # so the composed runner dispatches by working
+  # directory. When neither copy is a prepared target
+  # the setup is nil and the evidence carries no setup
+  # record at all.
+  defp prepare_copies(base_copy, patched_copy, runner) do
+    case RepoSetup.prepare(base_copy, runner) do
+      {:error, record} ->
+        {:error, %{base: record, patched: :not_attempted}}
+
+      {:ok, base_runner, base_record} ->
+        case RepoSetup.prepare(patched_copy, base_runner) do
+          {:error, record} ->
+            {:error, %{base: base_record, patched: record}}
+
+          {:ok, prepared_runner, patched_record} ->
+            {:ok, prepared_runner, setup_record(base_record, patched_record)}
+        end
+    end
+  end
+
+  defp setup_record(%{status: :not_applicable}, %{status: :not_applicable}), do: nil
+
+  defp setup_record(base_record, patched_record),
+    do: %{base: base_record, patched: patched_record}
+
   defp gate_reproduction(item, base_copy, patched_copy, runner) do
     case item[:reproduction] do
       command when is_binary(command) ->
-        {_out, base_exit} = runner.(command, base_copy)
-        {_out, patched_exit} = runner.(command, patched_copy)
+        {base_output, base_exit} = runner.(command, base_copy)
+        {patched_output, patched_exit} = runner.(command, patched_copy)
 
         verdict = if base_exit != 0 and patched_exit == 0, do: :pass, else: :fail
 
@@ -143,6 +217,8 @@ defmodule Cybernetic.Workloads.SDLC.Gates do
           command: command,
           base_exit: base_exit,
           patched_exit: patched_exit,
+          base_output_tail: tail(base_output),
+          patched_output_tail: tail(patched_output),
           reading:
             cond do
               base_exit != 0 and patched_exit == 0 -> :reproduced_and_fixed
@@ -164,13 +240,15 @@ defmodule Cybernetic.Workloads.SDLC.Gates do
     else
       results =
         Enum.map(commands, fn command ->
-          {_out, base_exit} = runner.(command, base_copy)
-          {_out, patched_exit} = runner.(command, patched_copy)
+          {base_output, base_exit} = runner.(command, base_copy)
+          {patched_output, patched_exit} = runner.(command, patched_copy)
 
           %{
             command: command,
             base_exit: base_exit,
             patched_exit: patched_exit,
+            base_output_tail: tail(base_output),
+            patched_output_tail: tail(patched_output),
             label: four_state(base_exit, patched_exit)
           }
         end)
@@ -194,14 +272,26 @@ defmodule Cybernetic.Workloads.SDLC.Gates do
     else
       results =
         Enum.map(commands, fn command ->
-          {_out, exit_code} = runner.(command, patched_copy)
-          %{command: command, exit: exit_code}
+          {output, exit_code} = runner.(command, patched_copy)
+          %{command: command, exit: exit_code, output_tail: tail(output)}
         end)
 
       verdict = if Enum.all?(results, &(&1.exit == 0)), do: :pass, else: :fail
       %{verdict: verdict, commands: results}
     end
   end
+
+  # The last 500 characters of a command's output, the
+  # same tail the tester kind records: a gate verdict
+  # without the command's own words is how a startup
+  # death once read as a test failure.
+  defp tail(output) when is_binary(output) do
+    output
+    |> String.slice(-500, 500)
+    |> String.trim()
+  end
+
+  defp tail(_other), do: nil
 
   defp gate_hygiene(mandate, patch, files) do
     cond do
