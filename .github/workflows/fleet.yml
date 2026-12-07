@@ -383,14 +383,21 @@ jobs:
         # and a producing cycle runs minutes (LLM calls,
         # test runs, a gated coder task), so the wait is
         # sized for three producing passes, not three
-        # triage ones. The audit record on the host is the
-        # evidence: wait until it holds three :fleet_pass
-        # entries FROM THIS RUN (the record is carried
-        # across runs since step 5, so the restored passes
-        # are the floor, not the target).
+        # triage ones. A Python-producing cycle runs
+        # longer still: the gates now prepare each Python
+        # target copy with its own venv + dependency
+        # install before its commands execute
+        # (container-capability build, 2026-12-06), and a
+        # browser-fixture suite is heavyweight — the wait
+        # is 160 polls (40 minutes) for that shape. The
+        # audit record on the host is the evidence: wait
+        # until it holds three :fleet_pass entries FROM
+        # THIS RUN (the record is carried across runs
+        # since step 5, so the restored passes are the
+        # floor, not the target).
         run: |
           target=$(( ${RESTORED_PASSES:-0} + 3 ))
-          for i in $(seq 1 80); do
+          for i in $(seq 1 160); do
             count=$(grep -r '"fleet_pass"' $FLEET_PRIV 2>/dev/null | wc -l)
             echo "fleet_pass entries so far: $count (target $target)"
             if [ "$count" -ge "$target" ]; then
