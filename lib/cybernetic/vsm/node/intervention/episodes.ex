@@ -174,16 +174,21 @@ defmodule Cybernetic.VSM.Node.Intervention.Episodes do
   defp valid_entry?(_other), do: false
 
   defp valid_episode?(stored) do
+    exact_keys?(stored) and valid_scalars?(stored) and
+      valid_probe?(stored["probe"]) and valid_attenuation?(stored["attenuation"])
+  end
+
+  defp exact_keys?(stored) do
     Enum.sort(Map.keys(stored)) ==
-      ~w(attenuation clear cooldown probe probe_failed reconciled rung signal started_seq) and
-      Map.fetch!(@signal_names, stored["signal"]) != nil and
+      ~w(attenuation clear cooldown probe probe_failed reconciled rung signal started_seq)
+  end
+
+  defp valid_scalars?(stored) do
+    Map.has_key?(@signal_names, stored["signal"]) and
       is_integer(stored["rung"]) and stored["rung"] in 0..2 and
       non_neg_int?(stored["clear"]) and non_neg_int?(stored["cooldown"]) and
       non_neg_int?(stored["started_seq"]) and is_boolean(stored["probe_failed"]) and
-      is_boolean(stored["reconciled"]) and
-      valid_probe?(stored["probe"]) and valid_attenuation?(stored["attenuation"])
-  rescue
-    KeyError -> false
+      is_boolean(stored["reconciled"])
   end
 
   defp valid_probe?(nil), do: true
