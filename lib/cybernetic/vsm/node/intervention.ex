@@ -137,36 +137,71 @@ defmodule Cybernetic.VSM.Node.Intervention do
   ## State
 
   Ladder state lives in this process: episodes, poll
-  counters, witnessed self-stops. Step 5 rebuilds what
-  the durable record can account for: at start, open
-  episodes and the witnessed set are reconstructed by
-  replaying this ladder's own `:algedonic_intervention`
-  and `:algedonic_cleared` records in sequence order, so
-  an episode resumes at its recorded rung — persistence
-  of the signal escalates from there, never back at
-  witness — and a self-stop witnessed before the restart
-  is not witnessed twice. The poll counters
-  (`:gate_stuck`, `:memory_loss`) cannot be rebuilt —
-  polls are observations, not records — and restart
-  fresh; a hold placed before the restart stands in the
-  node's ChildS3 (which re-derives it from the record at
-  its own start) until the node dies or a later episode's
-  all-clear lifts it. The audit record — not this
-  process — remains the durable account of every rung.
+  counters, witnessed self-stops. What survives a
+  restart is rebuilt at the ladder's FIRST evaluation,
+  never at init — the boot order makes init the wrong
+  moment: this process boots mid-tree, before the audit
+  log (which boots at the end of the assembly) and
+  before the continuity restore worker (which runs
+  last), so an init-time read finds neither the
+  recovered record nor the re-asserted snapshot. That
+  ordering is the episode-restore repair's founding
+  fact (2026-12-07): through PR #149 the init-time
+  replay below read a log that was not running yet in
+  every real boot and rebuilt nothing, so each fleet run
+  opened with an empty ladder while the ChildS3 holds —
+  re-derived at node spawn, when the log IS up — stood
+  on, and a suspended node's episode simply did not
+  exist to release it. By the first evaluation the boot
+  has completed, and three sources are merged, in this
+  order:
 
-  The L2 probe's bookkeeping (cooldown count, probe
-  window, the failed-probe mark) is episode state of the
-  same unrebuildable kind as the poll counters: a
-  restarted ladder resumes a suspended episode at its
-  rung with a fresh cooldown and no failed probe. A
-  probe left open by the restart never verdicts — and
+  - the **replay** of this ladder's own
+    `:algedonic_intervention` and `:algedonic_cleared`
+    records in sequence order: an episode resumes at its
+    recorded rung — persistence of the signal escalates
+    from there, never back at witness — and a self-stop
+    witnessed before the restart is not witnessed twice;
+  - the **persisted episode map**
+    (`Cybernetic.VSM.Node.Intervention.Episodes`), the
+    ladder's own bookkeeping carried in the belief store
+    under the fleet namespace and across run boundaries
+    by the Step 5 snapshot. It is merged OVER the replay
+    per node: the persisted word is the ladder's latest,
+    and it carries what the replay cannot rebuild — the
+    cooldown count, the absence count, the open probe,
+    the failed-probe mark. The ladder re-persists the map
+    after every evaluation that changed it. Restore is
+    exact-or-refused, the Step 5 discipline: a corrupt
+    or shape-mismatched map restores as no episodes, and
+    the two sources below still account for the fleet;
+  - the **bare-hold reconciliation**: a live node whose
+    ChildS3 hold stands in the record with no episode
+    from either source above it — its ladder records
+    lost, or placed by an incarnation whose restore was
+    refused — is given a minimal episode at the suspended
+    rung (`:algedonic_episode_reconciled`), so the
+    release machinery evaluates it forward like any
+    other: it does NOT clear at restore, and it does NOT
+    stand forever — the cooldown runs, the probe opens,
+    and the episode resolves by the ordinary rules.
+
+  The poll counters (`:gate_stuck`, `:memory_loss`)
+  cannot be rebuilt — polls are observations, not
+  records — and restart fresh. The audit record — not
+  this process — remains the durable account of every
+  rung.
+
+  A probe left open across the restart never verdicts —
+  its window's evidence is split by the boundary — and
   its lifted hold is re-placed by the first suspended
   evaluation that finds it standing down
-  (reconcile_hold/1), so the rebuilt episode's cooldown
-  is served under the hold like any other. Accepted
-  deliberately, on the same ground as the counters:
-  these are observations about timing, and the record —
-  rung, hold, verdicts — is what survives.
+  (reconcile_hold/1), so the resumed episode's cooldown
+  is served under the hold like any other. (Before the
+  repair, the replay also lost the cooldown and the
+  failed-probe mark; the persisted map carries both
+  now, and only the open probe itself is still dropped,
+  deliberately, on the ground above.)
   """
 
   use GenServer
@@ -175,6 +210,7 @@ defmodule Cybernetic.VSM.Node.Intervention do
   alias Cybernetic.Audit.Log
   alias Cybernetic.Intelligence.CRDT.BeliefSet
   alias Cybernetic.VSM.Node.Beliefs
+  alias Cybernetic.VSM.Node.Intervention.Episodes
   alias Cybernetic.VSM.Node.Supervisor, as: NodeSupervisor
   alias Cybernetic.VSM.Recursive.Lifecycle
   alias Cybernetic.VSM.Recursive.Supervisor, as: Recursive
@@ -250,7 +286,9 @@ defmodule Cybernetic.VSM.Node.Intervention do
       episodes: %{},
       gate_polls: %{},
       memory_probes: %{},
-      witnessed: MapSet.new()
+      witnessed: MapSet.new(),
+      restored: false,
+      persisted: %{}
     }
 
     {:ok, rebuild_state(state)}
@@ -270,11 +308,157 @@ defmodule Cybernetic.VSM.Node.Intervention do
   # was down) stay unwitnessed and are witnessed by the
   # first evaluation after the restart, exactly as
   # witness_self_stops/2 would have done live.
+  #
+  # This runs at init AND again at the first evaluation
+  # (ensure_restored/1): at init, in the real boot, the
+  # log is not running yet and the replay finds nothing —
+  # the episode-restore repair's founding fact (see the
+  # moduledoc's State section). Re-running it when the
+  # record is actually there is what makes the rebuild
+  # real; it is a pure function of the record, so the
+  # second run simply sees more of it.
   defp rebuild_state(state) do
     {episodes, witnessed, _pending} =
       Enum.reduce(Log.entries_between(), {state.episodes, state.witnessed, %{}}, &replay_entry/2)
 
     %{state | episodes: episodes, witnessed: witnessed}
+  end
+
+  # The first evaluation's restore (episode-restore
+  # repair, 2026-12-07): merge the three durable sources
+  # — replay, persisted episodes, bare-hold
+  # reconciliation — and mark the ladder restored, so the
+  # merge runs exactly once per incarnation. Later
+  # incarnations restore again from the then-current
+  # sources. The merged map is also the persistence
+  # baseline: an evaluation that changes nothing writes
+  # nothing.
+  defp ensure_restored(%{restored: true} = state), do: state
+
+  defp ensure_restored(state) do
+    state = rebuild_state(state)
+    episodes = Map.merge(state.episodes, Episodes.restore())
+    state = %{state | episodes: episodes}
+    state = reconcile_bare_holds(state)
+    %{state | restored: true, persisted: state.episodes}
+  end
+
+  # Persist the episode map whenever an evaluation
+  # changed it — the carry the next incarnation restores
+  # from. Best-effort through the belief seam, like every
+  # continuity write: a lost write is accounted for by
+  # the replay and the reconciliation, never silently
+  # (the map is re-persisted at the next change).
+  defp persist_episodes(state) do
+    if state.episodes != state.persisted do
+      _ = Episodes.persist(state.episodes)
+      %{state | persisted: state.episodes}
+    else
+      state
+    end
+  end
+
+  # ------------------------------------------------------------------
+  # Bare-hold reconciliation
+  # ------------------------------------------------------------------
+
+  # A hold can outlive its episode: the record carries
+  # the placement (ChildS3 re-derives the flag from it at
+  # spawn, so the hold is IN FORCE) while no source above
+  # restored the episode that governed it. Left alone,
+  # that hold stands forever — nothing exists to age it.
+  # Reconciliation gives every such node a minimal
+  # episode at the suspended rung, recorded as
+  # `:algedonic_episode_reconciled`, and the ordinary
+  # machinery takes it from there: the signal's absence
+  # ages the all-clear (which lifts the hold), its
+  # persistence serves the cooldown and opens the probe.
+  # The episode is deliberately minimal — fresh counters,
+  # no attenuation outcome, no failed probe: everything
+  # the record cannot account for starts at its honest
+  # zero, and the watermark is the hold's own placement,
+  # so the episode claims nothing from before it.
+  defp reconcile_bare_holds(state) do
+    entries = Log.entries_between()
+    children = Recursive.list_children()
+    live_ids = MapSet.new(children, & &1.id)
+
+    Enum.reduce(children, state, fn %{id: node_id}, st ->
+      reconcile_bare_hold(node_id, entries, live_ids, st)
+    end)
+  end
+
+  defp reconcile_bare_hold(node_id, entries, live_ids, state) do
+    with true <- MapSet.member?(live_ids, node_id),
+         nil <- Map.get(state.episodes, node_id),
+         {:ok, hold_seq} <- standing_hold(entries, node_id),
+         %{held: true} <- safe_metrics(node_id) do
+      episode = %{
+        signal: last_ladder_signal(entries, node_id) || :spend_runaway,
+        rung: 2,
+        attenuation: nil,
+        clear: 0,
+        cooldown: 0,
+        probe: nil,
+        probe_failed: false,
+        started_seq: hold_seq,
+        reconciled: true
+      }
+
+      Log.record(:algedonic_episode_reconciled, %{
+        child_id: node_id,
+        signal: episode.signal,
+        from: :standing_hold,
+        hold_seq: hold_seq
+      })
+
+      put_in(state.episodes[node_id], episode)
+    else
+      _other -> state
+    end
+  end
+
+  # The record's verdict on a node's hold, in the shape
+  # ChildS3's own re-derivation reads: the latest of
+  # placement, lift, and termination for the child
+  # decides. `{:ok, placement_seq}` when the latest word
+  # is a placement, `:none` otherwise (no hold records at
+  # all, a lift, or a termination — the flag dies with
+  # the unit it held).
+  defp standing_hold(entries, node_id) do
+    Enum.reduce(entries, :none, fn
+      %{"type" => "node_hold_placed", "seq" => seq, "payload" => %{"child_id" => ^node_id}},
+      _acc ->
+        {:ok, seq}
+
+      %{"type" => type, "payload" => %{"child_id" => ^node_id}}, _acc
+      when type in ["node_hold_lifted", "child_terminated_confirmed"] ->
+        :none
+
+      _entry, acc ->
+        acc
+    end)
+  end
+
+  # The signal of the node's most recent ladder record —
+  # the reconciled episode's driving signal. A hold with
+  # no ladder record at all (placed by an incarnation
+  # whose records were lost) falls back to the caller.
+  defp last_ladder_signal(entries, node_id) do
+    Enum.reduce(entries, nil, fn
+      %{"type" => "algedonic_intervention", "payload" => %{"child_id" => ^node_id} = payload},
+      _acc ->
+        signal_named(payload["signal"])
+
+      _entry, acc ->
+        acc
+    end)
+  end
+
+  defp safe_metrics(node_id) do
+    Recursive.get_child_metrics(node_id)
+  catch
+    :exit, _ -> %{}
   end
 
   defp replay_entry(
@@ -291,7 +475,10 @@ defmodule Cybernetic.VSM.Node.Intervention do
     end
   end
 
-  defp replay_entry(%{"type" => "algedonic_intervention", "payload" => payload}, acc) do
+  defp replay_entry(
+         %{"type" => "algedonic_intervention", "seq" => seq, "payload" => payload},
+         acc
+       ) do
     {episodes, witnessed, pending} = acc
     child_id = payload["child_id"]
 
@@ -322,12 +509,41 @@ defmodule Cybernetic.VSM.Node.Intervention do
               clear: 0,
               cooldown: 0,
               probe: nil,
-              probe_failed: false
+              probe_failed: false,
+              started_seq: seq,
+              reconciled: false
             }
 
             {Map.put(episodes, child_id, episode), witnessed, pending}
         end
     end
+  end
+
+  # A reconciliation record answers a standing hold with
+  # no episode: replay restores the minimal episode it
+  # created, so a second restart reconciles nothing twice
+  # and the episode ages from its recorded watermark. A
+  # later rung record for the node overwrites it, as any
+  # rung record does.
+  defp replay_entry(
+         %{"type" => "algedonic_episode_reconciled", "payload" => payload},
+         acc
+       ) do
+    {episodes, witnessed, pending} = acc
+
+    episode = %{
+      signal: signal_named(payload["signal"]) || :spend_runaway,
+      rung: 2,
+      attenuation: nil,
+      clear: 0,
+      cooldown: 0,
+      probe: nil,
+      probe_failed: false,
+      started_seq: payload["hold_seq"] || 0,
+      reconciled: true
+    }
+
+    {Map.put(episodes, payload["child_id"], episode), witnessed, pending}
   end
 
   defp replay_entry(%{"type" => "algedonic_cleared", "payload" => payload}, acc) do
@@ -349,8 +565,9 @@ defmodule Cybernetic.VSM.Node.Intervention do
 
   @impl true
   def handle_call(:evaluate, _from, state) do
+    state = ensure_restored(state)
     {report, state} = run_evaluation(state)
-    {:reply, {:ok, report}, state}
+    {:reply, {:ok, report}, persist_episodes(state)}
   end
 
   # ------------------------------------------------------------------
@@ -451,11 +668,37 @@ defmodule Cybernetic.VSM.Node.Intervention do
       episode == nil ->
         maybe_open_episode(node_id, signals, live?, state)
 
+      reconciled_suspended?(episode) ->
+        escalate_suspended(node_id, episode, signals, live?, state)
+
       signal_active?(episode, signals) ->
         escalate(node_id, episode, signals, live?, state)
 
       true ->
         age_clear(node_id, episode, live?, state)
+    end
+  end
+
+  # A reconciled episode (bare-hold reconciliation) is
+  # evaluated forward on the suspended rung's own path —
+  # cooldown, then probe — whether or not its signal
+  # currently computes: the all-clear shortcut would
+  # release the hold on absence alone, before the unit
+  # has shown any judged work, and the reconciliation
+  # exists precisely to make the release earned. Once
+  # its probe resolves, the mark is spent (close_probe/5
+  # clears it; a pass closes the episode) and the
+  # ordinary signal-driven rules govern what remains.
+  defp reconciled_suspended?(episode), do: episode.reconciled and episode.rung == 2
+
+  defp escalate_suspended(node_id, episode, signals, live?, state) do
+    episode = %{episode | clear: 0}
+    state = put_in(state.episodes[node_id], episode)
+
+    if live? do
+      rung_suspended(node_id, episode, evidence_for(episode.signal, signals), state)
+    else
+      {[], state}
     end
   end
 
@@ -485,10 +728,25 @@ defmodule Cybernetic.VSM.Node.Intervention do
       clear: 0,
       cooldown: 0,
       probe: nil,
-      probe_failed: false
+      probe_failed: false,
+      started_seq: head_seq(),
+      reconciled: false
     }
 
     {[payload], put_in(state.episodes[node_id], episode)}
+  end
+
+  # The audit sequence number of the record just
+  # written — an episode's watermark for the bare-hold
+  # reconciliation (a hold placed after the episode's
+  # current rung opened is a different hold from the one
+  # the episode placed). 0 when the log is not running:
+  # no record, no watermark to claim.
+  defp head_seq do
+    case Log.head() do
+      {seq, _hash} -> seq
+      nil -> 0
+    end
   end
 
   defp escalate(node_id, episode, signals, live?, state) do
@@ -701,7 +959,7 @@ defmodule Cybernetic.VSM.Node.Intervention do
       |> Map.merge(extra_evidence)
 
     payload = record_intervention(node_id, 2, episode.signal, evidence)
-    episode = %{episode | probe: nil, probe_failed: true, cooldown: 0}
+    episode = %{episode | probe: nil, probe_failed: true, cooldown: 0, reconciled: false}
     {[payload], put_in(state.episodes[node_id], episode)}
   end
 
