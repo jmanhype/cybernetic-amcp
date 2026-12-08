@@ -74,6 +74,15 @@ defmodule Cybernetic.VSM.Node.InterventionTest do
     directory.
   - **self-stop witnessing** — a unit that ends itself is
     witnessed once and never escalated against.
+  - **fleet-governance build (2026-12-07)** — the
+    incident's own bars: duplicate acceptances of one
+    item do not trip `:spend_runaway` while distinct
+    items do (distinct-item accounting); the L2 release
+    is a cooldown and a half-open probe — a clean gate
+    inside the window clears the episode, a fresh
+    runaway inside the window re-trips it, and bar (a)'s
+    climb now walks the probe (an expiring one) on its
+    way from suspend to retire.
   """
   use ExUnit.Case, async: false
 
@@ -186,6 +195,54 @@ defmodule Cybernetic.VSM.Node.InterventionTest do
     |> Enum.count(&(&1["payload"]["node_id"] == node_id))
   end
 
+  # Plant acceptances for specific items — the distinct-
+  # item accounting's raw material (fleet-governance
+  # build, 2026-12-07).
+  defp plant_items(node_id, item_ids) do
+    before = count_acceptances(node_id)
+
+    for item_id <- item_ids do
+      Log.record(:s1_task_accepted, %{
+        node_id: node_id,
+        item_id: item_id,
+        item_version: "v1",
+        kind: :coder,
+        mandate: %{node_id: node_id, kind: :coder}
+      })
+    end
+
+    assert eventually(fn ->
+             count_acceptances(node_id) == before + length(item_ids)
+           end)
+  end
+
+  defp cleared_for(child_id) do
+    entries(:algedonic_cleared)
+    |> Enum.filter(&(&1["payload"]["child_id"] == child_id))
+    |> Enum.map(& &1["payload"])
+  end
+
+  # Climb a spend episode to the suspend rung: witness,
+  # attenuate, suspend — the shared runway for the probe
+  # tests. The child is live and held at the end.
+  defp climb_to_suspend(node_id) do
+    {:ok, _pid, ^node_id} =
+      Supervisor.spawn_child(%{purpose: "ladder:#{node_id}", id: node_id}, %{})
+
+    s3 = NodeSupervisor.whereis(node_id, :s3)
+    assert {:ok, _task} = ChildS3.admit(s3, fn -> :ok end, :triage)
+
+    plant_burn(node_id, 6)
+    evaluate!()
+    evaluate!()
+    evaluate!()
+
+    assert [_, _, suspend] = interventions_for(node_id)
+    assert suspend["rung"] == "suspend"
+    assert Supervisor.get_child_metrics(node_id).held == true
+    s3
+  end
+
   defp evaluate! do
     {:ok, report} = Intervention.evaluate()
     report
@@ -245,8 +302,38 @@ defmodule Cybernetic.VSM.Node.InterventionTest do
     assert Enum.any?(entries(:node_hold_placed), &(&1["payload"]["child_id"] == id))
     assert Lifecycle.child_state(id) == :live
 
-    # L3 — retire. On persistence the ladder ends the
-    # unit, with the algedonic cause on its confirmation.
+    # The release from L2 is a cooldown and a half-open
+    # probe (fleet-governance build, 2026-12-07) — not a
+    # fourth evaluation to retire. The signal this
+    # episode trips on is history; persistence alone no
+    # longer climbs. Two evaluations tick the cooldown
+    # silently: no records, the hold stands.
+    report = evaluate!()
+    assert report.interventions == []
+    report = evaluate!()
+    assert report.interventions == []
+    assert {:error, :suspended} = admit_ok(id)
+
+    # The probe opens: the hold lifts, admissions pass
+    # again — under watch.
+    report = evaluate!()
+    assert [%{payload: %{rung: :suspend, evidence: %{probe: :opened}}}] = report.interventions
+    assert {:ok, _task} = admit_ok(id)
+
+    # The window closes unjudged — no gate verdict lands
+    # and the signal never clears — so the probe expires
+    # and the hold re-engages.
+    report = evaluate!()
+    assert report.interventions == []
+    report = evaluate!()
+    assert [%{payload: %{rung: :suspend, evidence: %{probe: :expired}}}] = report.interventions
+    assert {:error, :suspended} = admit_ok(id)
+
+    # L3 — retire, reached on persistence past the failed
+    # probe's fresh cooldown. The ladder ends the unit,
+    # with the algedonic cause on its confirmation.
+    evaluate!()
+    evaluate!()
     report = evaluate!()
     assert [%{payload: %{rung: :retire}}] = report.interventions
     assert Lifecycle.child_state(id) == :terminated
@@ -259,10 +346,135 @@ defmodule Cybernetic.VSM.Node.InterventionTest do
     # The whole climb is in the record, in order — and a
     # further evaluation adds nothing for a retired unit.
     assert interventions_for(id) |> Enum.map(& &1["rung"]) ==
-             ["witness", "attenuate", "suspend", "retire"]
+             ["witness", "attenuate", "suspend", "suspend", "suspend", "retire"]
 
     evaluate!()
-    assert length(interventions_for(id)) == 4
+    assert length(interventions_for(id)) == 6
+  end
+
+  # ----------------------------------------------------------------
+  # Fleet-governance build (2026-12-07) — distinct-item
+  # accounting and the L2 probe, the incident's own bars
+  # ----------------------------------------------------------------
+
+  test "duplicate acceptances of one item do not trip spend_runaway; distinct items do" do
+    id = spawn_legacy("dupes-1", %{workers: 10, rate_limit: 100, memory_mb: 256})
+
+    # Eight acceptances of ONE item — the issue-#1 shape:
+    # raw burn past the line, distinct burn of one. The
+    # ladder stays silent across evaluations.
+    plant_items(id, List.duplicate("issue-1", 8))
+    evaluate!()
+    evaluate!()
+    evaluate!()
+    assert interventions_for(id) == []
+
+    # Five more DISTINCT items take the distinct count to
+    # six — past half the posture inside the day's first
+    # quarter — and the witness fires, its evidence
+    # carrying both counts.
+    plant_items(id, ["issue-2", "issue-3", "issue-4", "issue-5", "issue-6"])
+    report = evaluate!()
+
+    assert [%{payload: %{rung: :witness, signal: :spend_runaway}}] = report.interventions
+
+    assert [
+             %{
+               "evidence" => %{
+                 "accepted_coder_today" => 13,
+                 "distinct_coder_items_today" => 6
+               }
+             }
+           ] = interventions_for(id)
+  end
+
+  test "the probe passes on a clean gate: hold lifted, episode cleared, work judged under watch",
+       %{clock_agent: clock_agent} do
+    node_id = "probe-pass-1"
+    s3 = climb_to_suspend(node_id)
+
+    # The cooldown: two silent evaluations, hold standing.
+    evaluate!()
+    evaluate!()
+    assert length(interventions_for(node_id)) == 3
+    assert {:error, :suspended} = ChildS3.admit(s3, fn -> :ok end, :coder)
+
+    # The probe opens — admissions pass again.
+    evaluate!()
+    assert Supervisor.get_child_metrics(node_id).held == false
+    assert {:ok, _task} = ChildS3.admit(s3, fn -> :ok end, :coder)
+
+    # The probe item gates inside the window: a terminal
+    # verdict for the node, no fresh runaway beside it.
+    Log.record(:s1_patch_gated, %{
+      node_id: node_id,
+      item_id: "issue-1",
+      item_version: "v1",
+      status: :verified,
+      gates: %{},
+      files_changed: []
+    })
+
+    assert eventually(fn ->
+             Log.entries_between()
+             |> Enum.any?(&(&1["type"] == "s1_patch_gated"))
+           end)
+
+    evaluate!()
+
+    # The episode is closed by the probe's verdict, not
+    # by the signal's absence (the burn record still
+    # stands — the signal is still computable): a cleared
+    # record carrying the pass.
+    assert [cleared] = cleared_for(node_id)
+    assert cleared["probe"] == "passed"
+    assert cleared["from_rung"] == "suspend"
+
+    # Past the day's first quarter the signal itself is
+    # gone, and later evaluations leave the closed
+    # episode closed — no re-witness, no second clear.
+    advance_clock(clock_agent, 4 * 3_600)
+    evaluate!()
+    evaluate!()
+    assert length(interventions_for(node_id)) == 4
+    assert length(cleared_for(node_id)) == 1
+  end
+
+  test "the probe re-trips on a fresh runaway inside its window", %{clock_agent: clock_agent} do
+    node_id = "probe-retrip-1"
+    s3 = climb_to_suspend(node_id)
+
+    evaluate!()
+    evaluate!()
+    evaluate!()
+    assert Supervisor.get_child_metrics(node_id).held == false
+
+    # A fresh burst inside the window: six NEW distinct
+    # items accepted since the probe opened.
+    plant_items(node_id, ["burst-1", "burst-2", "burst-3", "burst-4", "burst-5", "burst-6"])
+    evaluate!()
+
+    # The hold re-engages, the re-trip is on the record,
+    # and the episode stands at suspend with its probe
+    # failed.
+    assert Supervisor.get_child_metrics(node_id).held == true
+    assert {:error, :suspended} = ChildS3.admit(s3, fn -> :ok end, :coder)
+
+    assert [_, _, _, open, retrip] = interventions_for(node_id)
+    assert open["evidence"]["probe"] == "opened"
+    assert retrip["rung"] == "suspend"
+    assert retrip["evidence"]["probe"] == "retripped"
+    assert retrip["evidence"]["fresh_distinct_coder_items"] == 6
+
+    # The ordinary all-clear still closes a failed-probe
+    # episode: move past the day's first quarter and the
+    # absent signal ages the episode out, hold lifted.
+    advance_clock(clock_agent, 4 * 3_600)
+    evaluate!()
+    evaluate!()
+    assert [cleared] = cleared_for(node_id)
+    assert cleared["from_rung"] == "suspend"
+    assert Supervisor.get_child_metrics(node_id).held == false
   end
 
   # ----------------------------------------------------------------
@@ -435,10 +647,16 @@ defmodule Cybernetic.VSM.Node.InterventionTest do
     assert {:error, _reason} = Supervisor.kill_child("cascade-1")
 
     plant_burn("cascade-1", 6)
-    evaluate!()
-    evaluate!()
-    evaluate!()
-    evaluate!()
+
+    # The climb walks the whole ladder including the L2
+    # release (fleet-governance build, 2026-12-07):
+    # witness, attenuate, suspend, the cooldown, a probe
+    # that expires unjudged, a second cooldown, then
+    # retire on the failed probe — eleven evaluations;
+    # the loop allows margin and stops at the death.
+    for _ <- 1..14, Lifecycle.child_state("cascade-1") != :terminated do
+      evaluate!()
+    end
 
     assert Lifecycle.child_state("cascade-1") == :terminated
     assert Lifecycle.child_state("cascade-1/sub") == :terminated

@@ -41,15 +41,40 @@ defmodule Cybernetic.VSM.Node.Intervention do
     evaluation, on the signal's persistence, with the
     refusal in evidence.
   - **L2 — Suspend.** A hold is placed through
-    `Cybernetic.VSM.Recursive.Lifecycle.set_hold/2`: the
+    `Lifecycle.set_hold/2`: the
     node lives — it measures, forecasts, settles — but its
-    valve refuses admissions (`{:error, :suspended}`).
+    valve refuses admissions (`{:error, :suspended}`). The
+    rung's RELEASE is a cooldown and a half-open probe
+    (fleet-governance build, 2026-12-07): while the
+    signal persists, the hold stands through a cooldown
+    of evaluations, then lifts for a probe window. The
+    probe is judged on the record the window itself
+    produced — a gate verdict for the node with no fresh
+    runaway beside it clears the episode
+    (`:algedonic_cleared` with `probe: :passed`); a fresh
+    runaway inside the window, or a window that expires
+    with the signal still standing and no judged work to
+    show, re-engages the hold and stands as the episode's
+    one failed probe. The classic shape, deliberately:
+    the signal a spend episode trips on is history — a
+    day's accumulated acceptances cannot un-happen — so
+    persistence alone no longer climbs from suspend to
+    retire; demonstrated behavior under watch does. A
+    passed probe closes its episode; a signal that still
+    stands afterward (the day's burn is still over the
+    line) is a NEW episode's business, witnessed fresh —
+    the ladder never pretends the burn didn't happen, it
+    only refuses to let history alone hold a node that
+    has since done judged work.
   - **L3 — Retire.** The node is retired with cause
     `:algedonic_intervention` through
     `Cybernetic.VSM.Recursive.Supervisor.kill_child/2`:
     sub-nodes first, forcibly, the drain guard overridden
     at this rung only, each override recorded with the
-    in-flight count it interrupted.
+    in-flight count it interrupted. From L2, retire is
+    reached on persistence past a failed probe's fresh
+    cooldown — the unit was given its window under watch
+    and failed it, or produced nothing in it.
 
   Each rung requires the episode's signal to persist into
   a later evaluation — one rung per evaluation, never a
@@ -79,7 +104,12 @@ defmodule Cybernetic.VSM.Node.Intervention do
     (itself plus descendants by id path) has accepted more
     than half its daily posture — the §5.3 per-node daily
     cap of 10 coder tasks, the family's budget — inside
-    the first quarter of the UTC day. Coder-kind
+    the first quarter of the UTC day. The accounting
+    counts DISTINCT items (fleet-governance build,
+    2026-12-07): the same item accepted repeatedly is one
+    unit of work, recorded upstream as
+    `:s1_duplicate_acceptance`, and no longer burns the
+    posture it once suspended a node with. Coder-kind
     acceptances are the burn the posture caps; token burn
     is not in the record (the default LLM path does not
     meter it) and is not estimated here.
@@ -123,6 +153,20 @@ defmodule Cybernetic.VSM.Node.Intervention do
   its own start) until the node dies or a later episode's
   all-clear lifts it. The audit record — not this
   process — remains the durable account of every rung.
+
+  The L2 probe's bookkeeping (cooldown count, probe
+  window, the failed-probe mark) is episode state of the
+  same unrebuildable kind as the poll counters: a
+  restarted ladder resumes a suspended episode at its
+  rung with a fresh cooldown and no failed probe. A
+  probe left open by the restart never verdicts — and
+  its lifted hold is re-placed by the first suspended
+  evaluation that finds it standing down
+  (reconcile_hold/1), so the rebuilt episode's cooldown
+  is served under the hold like any other. Accepted
+  deliberately, on the same ground as the counters:
+  these are observations about timing, and the record —
+  rung, hold, verdicts — is what survives.
   """
 
   use GenServer
@@ -132,6 +176,7 @@ defmodule Cybernetic.VSM.Node.Intervention do
   alias Cybernetic.Intelligence.CRDT.BeliefSet
   alias Cybernetic.VSM.Node.Beliefs
   alias Cybernetic.VSM.Node.Supervisor, as: NodeSupervisor
+  alias Cybernetic.VSM.Recursive.Lifecycle
   alias Cybernetic.VSM.Recursive.Supervisor, as: Recursive
 
   # The §7.2 thresholds (spec: [elaboration] there; the
@@ -148,6 +193,14 @@ defmodule Cybernetic.VSM.Node.Intervention do
   @gate_stuck_polls 12
   @memory_loss_probes 3
   @clear_evaluations 2
+  # The L2 release's rhythm (fleet-governance build,
+  # 2026-12-07): evaluations the hold stands under a
+  # persisting signal before the half-open probe opens,
+  # and evaluations the probe window stays open awaiting
+  # its evidence. Both follow the ladder's existing
+  # two-evaluation window (@clear_evaluations).
+  @probe_cooldown_evaluations 2
+  @probe_window_evaluations 2
 
   @intensities %{
     spend_runaway: 7,
@@ -266,7 +319,10 @@ defmodule Cybernetic.VSM.Node.Intervention do
               rung: rung,
               attenuation:
                 payload["evidence"]["attenuation"] || payload["evidence"]["prior_attenuation"],
-              clear: 0
+              clear: 0,
+              cooldown: 0,
+              probe: nil,
+              probe_failed: false
             }
 
             {Map.put(episodes, child_id, episode), witnessed, pending}
@@ -422,7 +478,16 @@ defmodule Cybernetic.VSM.Node.Intervention do
   defp open_episode(node_id, signal, state) do
     payload = record_intervention(node_id, 0, signal.signal, signal.evidence)
 
-    episode = %{signal: signal.signal, rung: 0, attenuation: nil, clear: 0}
+    episode = %{
+      signal: signal.signal,
+      rung: 0,
+      attenuation: nil,
+      clear: 0,
+      cooldown: 0,
+      probe: nil,
+      probe_failed: false
+    }
+
     {[payload], put_in(state.episodes[node_id], episode)}
   end
 
@@ -436,7 +501,7 @@ defmodule Cybernetic.VSM.Node.Intervention do
       case episode.rung do
         0 -> rung_attenuate(node_id, episode, evidence, state)
         1 -> rung_suspend(node_id, episode, evidence, state)
-        2 -> rung_retire(node_id, episode, evidence, state)
+        2 -> rung_suspended(node_id, episode, evidence, state)
       end
     else
       # Nothing to act on: the episode holds its rung,
@@ -463,7 +528,7 @@ defmodule Cybernetic.VSM.Node.Intervention do
 
   defp rung_suspend(node_id, episode, evidence, state) do
     outcome =
-      case Cybernetic.VSM.Recursive.Lifecycle.set_hold(node_id, true) do
+      case Lifecycle.set_hold(node_id, true) do
         :ok -> %{result: :placed}
         {:error, reason} -> %{result: :error, reason: inspect(reason)}
       end
@@ -474,7 +539,193 @@ defmodule Cybernetic.VSM.Node.Intervention do
       |> Map.put(:prior_attenuation, episode.attenuation)
 
     payload = record_intervention(node_id, 2, episode.signal, evidence)
-    {[payload], put_in(state.episodes[node_id], %{episode | rung: 2})}
+    {[payload], put_in(state.episodes[node_id], %{episode | rung: 2, cooldown: 0})}
+  end
+
+  # ------------------------------------------------------------------
+  # L2 in force — the cooldown and the half-open probe
+  # ------------------------------------------------------------------
+
+  # The suspended rung's persistence path (fleet-governance
+  # build, 2026-12-07). The signal a spend episode trips on
+  # is history — a day's accumulated acceptances cannot
+  # un-happen — so persistence alone can no longer be the
+  # road from suspend to retire: the unit would climb for
+  # having behaved badly EARLIER today, however it behaves
+  # now. Instead the hold stands through a cooldown of
+  # evaluations, then lifts for a probe window; the probe
+  # is judged on the record the window itself produced
+  # (probe_verdict/3), and only a probe that failed —
+  # re-tripped, or expired with the signal still standing
+  # and no judged work to show — leaves the unit on the
+  # road to retire. A signal that goes absent at any
+  # point takes the ordinary all-clear path (age_clear/4)
+  # and none of this runs.
+  defp rung_suspended(node_id, episode, evidence, state) do
+    cond do
+      episode.probe != nil ->
+        probe_verdict(node_id, episode, state)
+
+      episode.cooldown < @probe_cooldown_evaluations ->
+        reconcile_hold(node_id)
+        {[], put_in(state.episodes[node_id], %{episode | cooldown: episode.cooldown + 1})}
+
+      episode.probe_failed ->
+        rung_retire(node_id, episode, evidence, state)
+
+      true ->
+        open_probe(node_id, episode, evidence, state)
+    end
+  end
+
+  # Outside a probe, a suspended episode's hold must
+  # actually stand. It can fail to after a restart that
+  # caught a probe open: the record's last word on the
+  # hold is the probe's lift, and the rebuilt episode
+  # resumes at its rung with no probe to verdict. The
+  # metrics say whether the hold stands; re-place it only
+  # when it does not — the normal path (hold placed at
+  # the suspend rung, never lifted since) calls nothing
+  # and records nothing.
+  defp reconcile_hold(node_id) do
+    case Recursive.get_child_metrics(node_id) do
+      %{held: false} -> Lifecycle.set_hold(node_id, true)
+      _other -> :ok
+    end
+  catch
+    :exit, _ -> :ok
+  end
+
+  # Open the probe: lift the hold and mark the record's
+  # head, so the verdict can judge only what the window
+  # produced. A lift the Lifecycle refuses (the unit left
+  # the directory between the liveness check and here)
+  # opens nothing: the episode stands at its rung and the
+  # cooldown restarts.
+  defp open_probe(node_id, episode, evidence, state) do
+    case Lifecycle.set_hold(node_id, false) do
+      :ok ->
+        opened_seq =
+          case Log.head() do
+            {seq, _hash} -> seq
+            nil -> 0
+          end
+
+        evidence =
+          evidence
+          |> Map.put(:hold, %{result: :lifted})
+          |> Map.put(:probe, :opened)
+          |> Map.put(:prior_attenuation, episode.attenuation)
+
+        payload = record_intervention(node_id, 2, episode.signal, evidence)
+        episode = %{episode | probe: %{opened_seq: opened_seq, window: 0}, cooldown: 0}
+        {[payload], put_in(state.episodes[node_id], episode)}
+
+      {:error, reason} ->
+        record = record_probe_open_failed(node_id, episode, evidence, reason)
+        episode = %{episode | cooldown: 0}
+        {[record], put_in(state.episodes[node_id], episode)}
+    end
+  end
+
+  defp record_probe_open_failed(node_id, episode, evidence, reason) do
+    evidence =
+      evidence
+      |> Map.put(:hold, %{result: :error, reason: inspect(reason)})
+      |> Map.put(:probe, :open_failed)
+      |> Map.put(:prior_attenuation, episode.attenuation)
+
+    record_intervention(node_id, 2, episode.signal, evidence)
+  end
+
+  # The probe's verdict, judged on the window's own
+  # record:
+  #
+  # - a FRESH runaway inside the window (the family's
+  #   distinct coder acceptances since the probe opened
+  #   themselves past the burn threshold) re-trips it;
+  # - a gate verdict for the node since the probe opened
+  #   — terminal judged work, produced while the hold was
+  #   lifted, with no fresh runaway beside it — passes
+  #   it: the episode closes on an `:algedonic_cleared`
+  #   record carrying `probe: :passed`;
+  # - neither within the window expires it.
+  #
+  # A probe that does not pass re-engages the hold and
+  # stands as the episode's one failed probe
+  # (close_probe/5): persistence past a fresh cooldown
+  # then retires the unit (rung_suspended/4).
+  defp probe_verdict(node_id, episode, state) do
+    probe = episode.probe
+    entries = Log.entries_between()
+    fresh = fresh_distinct_count(entries, node_id, probe.opened_seq)
+
+    cond do
+      fresh > @daily_task_posture * @spend_burn_fraction ->
+        close_probe(node_id, episode, state, :retripped, %{
+          fresh_distinct_coder_items: fresh
+        })
+
+      gated_since?(entries, node_id, probe.opened_seq) ->
+        payload = %{
+          child_id: node_id,
+          signal: episode.signal,
+          from_rung: :suspend,
+          evaluations_absent: episode.clear,
+          probe: :passed
+        }
+
+        Log.record(:algedonic_cleared, payload)
+
+        {[%{type: :algedonic_cleared, payload: payload}],
+         %{state | episodes: Map.delete(state.episodes, node_id)}}
+
+      probe.window + 1 >= @probe_window_evaluations ->
+        close_probe(node_id, episode, state, :expired, %{})
+
+      true ->
+        episode = %{episode | probe: %{probe | window: probe.window + 1}}
+        {[], put_in(state.episodes[node_id], episode)}
+    end
+  end
+
+  defp close_probe(node_id, episode, state, outcome, extra_evidence) do
+    hold =
+      case Lifecycle.set_hold(node_id, true) do
+        :ok -> %{result: :placed}
+        {:error, reason} -> %{result: :error, reason: inspect(reason)}
+      end
+
+    evidence =
+      %{probe: outcome, hold: hold, prior_attenuation: episode.attenuation}
+      |> Map.merge(extra_evidence)
+
+    payload = record_intervention(node_id, 2, episode.signal, evidence)
+    episode = %{episode | probe: nil, probe_failed: true, cooldown: 0}
+    {[payload], put_in(state.episodes[node_id], episode)}
+  end
+
+  # The family's distinct coder items accepted since a
+  # sequence number — the probe window's fresh burn.
+  defp fresh_distinct_count(entries, node_id, opened_seq) do
+    entries
+    |> Enum.filter(fn entry ->
+      entry["type"] == "s1_task_accepted" and
+        entry["payload"]["kind"] == "coder" and
+        family_member?(entry["payload"]["node_id"], node_id) and
+        entry["seq"] > opened_seq
+    end)
+    |> distinct_items()
+  end
+
+  # A gate verdict for the node itself since a sequence
+  # number — the probe item, judged.
+  defp gated_since?(entries, node_id, opened_seq) do
+    Enum.any?(entries, fn entry ->
+      entry["type"] == "s1_patch_gated" and
+        entry["payload"]["node_id"] == node_id and
+        entry["seq"] > opened_seq
+    end)
   end
 
   defp rung_retire(node_id, episode, evidence, state) do
@@ -500,7 +751,7 @@ defmodule Cybernetic.VSM.Node.Intervention do
 
     if clear >= @clear_evaluations do
       if episode.rung >= 2 and live? do
-        Cybernetic.VSM.Recursive.Lifecycle.set_hold(node_id, false)
+        Lifecycle.set_hold(node_id, false)
       end
 
       payload = %{
@@ -594,32 +845,66 @@ defmodule Cybernetic.VSM.Node.Intervention do
   # day's first quarter. Computed for family roots only —
   # a sub-node's burn is its root's signal, accounted
   # once, there.
+  #
+  # The count is DISTINCT items (fleet-governance build,
+  # 2026-12-07): the same item accepted ten times is one
+  # unit of work attempted ten times, not ten units of
+  # runaway throughput — the circuit-breaker canon counts
+  # only signals that mean the system is runaway. The
+  # duplicates themselves are recorded upstream as
+  # `:s1_duplicate_acceptance` (a data-quality signal);
+  # the raw count rides the evidence for the record, and
+  # the threshold judges the distinct count.
   defp spend_signal(node_id, ctx) do
     if MapSet.member?(ctx.roots, node_id) do
       today = DateTime.to_date(ctx.now)
       fraction = day_fraction(ctx.now)
+      accepted = family_coder_acceptances(ctx.entries, node_id, today)
+      distinct = distinct_items(accepted)
 
-      count =
-        Enum.count(ctx.entries, fn entry ->
-          entry["type"] == "s1_task_accepted" and
-            entry["payload"]["kind"] == "coder" and
-            family_member?(entry["payload"]["node_id"], node_id) and
-            entry_date(entry) == today
-        end)
-
-      if count > @daily_task_posture * @spend_burn_fraction and
+      if distinct > @daily_task_posture * @spend_burn_fraction and
            fraction < @spend_day_fraction do
         %{
           signal: :spend_runaway,
           intensity: @intensities.spend_runaway,
           evidence: %{
-            accepted_coder_today: count,
+            accepted_coder_today: length(accepted),
+            distinct_coder_items_today: distinct,
             daily_posture: @daily_task_posture,
             day_fraction: fraction
           }
         }
       end
     end
+  end
+
+  # The family's coder acceptances on a UTC day — the
+  # raw material of the burn accounting, shared by the
+  # signal and the probe's fresh-burst check.
+  defp family_coder_acceptances(entries, root, date) do
+    Enum.filter(entries, fn entry ->
+      entry["type"] == "s1_task_accepted" and
+        entry["payload"]["kind"] == "coder" and
+        family_member?(entry["payload"]["node_id"], root) and
+        entry_date(entry) == date
+    end)
+  end
+
+  # Distinct item identities in an acceptance list, keyed
+  # by (node, item). An acceptance carrying no item
+  # identity counts as its own item — the conservative
+  # reading, and the only one available for records that
+  # predate the identity.
+  defp distinct_items(accepted) do
+    accepted
+    |> Enum.map(fn entry ->
+      case entry["payload"]["item_id"] do
+        nil -> {:seq, entry["seq"]}
+        item_id -> {:item, entry["payload"]["node_id"], item_id}
+      end
+    end)
+    |> Enum.uniq()
+    |> length()
   end
 
   defp loop_signal(node_id, ctx) do
