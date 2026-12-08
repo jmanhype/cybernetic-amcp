@@ -32,13 +32,27 @@ script's defaults read the same env the fleet job sets):
 | `fleet_passes` | fleet.yml pass wait (`--min-fleet-passes 3`) | At least 3 `fleet_pass` records |
 | `node_cycles` | `SDLC_FLEET_REPOS` | At least one `sdlc_cycle` per configured node |
 | `embeddings_status` | `EMBEDDINGS_PROVIDER` / `EMBEDDINGS_MODEL` / `EMBEDDINGS_DIMENSIONS` (+ `EMBEDDINGS_API_KEY` presence) | An `embeddings_status` matching every `sdlc_cycle` (node, cycle), with the configured provider/model/dimensions; when the key is set, `available: true` and `probe: "ok"` |
-| `producing_core` | `SDLC_FLEET_PRODUCING_REPOS` | Per producing node: at least one `s1_task_accepted` and one `s1_patch_gated` |
-| `tool_gate` | `SDLC_FLEET_TOOL_ACQUISITION_REPOS` | Per granted node: at least one `tool_invocation`, one `s1_tool_call`, and one `tool_acquisition` |
+| `producing_core` | `SDLC_FLEET_PRODUCING_REPOS` | Per producing node offered work: at least one `s1_task_accepted` and one `s1_patch_gated` |
+| `tool_gate` | `SDLC_FLEET_TOOL_ACQUISITION_REPOS` | Per granted node offered work: at least one `tool_invocation`, one `s1_tool_call`, and one `tool_acquisition` |
 | `node_bus` | `SDLC_NODE_BUS=amqp` | Per fleet node: the BusConsumer startup line in `fleet-logs.txt` |
 
 A leg whose config is absent is reported `not_expected`, never
 failed: no producing repos, no tool-gate leg; no embeddings provider,
 no embeddings leg; bus not `amqp`, no bus leg.
+
+### The drained-queue rule
+
+The same `not_expected` treatment applies per node, from the run's
+own record, when a node's queue was drained: if a node's
+`sdlc_cycle` records show it was offered no work at all
+(`items_offered: 0`, the sum of `items_new` over its cycles), its
+`producing_core` and `tool_gate` legs are not expected — an idle
+node cannot produce, and failing it turned every standing run red
+(including runs whose real work verified) once the proof sandbox's
+queue emptied. The per-node counts carry `items_offered` and the
+leg's notes say why, so the call is auditable from the verdict
+record alone. A node that *was* offered work and left nothing gated
+still fails loudly, exactly as before.
 
 Node ids are derived from repo names exactly as the fleet derives
 them (`Cybernetic.VSM.Node.Fleet`: `sdlc/<last repo segment>`).

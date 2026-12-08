@@ -139,6 +139,22 @@ class CheckFleetVerdictTest(unittest.TestCase):
             ],
             1,
         )
+        # The sandbox node was offered work (items_new: 4) and
+        # gated it: its legs are expected and present, with the
+        # offered count auditable from the verdict record.
+        self.assertEqual(legs["producing_core"]["status"], "present")
+        self.assertEqual(
+            legs["producing_core"]["counts"]["sdlc/amcp-s1-proof-sandbox"][
+                "items_offered"
+            ],
+            4,
+        )
+        self.assertEqual(
+            legs["tool_gate"]["counts"]["sdlc/amcp-s1-proof-sandbox"][
+                "items_offered"
+            ],
+            4,
+        )
         # The standing cadence plants no bus items: the delivered-item
         # record is counted (zero here) but not required.
         self.assertEqual(
@@ -194,6 +210,75 @@ class CheckFleetVerdictTest(unittest.TestCase):
         for node_counts in dead["counts"].values():
             self.assertEqual(node_counts["s1_item_dead_lettered"], 0)
             self.assertEqual(node_counts["items"], [])
+
+    def test_drained_queue_legs_are_not_expected_and_the_run_passes(self):
+        # Drained-queue build (2026-12-08): the sandbox node's
+        # queue is empty -- its cycle records show it was offered
+        # nothing (items_new: 0) -- so it produced nothing and
+        # called no tools.  That is a healthy idle node, not a
+        # silent leg: its producing_core and tool_gate legs render
+        # not_expected with the reason in the counts, and the run
+        # can pass.  (Before this, the drained sandbox failed
+        # every standing run, including runs whose real work
+        # verified.)
+        rows = without_types(
+            load_fixture(),
+            "s1_task_accepted",
+            "s1_patch_gated",
+            "tool_invocation",
+            "s1_tool_call",
+            "tool_acquisition",
+        )
+        for row in rows:
+            if row.get("type") == "sdlc_cycle":
+                row["payload"]["items_new"] = 0
+                row["payload"]["admitted"] = 0
+        result, summary = self.run_checker(rows)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIsNotNone(summary)
+        self.assertEqual(summary["verdict"], "pass")
+        self.assertEqual(summary["missing"], [])
+        legs = {entry["name"]: entry for entry in summary["legs"]}
+        for name in ("producing_core", "tool_gate"):
+            entry = legs[name]
+            self.assertEqual(entry["status"], "not_expected")
+            self.assertFalse(entry["expected"])
+            sandbox = entry["counts"]["sdlc/amcp-s1-proof-sandbox"]
+            self.assertEqual(sandbox["items_offered"], 0)
+            self.assertTrue(
+                any("items_offered: 0" in note for note in entry["notes"]),
+                entry["notes"],
+            )
+
+    def test_offered_work_with_nothing_gated_still_fails_loudly(self):
+        # The other direction, and the reason the drained-queue
+        # rule is drawn from the record rather than the calendar:
+        # the sandbox node WAS offered work this run (items_new
+        # on its cycle records) yet left no gated patch and no
+        # tool acquisition.  Its legs still fail, by name, exactly
+        # as before the drained-queue build.
+        rows = without_types(
+            load_fixture(), "s1_patch_gated", "tool_acquisition"
+        )
+        result, summary = self.run_checker(rows)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIsNotNone(summary)
+        self.assertEqual(summary["verdict"], "fail")
+        legs = {entry["name"]: entry for entry in summary["legs"]}
+        for name in ("producing_core", "tool_gate"):
+            entry = legs[name]
+            self.assertEqual(entry["status"], "missing")
+            self.assertTrue(entry["expected"])
+            self.assertEqual(
+                entry["counts"]["sdlc/amcp-s1-proof-sandbox"]["items_offered"],
+                4,
+            )
+        self.assertTrue(
+            any("s1_patch_gated" in item for item in summary["missing"])
+        )
+        self.assertTrue(
+            any("tool_acquisition" in item for item in summary["missing"])
+        )
 
     def test_unwritable_summary_path_still_grades_the_run(self):
         # Regression (run 47667183651): the first live dispatch
