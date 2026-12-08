@@ -387,6 +387,62 @@ defmodule Cybernetic.VSM.Node.InterventionContinuityTest do
   end
 
   # ----------------------------------------------------------------
+  # (a′) — the replay itself: a ladder restarted against
+  # a record whose rung evidence carries the stored
+  # (JSON) attenuation shape rebuilds the episode in the
+  # internal shape and evaluates without dying. This is
+  # the exact failure of live run 47975634129: the
+  # replay carried the string-keyed evidence map raw,
+  # and the first persist after the restore crashed the
+  # ladder on it — every evaluation, all run.
+  # ----------------------------------------------------------------
+
+  test "a ladder restarted against the record rebuilds the episode and persists it without dying",
+       %{clock: clock} do
+    node_id = "replay-shape-1"
+    start_store!()
+    start_ladder!(clock)
+    _s3 = climb_to_suspend(node_id)
+
+    # The fleet boundary, faithfully: the ladder dies
+    # and the store restarts EMPTY (the Dec-7 snapshot
+    # carried no episodes — the old code never wrote
+    # them), so the episode can only come back through
+    # the record replay. The audit log needs no restart
+    # for the evidence to change shape: its
+    # entries_between/2 re-reads the JSONL files from
+    # disk on every call, so the rung evidence the
+    # replay sees is exactly what JSON left on disk.
+    # Anything less faithful hides the shape fault this
+    # test exists to catch: leaving the store populated
+    # lets the snapshot's restore quietly outrank the
+    # replay in the merge and mask it.
+    stop_process(Intervention)
+    stop_process(BeliefSet)
+    start_store!()
+    start_ladder!(clock)
+
+    # The first evaluation of the new incarnation
+    # replays the record, and the persist that follows
+    # the evaluation must not take the ladder down: the
+    # rebuilt episode is in the store, in the internal
+    # shape, attenuation decoded.
+    report = evaluate!()
+    assert report.open_episodes == %{node_id => :suspend}
+    assert %{^node_id => stored} = Episodes.restore()
+    assert stored.attenuation.result in [:adopted, :refused, :error]
+    assert Process.whereis(Intervention) != nil
+
+    # And it keeps aging from where the record left it.
+    evaluate!()
+    report = evaluate!()
+    assert [%{payload: %{rung: :suspend, evidence: %{probe: :opened}}}] = report.interventions
+    assert Supervisor.get_child_metrics(node_id).held == false
+
+    assert :ok = Supervisor.kill_child(node_id)
+  end
+
+  # ----------------------------------------------------------------
   # (d) — exact-or-refused
   # ----------------------------------------------------------------
 
