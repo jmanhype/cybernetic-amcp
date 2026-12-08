@@ -19,6 +19,16 @@ as --min-seq; every leg below the audit_record leg grades only rows
 with a higher sequence number -- this run's own records. The audit
 record leg still reads the whole directory: a carried record is a
 healthy record.
+
+Drained queues: a node whose own sdlc_cycle records show it was
+offered no work at all this run (items_new summing to zero) cannot
+produce, so its producing_core / tool_gate legs render not_expected
+for that node -- the same informational treatment the dead_letter leg
+gets -- instead of failing the run.  A node that WAS offered work and
+left nothing gated still fails loudly.  The distinction is drawn from
+the run's record alone, never from configuration, so an empty queue
+stops crying wolf without muting a node that dropped work it was
+handed.
 """
 
 from __future__ import annotations
@@ -67,6 +77,25 @@ def rows_for_node(rows: list[dict[str, Any]], record_type: str, node_id: str) ->
         for row in rows_of_type(rows, record_type)
         if payload(row).get("node_id") == node_id
     ]
+
+
+def items_offered(rows: list[dict[str, Any]], node_id: str) -> int:
+    """Work offered to a node this run, from its own cycle records.
+
+    Every sdlc_cycle row carries items_new -- the count of new items
+    the node was presented with that cycle (each one is then accepted
+    or denied at the valve).  Summed over the run's graded rows, zero
+    means the node's queue was drained: nothing was offered, so
+    nothing could be produced.  Rows from before the field existed
+    (and feed-unavailable cycles, which carry no count) contribute
+    nothing.
+    """
+    total = 0
+    for row in rows_for_node(rows, "sdlc_cycle", node_id):
+        value = payload(row).get("items_new")
+        if isinstance(value, int):
+            total += value
+    return total
 
 
 def leg(
@@ -254,26 +283,44 @@ def check_producing(rows: list[dict[str, Any]], producing_repos: list[str]) -> d
 
     counts: dict[str, Any] = {}
     missing: list[str] = []
+    notes: list[str] = []
+    any_offered = False
     for repo in producing_repos:
         node_id = node_id_for(repo)
         accepted = rows_for_node(rows, "s1_task_accepted", node_id)
         gated = rows_for_node(rows, "s1_patch_gated", node_id)
         statuses = Counter(str(payload(row).get("status")) for row in gated)
+        offered = items_offered(rows, node_id)
         counts[node_id] = {
+            "items_offered": offered,
             "s1_task_accepted": len(accepted),
             "s1_patch_gated": len(gated),
             "gate_statuses": dict(statuses),
         }
+        if offered == 0:
+            notes.append(
+                f"node {node_id} (repo {repo}) was offered no work this "
+                "run (items_offered: 0 across its sdlc_cycle records); "
+                "its producing legs are not expected."
+            )
+            continue
+        any_offered = True
         if not accepted:
             missing.append(f"s1_task_accepted for node {node_id} (repo {repo})")
         if not gated:
             missing.append(f"s1_patch_gated for node {node_id} (repo {repo})")
+    if not any_offered:
+        notes.append(
+            "No producing node was offered work this run; leg not expected."
+        )
     return leg(
         "producing_core",
         "SDLC_FLEET_PRODUCING_REPOS",
         ["s1_task_accepted per producing node", "s1_patch_gated per producing node"],
         counts,
         missing,
+        expected=any_offered,
+        notes=notes,
     )
 
 
@@ -333,22 +380,39 @@ def check_tool_gate(rows: list[dict[str, Any]], tool_repos: list[str]) -> dict[s
 
     counts: dict[str, Any] = {}
     missing: list[str] = []
+    notes: list[str] = []
+    any_offered = False
     for repo in tool_repos:
         node_id = node_id_for(repo)
         invocations = rows_for_node(rows, "tool_invocation", node_id)
         calls = rows_for_node(rows, "s1_tool_call", node_id)
         acquisitions = rows_for_node(rows, "tool_acquisition", node_id)
+        offered = items_offered(rows, node_id)
         counts[node_id] = {
+            "items_offered": offered,
             "tool_invocation": len(invocations),
             "s1_tool_call": len(calls),
             "tool_acquisition": len(acquisitions),
         }
+        if offered == 0:
+            notes.append(
+                f"node {node_id} (repo {repo}) was offered no work this "
+                "run (items_offered: 0 across its sdlc_cycle records); "
+                "tool work rides on offered items, so its tool legs "
+                "are not expected."
+            )
+            continue
+        any_offered = True
         if not invocations:
             missing.append(f"tool_invocation for node {node_id} (repo {repo})")
         if not calls:
             missing.append(f"s1_tool_call for node {node_id} (repo {repo})")
         if not acquisitions:
             missing.append(f"tool_acquisition for node {node_id} (repo {repo})")
+    if not any_offered:
+        notes.append(
+            "No tool-granted node was offered work this run; leg not expected."
+        )
     return leg(
         "tool_gate",
         "SDLC_FLEET_TOOL_ACQUISITION_REPOS",
@@ -359,6 +423,8 @@ def check_tool_gate(rows: list[dict[str, Any]], tool_repos: list[str]) -> dict[s
         ],
         counts,
         missing,
+        expected=any_offered,
+        notes=notes,
     )
 
 
