@@ -297,10 +297,24 @@ defmodule Cybernetic.VSM.Node.Intervention.Episodes do
     %{opened_seq: opened_seq, window: window}
   end
 
-  defp decode_attenuation(nil), do: nil
+  @doc """
+  Decode one attenuation outcome from its stored form
+  (the audit record's JSON evidence carries the same
+  shape the snapshot stores) into the ladder's internal
+  form. The ladder's record replay uses this too: the
+  evidence it rebuilds from is the stored form, and
+  carrying it raw was the live failure of run
+  47975634129 — the first persist after a replay crashed
+  the ladder on the string-keyed map, every evaluation,
+  all run. An unrecognized result decodes as an error
+  outcome rather than raising: the replay must never be
+  able to take the ladder down.
+  """
+  @spec decode_attenuation(map() | nil) :: map() | nil
+  def decode_attenuation(nil), do: nil
 
-  defp decode_attenuation(stored) do
-    decoded = %{result: Map.fetch!(@attenuation_results, stored["result"])}
+  def decode_attenuation(stored) do
+    decoded = %{result: Map.get(@attenuation_results, stored["result"], :error)}
 
     decoded =
       case stored["bounds"] do
@@ -315,7 +329,7 @@ defmodule Cybernetic.VSM.Node.Intervention.Episodes do
   end
 
   defp decode_bounds(bounds) do
-    Map.new(bounds, fn {key, value} -> {Map.fetch!(@bound_keys, key), value} end)
+    Map.new(bounds, fn {key, value} -> {Map.get(@bound_keys, key, key), value} end)
   end
 
   # A reason that names a known atom (the refusal

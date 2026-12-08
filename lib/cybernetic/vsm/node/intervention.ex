@@ -505,7 +505,9 @@ defmodule Cybernetic.VSM.Node.Intervention do
               signal: signal_named(signal_name),
               rung: rung,
               attenuation:
-                payload["evidence"]["attenuation"] || payload["evidence"]["prior_attenuation"],
+                Episodes.decode_attenuation(
+                  payload["evidence"]["attenuation"] || payload["evidence"]["prior_attenuation"]
+                ),
               clear: 0,
               cooldown: 0,
               probe: nil,
