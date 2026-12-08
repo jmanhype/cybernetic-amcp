@@ -40,6 +40,14 @@ defmodule Cybernetic.Workloads.SDLC.GitHubFeedTest do
     assert pr.kind == :pr
   end
 
+  test "snapshot carries the issue's updated_at as the item version" do
+    edited = DateTime.utc_now() |> DateTime.to_iso8601()
+    issue = Map.put(issue(11, "Body."), "updated_at", edited)
+
+    assert {:ok, %{items: [item]}} = GitHubFeed.snapshot([issue], @rate)
+    assert item.version == edited
+  end
+
   test "snapshot refuses malformed payloads instead of fabricating demand" do
     assert {:error, :malformed_payload} = GitHubFeed.snapshot([], %{"resources" => %{}})
     assert {:error, :malformed_payload} = GitHubFeed.snapshot("nope", @rate)

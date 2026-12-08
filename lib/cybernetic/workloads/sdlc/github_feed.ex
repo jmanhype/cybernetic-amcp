@@ -17,7 +17,11 @@ defmodule Cybernetic.Workloads.SDLC.GitHubFeed do
   demand.
 
   Items carry the issue's `title` and `body` (the
-  reviewer and coder kinds work from them), a fenced
+  reviewer and coder kinds work from them), the issue's
+  `updated_at` as `:version` (the seen/attempted set's
+  version marker — an upstream edit is new work, an
+  unchanged issue is the same item; see
+  `Cybernetic.Workloads.SDLC.SeenSet`), a fenced
   ```diff block extracted as `:diff` when present, and —
   the operator's task-data protocol, proven by the
   step-4 live-proof driver and promoted here — an
@@ -148,6 +152,7 @@ defmodule Cybernetic.Workloads.SDLC.GitHubFeed do
           title: issue["title"],
           body: body,
           age_days: age_days(issue["created_at"]),
+          version: issue["updated_at"],
           labels: Enum.map(issue["labels"] || [], & &1["name"])
         }
         |> put_diff(body)
