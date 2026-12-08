@@ -148,6 +148,53 @@ class CheckFleetVerdictTest(unittest.TestCase):
             0,
         )
 
+    def test_dead_letter_records_are_surfaced_without_failing_the_run(self):
+        # Fleet-governance build (2026-12-07): an item version
+        # that exhausts its per-item coder attempt cap is
+        # dead-lettered by its node.  The verdict surfaces the
+        # quarantine -- per node, with the item named -- as an
+        # informational leg; a run carrying dead letters is
+        # not thereby a failed run.
+        rows = load_fixture()
+        rows.append(
+            {
+                "type": "s1_item_dead_lettered",
+                "seq": 14,
+                "payload": {
+                    "node_id": "sdlc/amcp-s1-proof-sandbox",
+                    "item_id": "issue-5",
+                    "item_version": "2026-12-07T04:00:00Z",
+                    "kind": "coder",
+                    "attempts": 3,
+                },
+            }
+        )
+        result, summary = self.run_checker(rows)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIsNotNone(summary)
+        self.assertEqual(summary["verdict"], "pass")
+        self.assertEqual(summary["missing"], [])
+        legs = {entry["name"]: entry for entry in summary["legs"]}
+        dead = legs["dead_letter"]
+        self.assertEqual(dead["status"], "not_expected")
+        sandbox = dead["counts"]["sdlc/amcp-s1-proof-sandbox"]
+        self.assertEqual(sandbox["s1_item_dead_lettered"], 1)
+        self.assertEqual(sandbox["items"], ["issue-5"])
+        self.assertEqual(
+            dead["counts"]["sdlc/cybernetic-amcp"]["s1_item_dead_lettered"], 0
+        )
+
+    def test_no_dead_letters_reports_zero_counts(self):
+        result, summary = self.run_checker(load_fixture())
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIsNotNone(summary)
+        legs = {entry["name"]: entry for entry in summary["legs"]}
+        dead = legs["dead_letter"]
+        self.assertEqual(dead["status"], "not_expected")
+        for node_counts in dead["counts"].values():
+            self.assertEqual(node_counts["s1_item_dead_lettered"], 0)
+            self.assertEqual(node_counts["items"], [])
+
     def test_unwritable_summary_path_still_grades_the_run(self):
         # Regression (run 47667183651): the first live dispatch
         # pointed --output into the app-owned audit directory, the

@@ -277,6 +277,48 @@ def check_producing(rows: list[dict[str, Any]], producing_repos: list[str]) -> d
     )
 
 
+def check_dead_letter(rows: list[dict[str, Any]], fleet_repos: list[str]) -> dict[str, Any]:
+    """The dead-letter surface: informational, never a leg that can fail.
+
+    Since the fleet-governance build (2026-12-07), an item version that
+    exhausts its per-item coder attempt cap is dead-lettered by its node
+    (:s1_item_dead_lettered) -- quarantined for a human, not retried and
+    not silently dropped.  The verdict's job here is visibility: count
+    the records per configured node and name the items, so a run whose
+    queue holds a poison item says so in its summary.  A run with no
+    dead letters is just as healthy, so the leg is never expected and
+    never contributes to `missing`.
+    """
+    counts: dict[str, Any] = {}
+    for repo in fleet_repos:
+        node_id = node_id_for(repo)
+        dead = rows_for_node(rows, "s1_item_dead_lettered", node_id)
+        counts[node_id] = {
+            "s1_item_dead_lettered": len(dead),
+            "items": sorted(
+                {
+                    str(payload(row).get("item_id"))
+                    for row in dead
+                    if payload(row).get("item_id") is not None
+                }
+            ),
+        }
+    total = sum(entry["s1_item_dead_lettered"] for entry in counts.values())
+    return leg(
+        "dead_letter",
+        "the run's audit record (informational)",
+        ["s1_item_dead_lettered per configured fleet node"],
+        counts,
+        [],
+        expected=False,
+        notes=[
+            "Dead-lettered items are quarantined for human triage "
+            "(redrive: edit the issue upstream -- a new version is "
+            f"admitted fresh). {total} dead-letter record(s) this run."
+        ],
+    )
+
+
 def check_tool_gate(rows: list[dict[str, Any]], tool_repos: list[str]) -> dict[str, Any]:
     if not tool_repos:
         return leg(
@@ -502,6 +544,7 @@ def main(argv: Iterable[str] | None = None) -> int:
                     api_key_present=args.embeddings_api_key_present,
                 ),
                 check_producing(graded, producing_repos),
+                check_dead_letter(graded, fleet_repos),
                 check_tool_gate(graded, tool_repos),
                 check_bus(
                     graded,
