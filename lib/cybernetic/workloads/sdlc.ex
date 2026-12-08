@@ -12,7 +12,20 @@ defmodule Cybernetic.Workloads.SDLC do
      items}` — open issues and PRs with kind, age, and
      labels. Items the node has already processed are
      deduplicated by id; each new item is emitted as
-     `[:cybernetic, :work, :started]` telemetry. On a
+     `[:cybernetic, :work, :started]` telemetry. The
+     dedup is two-layered (fleet-governance build,
+     2026-12-07): the in-process set above, and the
+     persistent seen/attempted set
+     (`Cybernetic.Workloads.SDLC.SeenSet`) the node
+     restores from its beliefs at start and persists
+     after every cycle — an item version this node has
+     already carried to a gate verdict, or exhausted its
+     per-item attempt cap on, is not re-offered on a
+     later run; a changed version (an edited issue) is
+     new work and resets the count. A coder admission
+     past the cap is refused at dispatch with an
+     `:s1_item_dead_lettered` record, and the cycle's
+     record lists the snapshot's dead-lettered items. On a
      bus-enabled node (`config.target.bus == :amqp`,
      Track E) the snapshot additionally drains the node's
      AMQP work queue (`Cybernetic.VSM.Node.Bus`) into the
@@ -179,6 +192,7 @@ defmodule Cybernetic.Workloads.SDLC do
   alias Cybernetic.VSM.Recursive.Supervisor
   alias Cybernetic.Workloads.SDLC.EOS
   alias Cybernetic.Workloads.SDLC.Gates
+  alias Cybernetic.Workloads.SDLC.SeenSet
   alias Cybernetic.Workloads.SDLC.Workers.Coder
   alias Cybernetic.Workloads.SDLC.Workers.Reviewer
   alias Cybernetic.Workloads.SDLC.Workers.Tester
@@ -244,6 +258,7 @@ defmodule Cybernetic.Workloads.SDLC do
        config: config,
        cycle: restored_cycle(config),
        seen: MapSet.new(),
+       attempts: SeenSet.restore(config),
        workers: worker_modules(config)
      }}
   end
@@ -301,13 +316,34 @@ defmodule Cybernetic.Workloads.SDLC do
 
     case fetch_snapshot(config) do
       {:ok, snapshot} ->
+        # The gate fold: verdicts the node's workers
+        # recorded in earlier cycles — or earlier runs;
+        # the audit log is carried across the boundary —
+        # close those item versions in the persistent
+        # seen/attempted set before anything is offered,
+        # so a judged version is never re-offered and an
+        # edited issue (a new version) always is.
+        attempts =
+          SeenSet.fold_gate_outcomes(state.attempts, Log.entries_between(), config.node_id)
+
+        state = %{state | attempts: attempts}
+
         new_items =
-          Enum.reject(snapshot.items, &MapSet.member?(state.seen, &1[:id]))
+          snapshot.items
+          |> Enum.reject(&MapSet.member?(state.seen, &1[:id]))
+          |> Enum.filter(&SeenSet.offer?(attempts, &1))
 
         settlement = run_forecast_and_settlement(config)
         plan_id = open_plan(config, cycle)
-        {admitted, denied} = admit_items(state, new_items, plan_id)
+        {admitted, denied, attempts} = admit_items(state, new_items, plan_id)
         seen = Enum.reduce(new_items, state.seen, &MapSet.put(&2, &1[:id]))
+
+        # The set is persisted at admission time, not at
+        # cycle close: the acceptances are the burn the
+        # cap counts, and a drain timeout must not lose
+        # them.
+        persist_attempts(config, attempts)
+        dead_lettered = SeenSet.dead_lettered_among(attempts, snapshot.items)
 
         case wait_for_drain(config) do
           :ok ->
@@ -320,6 +356,7 @@ defmodule Cybernetic.Workloads.SDLC do
               items_new: length(new_items),
               admitted: admitted,
               denied: denied,
+              dead_lettered: dead_lettered,
               settlement: settlement_label(settlement),
               eos: snapshot[:eos]
             })
@@ -334,7 +371,7 @@ defmodule Cybernetic.Workloads.SDLC do
               settlement: settlement
             }
 
-            {:reply, {:ok, report}, %{state | cycle: cycle, seen: seen}}
+            {:reply, {:ok, report}, %{state | cycle: cycle, seen: seen, attempts: attempts}}
 
           {:error, {:drain_timeout, active}} ->
             # The drain rule's loud failure: the cycle does
@@ -353,10 +390,12 @@ defmodule Cybernetic.Workloads.SDLC do
               items_new: length(new_items),
               admitted: admitted,
               denied: denied,
+              dead_lettered: dead_lettered,
               settlement: settlement_label(settlement)
             })
 
-            {:reply, {:error, :drain_timeout}, %{state | cycle: cycle, seen: seen}}
+            {:reply, {:error, :drain_timeout},
+             %{state | cycle: cycle, seen: seen, attempts: attempts}}
         end
 
       {:error, reason} ->
@@ -682,7 +721,7 @@ defmodule Cybernetic.Workloads.SDLC do
     s3 = Supervisor.whereis(state.config.node_id, :s3)
     mix = Improvement.read_params(state.config).kind_mix
 
-    Enum.reduce(items, {0, 0}, fn item, counts ->
+    Enum.reduce(items, {0, 0, state.attempts}, fn item, counts ->
       admit_one(state, s3, item, plan_id, counts, mix)
     end)
   end
@@ -692,7 +731,7 @@ defmodule Cybernetic.Workloads.SDLC do
   # record the outcome either way — the mandate on
   # acceptance (what the node was asked to do, under what
   # limits), the refusal on denial.
-  defp admit_one(state, s3, item, plan_id, {admitted, denied}, mix) do
+  defp admit_one(state, s3, item, plan_id, {admitted, denied, attempts}, mix) do
     config = state.config
 
     :telemetry.execute([:cybernetic, :work, :started], %{count: 1}, %{
@@ -703,7 +742,7 @@ defmodule Cybernetic.Workloads.SDLC do
 
     case build_mandate(config, item, mix) do
       {:ok, mandate} ->
-        dispatch(state, s3, mandate, item, plan_id, {admitted, denied})
+        dispatch(state, s3, mandate, item, plan_id, {admitted, denied, attempts})
 
       {:error, reason} ->
         Log.record(:s1_task_denied, %{
@@ -712,35 +751,102 @@ defmodule Cybernetic.Workloads.SDLC do
           denial: json_safe({:invalid_mandate, reason})
         })
 
-        {admitted, denied + 1}
+        {admitted, denied + 1, attempts}
     end
   end
 
-  defp dispatch(state, s3, mandate, item, plan_id, {admitted, denied}) do
+  defp dispatch(state, s3, mandate, item, plan_id, {admitted, denied, attempts}) do
     config = state.config
-    work = fn -> run_worker(state, mandate, item, plan_id) end
 
-    case ChildS3.admit(s3, work, mandate.kind) do
-      {:ok, _task} ->
-        Log.record(:s1_task_accepted, %{
-          node_id: config.node_id,
-          item_id: json_safe(item[:id]),
-          kind: mandate.kind,
-          mandate: Mandate.to_audit(mandate)
-        })
+    if mandate.kind == :coder and SeenSet.at_cap?(attempts, item) do
+      refuse_dead_lettered(config, mandate, item, {admitted, denied, attempts})
+    else
+      work = fn -> run_worker(state, mandate, item, plan_id) end
 
-        {admitted + 1, denied}
+      case ChildS3.admit(s3, work, mandate.kind) do
+        {:ok, _task} ->
+          attempts = record_acceptance(config, attempts, item, mandate)
 
-      denial ->
-        Log.record(:s1_task_denied, %{
-          node_id: config.node_id,
-          item_id: json_safe(item[:id]),
-          kind: mandate.kind,
-          denial: json_safe(denial)
-        })
+          Log.record(:s1_task_accepted, %{
+            node_id: config.node_id,
+            item_id: json_safe(item[:id]),
+            item_version: SeenSet.version(item),
+            kind: mandate.kind,
+            mandate: Mandate.to_audit(mandate)
+          })
 
-        {admitted, denied + 1}
+          {admitted + 1, denied, attempts}
+
+        denial ->
+          Log.record(:s1_task_denied, %{
+            node_id: config.node_id,
+            item_id: json_safe(item[:id]),
+            kind: mandate.kind,
+            denial: json_safe(denial)
+          })
+
+          {admitted, denied + 1, attempts}
+      end
     end
+  end
+
+  # The per-item attempt cap's refusal (SeenSet): the
+  # item version has spent its accepted coder attempts
+  # without reaching a gate verdict. The refusal is
+  # recorded as a dead-lettering — the item is
+  # quarantined for a human, listed on the cycle record
+  # and the fleet verdict — alongside the standard denial
+  # record, and the item is never offered to the valve.
+  defp refuse_dead_lettered(config, mandate, item, {admitted, denied, attempts}) do
+    attempts = SeenSet.record_dead_letter(attempts, item)
+
+    Log.record(:s1_item_dead_lettered, %{
+      node_id: config.node_id,
+      item_id: SeenSet.key(item),
+      item_version: SeenSet.version(item),
+      kind: mandate.kind,
+      attempts: SeenSet.max_coder_attempts()
+    })
+
+    Log.record(:s1_task_denied, %{
+      node_id: config.node_id,
+      item_id: json_safe(item[:id]),
+      kind: mandate.kind,
+      denial: json_safe({:error, :dead_lettered})
+    })
+
+    {admitted, denied + 1, attempts}
+  end
+
+  # Acceptance accounting for the persistent set: the
+  # acceptance joins the item version's history, and a
+  # coder acceptance of a version already attempted is
+  # recorded as what it is — a duplicate, the
+  # data-quality signal the ladder's distinct-item
+  # accounting answers (the acceptance itself stands;
+  # it is the counting that changes).
+  defp record_acceptance(config, attempts, item, mandate) do
+    {attempts, attempt} = SeenSet.record_acceptance(attempts, item, mandate.kind)
+
+    if mandate.kind == :coder and attempt > 1 do
+      Log.record(:s1_duplicate_acceptance, %{
+        node_id: config.node_id,
+        item_id: SeenSet.key(item),
+        item_version: SeenSet.version(item),
+        attempt: attempt
+      })
+    end
+
+    attempts
+  end
+
+  # Best-effort, like every belief write in the work
+  # path: a store that refuses the set leaves the cycle's
+  # outcome untouched — the audit log already holds the
+  # record the set is derived from.
+  defp persist_attempts(config, attempts) do
+    _ = SeenSet.persist(config, attempts)
+    :ok
   end
 
   # The worker-kind registry for this node: the built-in
@@ -872,6 +978,7 @@ defmodule Cybernetic.Workloads.SDLC do
     Log.record(:s1_patch_gated, %{
       node_id: state.config.node_id,
       item_id: json_safe(mandate.item_id),
+      item_version: SeenSet.version(item),
       status: evidence.status,
       gates: Map.new(evidence.gates, fn {gate, result} -> {gate, result.verdict} end),
       files_changed: evidence.files_changed
