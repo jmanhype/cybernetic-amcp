@@ -294,16 +294,27 @@ def check_producing(rows: list[dict[str, Any]], producing_repos: list[str]) -> d
     counts: dict[str, Any] = {}
     missing: list[str] = []
     notes: list[str] = []
-    any_offered = False
+    any_expected = False
     for repo in producing_repos:
         node_id = node_id_for(repo)
         accepted = rows_for_node(rows, "s1_task_accepted", node_id)
         gated = rows_for_node(rows, "s1_patch_gated", node_id)
         statuses = Counter(str(payload(row).get("status")) for row in gated)
         offered = items_offered(rows, node_id)
+        # Only coder work gates a patch.  A node whose offered
+        # mix held no coder items -- reviewer / tester / tool /
+        # triage only -- has nothing that could gate, the same
+        # work-mix property the drained-queue treatment handles
+        # one level up (live proof: run 48398139371, where the
+        # sandbox node's five acceptances were tool/tester/
+        # reviewer and the leg failed a healthy run).
+        coder_accepted = sum(
+            1 for row in accepted if payload(row).get("kind") == "coder"
+        )
         counts[node_id] = {
             "items_offered": offered,
             "s1_task_accepted": len(accepted),
+            "coder_accepted": coder_accepted,
             "s1_patch_gated": len(gated),
             "gate_statuses": dict(statuses),
         }
@@ -314,14 +325,26 @@ def check_producing(rows: list[dict[str, Any]], producing_repos: list[str]) -> d
                 "its producing legs are not expected."
             )
             continue
-        any_offered = True
         if not accepted:
+            # Offered work and accepted none of it: a real
+            # failure, whatever the mix would have been.
+            any_expected = True
             missing.append(f"s1_task_accepted for node {node_id} (repo {repo})")
+            missing.append(f"s1_patch_gated for node {node_id} (repo {repo})")
+            continue
+        if coder_accepted == 0:
+            notes.append(
+                f"node {node_id} (repo {repo}) accepted no coder work "
+                "this run; only coder work gates a patch, so its "
+                "s1_patch_gated leg is not expected."
+            )
+            continue
+        any_expected = True
         if not gated:
             missing.append(f"s1_patch_gated for node {node_id} (repo {repo})")
-    if not any_offered:
+    if not any_expected:
         notes.append(
-            "No producing node was offered work this run; leg not expected."
+            "No producing node had coder work to gate this run; leg not expected."
         )
     return leg(
         "producing_core",
@@ -329,7 +352,7 @@ def check_producing(rows: list[dict[str, Any]], producing_repos: list[str]) -> d
         ["s1_task_accepted per producing node", "s1_patch_gated per producing node"],
         counts,
         missing,
-        expected=any_offered,
+        expected=any_expected,
         notes=notes,
     )
 
@@ -391,15 +414,24 @@ def check_tool_gate(rows: list[dict[str, Any]], tool_repos: list[str]) -> dict[s
     counts: dict[str, Any] = {}
     missing: list[str] = []
     notes: list[str] = []
-    any_offered = False
+    any_expected = False
     for repo in tool_repos:
         node_id = node_id_for(repo)
         invocations = rows_for_node(rows, "tool_invocation", node_id)
         calls = rows_for_node(rows, "s1_tool_call", node_id)
         acquisitions = rows_for_node(rows, "tool_acquisition", node_id)
         offered = items_offered(rows, node_id)
+        # Tool records ride on tool-kind work only; a node
+        # whose offered mix held no tool items has nothing
+        # that could invoke -- the same work-mix property
+        # check_producing handles for coder work.
+        accepted = rows_for_node(rows, "s1_task_accepted", node_id)
+        tool_accepted = sum(
+            1 for row in accepted if payload(row).get("kind") == "tool"
+        )
         counts[node_id] = {
             "items_offered": offered,
+            "tool_accepted": tool_accepted,
             "tool_invocation": len(invocations),
             "s1_tool_call": len(calls),
             "tool_acquisition": len(acquisitions),
@@ -412,16 +444,44 @@ def check_tool_gate(rows: list[dict[str, Any]], tool_repos: list[str]) -> dict[s
                 "are not expected."
             )
             continue
-        any_offered = True
+        if not accepted:
+            # Offered work and accepted none of it: a real
+            # failure, whatever the mix would have been.
+            any_expected = True
+            missing.append(f"tool_invocation for node {node_id} (repo {repo})")
+            missing.append(f"s1_tool_call for node {node_id} (repo {repo})")
+            missing.append(f"tool_acquisition for node {node_id} (repo {repo})")
+            continue
+        if tool_accepted == 0:
+            tool_records = len(invocations) + len(calls) + len(acquisitions)
+            if tool_records > 0:
+                # Tool records exist without a tool acceptance
+                # in the excerpt the checker can see: judge the
+                # full expectation -- a partial tool record is a
+                # real failure, not a mix artifact.
+                any_expected = True
+                if not invocations:
+                    missing.append(f"tool_invocation for node {node_id} (repo {repo})")
+                if not calls:
+                    missing.append(f"s1_tool_call for node {node_id} (repo {repo})")
+                if not acquisitions:
+                    missing.append(f"tool_acquisition for node {node_id} (repo {repo})")
+                continue
+            notes.append(
+                f"node {node_id} (repo {repo}) accepted no tool work "
+                "this run; its tool legs are not expected."
+            )
+            continue
+        any_expected = True
         if not invocations:
             missing.append(f"tool_invocation for node {node_id} (repo {repo})")
         if not calls:
             missing.append(f"s1_tool_call for node {node_id} (repo {repo})")
         if not acquisitions:
             missing.append(f"tool_acquisition for node {node_id} (repo {repo})")
-    if not any_offered:
+    if not any_expected:
         notes.append(
-            "No tool-granted node was offered work this run; leg not expected."
+            "No tool-granted node had tool work this run; leg not expected."
         )
     return leg(
         "tool_gate",
@@ -433,7 +493,7 @@ def check_tool_gate(rows: list[dict[str, Any]], tool_repos: list[str]) -> dict[s
         ],
         counts,
         missing,
-        expected=any_offered,
+        expected=any_expected,
         notes=notes,
     )
 

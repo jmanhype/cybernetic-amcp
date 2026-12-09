@@ -188,6 +188,77 @@ class EventRunVerdictTest(unittest.TestCase):
         self.assertEqual(leg_by_name(summary, "dedupe_integrity")["status"], "missing")
 
 
+class ProducingMixTest(unittest.TestCase):
+    """producing_core / tool_gate work-mix treatment.
+
+    Only coder work gates a patch and only tool work invokes;
+    a node whose accepted mix held neither must not fail the
+    run (live proof: run 48398139371), while coder work that
+    gated nothing still fails loudly.
+    """
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def _run(self, rows: list[dict]) -> tuple[int, dict]:
+        audit = write_audit(self.dir, rows)
+        return run_checker(
+            audit,
+            "--fleet-repos",
+            "jmanhype/amcp-s1-proof-sandbox",
+            "--producing-repos",
+            "jmanhype/amcp-s1-proof-sandbox",
+            "--tool-acquisition-repos",
+            "jmanhype/amcp-s1-proof-sandbox",
+        )
+
+    def _cycle(self, seq: int, items_new: int) -> dict:
+        return row(
+            seq,
+            "sdlc_cycle",
+            node_id="sdlc/amcp-s1-proof-sandbox",
+            items_new=items_new,
+        )
+
+    def _accepted(self, seq: int, kind: str) -> dict:
+        return row(
+            seq,
+            "s1_task_accepted",
+            node_id="sdlc/amcp-s1-proof-sandbox",
+            item_id="issue-5",
+            item_version="v1",
+            kind=kind,
+        )
+
+    def test_non_coder_mix_does_not_fail(self) -> None:
+        code, summary = self._run(
+            [self._cycle(1, 2), self._accepted(2, "reviewer"), self._accepted(3, "tool"),
+             row(4, "tool_invocation", node_id="sdlc/amcp-s1-proof-sandbox"),
+             row(5, "s1_tool_call", node_id="sdlc/amcp-s1-proof-sandbox"),
+             row(6, "tool_acquisition", node_id="sdlc/amcp-s1-proof-sandbox")]
+        )
+        self.assertEqual(code, 0, summary)
+        entry = leg_by_name(summary, "producing_core")
+        self.assertEqual(entry["status"], "not_expected")
+        self.assertEqual(entry["counts"]["sdlc/amcp-s1-proof-sandbox"]["coder_accepted"], 0)
+
+    def test_coder_work_without_a_gate_still_fails(self) -> None:
+        code, summary = self._run(
+            [self._cycle(1, 1), self._accepted(2, "coder")]
+        )
+        self.assertEqual(code, 1)
+        self.assertEqual(leg_by_name(summary, "producing_core")["status"], "missing")
+
+    def test_offered_but_nothing_accepted_still_fails(self) -> None:
+        code, summary = self._run([self._cycle(1, 3)])
+        self.assertEqual(code, 1)
+        self.assertEqual(leg_by_name(summary, "producing_core")["status"], "missing")
+
+
 class ProjectionsTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
