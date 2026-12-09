@@ -59,6 +59,16 @@ defmodule Cybernetic.VSM.Node.Fleet do
   evidence paths, and `SDLC_FLEET_INTERVAL_MS` overrides
   the cadence. The shipped default is an empty fleet: the
   scheduler boots and idles.
+
+  Fleet proactivity (Phase 1, spec
+  `docs/PROACTIVITY-SPEC.md`): a run may additionally
+  carry a **boot op** — `:boot_trigger` (one GitHub event
+  to run through `Cybernetic.Workloads.SDLC.Intake`) or
+  `:boot_control` (`{:stop, ref}` / `{:lift, ref}`, the
+  §9.3 global stop) — executed once the audit log and the
+  continuity restore are up. While a stop stands in the
+  record, passes admit nothing on any path; the pass
+  record itself still lands.
   """
 
   use GenServer
@@ -72,6 +82,7 @@ defmodule Cybernetic.VSM.Node.Fleet do
   alias Cybernetic.VSM.Node.Supervisor, as: NodeSupervisor
   alias Cybernetic.Workloads.SDLC
   alias Cybernetic.Workloads.SDLC.GitHubFeed
+  alias Cybernetic.Workloads.SDLC.Intake
 
   @default_interval_ms 60_000
   # A pass waits for every node's cycle under one shared
@@ -132,7 +143,30 @@ defmodule Cybernetic.VSM.Node.Fleet do
     interval_ms =
       Keyword.get(opts, :interval_ms) || Keyword.get(env, :interval_ms, @default_interval_ms)
 
-    state = %{entries: entries, interval_ms: interval_ms, pass_running: false}
+    # Fleet proactivity (Phase 1): a run may be woken by a
+    # single event (boot trigger) or carry a control op
+    # (stop / lift) from Jay. Both arrive via opts or the
+    # fleet's app env (runtime.exs fills them from the
+    # workflow's env) and are executed as a boot op once
+    # the audit log and the continuity restore are up —
+    # the log boots after the fleet in the tree, and the
+    # restore after the log.
+    {boot_op, boot_op_kind} = boot_op(opts, env)
+
+    state = %{
+      entries: entries,
+      interval_ms: interval_ms,
+      pass_running: false,
+      stopped: :unknown,
+      boot_op: boot_op,
+      boot_op_kind: boot_op_kind,
+      boot_op_attempts: 0,
+      boot_started_at: DateTime.utc_now() |> DateTime.to_iso8601()
+    }
+
+    if state.boot_op != nil do
+      Process.send_after(self(), :boot_op, 250)
+    end
 
     if is_integer(interval_ms) and entries != [] do
       Process.send_after(self(), :tick, interval_ms)
@@ -181,6 +215,23 @@ defmodule Cybernetic.VSM.Node.Fleet do
     {:noreply, %{state | pass_running: false}}
   end
 
+  # The boot op (proactivity Phase 1): executed once the
+  # audit log answers and — when continuity is configured
+  # — this boot's restore has recorded itself. Until then
+  # it retries on a short fuse; after two minutes it
+  # proceeds regardless and the record shows what it found.
+  def handle_info(:boot_op, %{boot_op: nil} = state), do: {:noreply, state}
+
+  def handle_info(:boot_op, state) do
+    if boot_ready?(state) or state.boot_op_attempts >= 240 do
+      state = execute_boot_op(state)
+      {:noreply, %{state | boot_op: nil}}
+    else
+      Process.send_after(self(), :boot_op, 500)
+      {:noreply, %{state | boot_op_attempts: state.boot_op_attempts + 1}}
+    end
+  end
+
   def handle_info({:cycle_done, _node_id, _result}, state) do
     # A cycle launched by a synchronous pass that already
     # timed out waiting for it: its outcome is in the
@@ -195,6 +246,41 @@ defmodule Cybernetic.VSM.Node.Fleet do
   # ------------------------------------------------------------------
 
   defp do_pass(state) do
+    state = resolve_stopped(state)
+
+    if state.stopped == true do
+      # The global stop (§9.3): a stop halts every stream.
+      # No node is cycled; the pass record still lands and
+      # the continuity snapshot still carries — the stop
+      # itself loses no record.
+      beliefs_snapshot = snapshot_beliefs()
+
+      report = %{
+        spawned: [],
+        already_live: [],
+        spawn_errors: %{},
+        cycles: %{},
+        interventions: 0,
+        global_stop: true
+      }
+
+      Log.record(:fleet_pass, %{
+        spawned: [],
+        already_live: [],
+        cycles_ok: 0,
+        cycles_error: 0,
+        interventions: 0,
+        beliefs_snapshot: beliefs_snapshot,
+        global_stop: true
+      })
+
+      {report, state}
+    else
+      do_live_pass(state)
+    end
+  end
+
+  defp do_live_pass(state) do
     {spawned, already_live, spawn_errors} = ensure_spawned(state.entries)
     cycles = run_cycles(state.entries)
     interventions = evaluate_interventions()
@@ -218,6 +304,112 @@ defmodule Cybernetic.VSM.Node.Fleet do
     })
 
     {report, state}
+  end
+
+  # ------------------------------------------------------------------
+  # Boot ops and the global stop (proactivity Phase 1)
+  # ------------------------------------------------------------------
+
+  # A control op outranks a trigger when a run somehow
+  # carries both: the stop is Jay speaking, the trigger is
+  # the world knocking.
+  defp boot_op(opts, env) do
+    boot_control = Keyword.get(opts, :boot_control) || Keyword.get(env, :boot_control)
+    boot_trigger = Keyword.get(opts, :boot_trigger) || Keyword.get(env, :boot_trigger)
+
+    cond do
+      boot_control != nil -> {boot_control, :control}
+      boot_trigger != nil -> {boot_trigger, :trigger}
+      true -> {nil, nil}
+    end
+  end
+
+  defp boot_ready?(state) do
+    Process.whereis(Log) != nil and
+      (not Application.get_env(:cybernetic, :continuity_restore, false) or
+         continuity_done?(state.boot_started_at))
+  end
+
+  defp continuity_done?(since) do
+    Log.entries_between()
+    |> Enum.any?(fn entry ->
+      entry["type"] in ["belief_state_restored", "belief_state_restore_failed"] and
+        entry["ts"] >= since
+    end)
+  end
+
+  defp execute_boot_op(%{boot_op_kind: :control, boot_op: {:stop, instruction_ref}} = state) do
+    Log.record(:fleet_global_stop, %{instruction_ref: instruction_ref, source: "fleet_control"})
+    %{state | stopped: true}
+  end
+
+  defp execute_boot_op(%{boot_op_kind: :control, boot_op: {:lift, instruction_ref}} = state) do
+    Log.record(:fleet_global_stop_lifted, %{
+      instruction_ref: instruction_ref,
+      scope: "fleet",
+      source: "fleet_control"
+    })
+
+    %{state | stopped: false}
+  end
+
+  defp execute_boot_op(%{boot_op_kind: :trigger, boot_op: trigger_spec} = state) do
+    run_boot_intake(trigger_spec, state)
+    state
+  end
+
+  # Intake for the one event that woke the run. Every
+  # failure lands as an `unavailable` completion record
+  # (§10's infrastructure class) rather than a crashed
+  # fleet: the workflow is waiting on this record, and a
+  # crash-restart would only re-run the same failure.
+  defp run_boot_intake(trigger_spec, state) do
+    case Intake.trigger_from_event(trigger_spec.event_name, trigger_spec.payload) do
+      {:ok, trigger} ->
+        {:ok, disposition} = Intake.process_trigger(trigger, intake_context(state))
+
+        Log.record(:fleet_intake_complete, %{
+          trigger_id: trigger.identity,
+          disposition: disposition.disposition
+        })
+
+      {:error, reason} ->
+        Log.record(:fleet_intake_complete, %{
+          disposition: "unavailable",
+          reason: inspect(reason)
+        })
+    end
+  rescue
+    e ->
+      Log.record(:fleet_intake_complete, %{
+        disposition: "unavailable",
+        reason: Exception.message(e)
+      })
+  catch
+    :exit, reason ->
+      Log.record(:fleet_intake_complete, %{
+        disposition: "unavailable",
+        reason: inspect(reason)
+      })
+  end
+
+  defp execute_boot_op(state), do: state
+
+  # The intake context for this fleet's entries (see
+  # `Intake.context_for/1`); every Category defaults to
+  # observe.
+  defp intake_context(state), do: Intake.context_for(state.entries)
+
+  # Stop state is derived from the audit record on every
+  # pass (the log boots after the fleet, and a stop or
+  # lift may be recorded by another hand between passes;
+  # the record is canonical).
+  defp resolve_stopped(state) do
+    if Process.whereis(Log) == nil do
+      state
+    else
+      %{state | stopped: Intake.stopped?()}
+    end
   end
 
   # Step 5: the belief store's cross-restart carry — the

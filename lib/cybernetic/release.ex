@@ -87,6 +87,86 @@ defmodule Cybernetic.Release do
   end
 
   @doc """
+  Wait for the fleet's boot intake to complete and report
+  what it decided — the event-run entry point of fleet
+  proactivity (Phase 1): an event-woken run does intake
+  for the one event that woke it, then the workflow reads
+  the verdict from the audit record. Returns the
+  `:fleet_intake_complete` payload, or an error when the
+  fleet never completes intake within `:wait_timeout_ms`
+  (default 180 s).
+  """
+  @spec fleet_intake(keyword()) ::
+          {:ok, map()} | {:error, :fleet_not_running | :intake_timeout}
+  def fleet_intake(opts \\ []) do
+    wait_timeout_ms = Keyword.get(opts, :wait_timeout_ms, 180_000)
+
+    if wait_for_fleet(wait_timeout_ms) == :ok do
+      deadline = System.monotonic_time(:millisecond) + wait_timeout_ms
+      await_intake(deadline)
+    else
+      {:error, :fleet_not_running}
+    end
+  end
+
+  defp await_intake(deadline) do
+    complete =
+      Cybernetic.Audit.Log.entries_between()
+      |> Enum.filter(&(&1["type"] == "fleet_intake_complete"))
+      |> List.last()
+
+    cond do
+      complete != nil ->
+        {:ok, complete["payload"]}
+
+      System.monotonic_time(:millisecond) >= deadline ->
+        {:error, :intake_timeout}
+
+      true ->
+        Process.sleep(2_000)
+        await_intake(deadline)
+    end
+  end
+
+  @doc """
+  Record Jay's global stop (§9.3) against the running
+  fleet: `bin/cybernetic rpc
+  "Cybernetic.Release.fleet_stop(~s(REF))"`. The stop is
+  a record, not a side file — it persists across run
+  boundaries in the carried audit record and halts every
+  stream until `fleet_stop_lift/1` is recorded.
+  """
+  @spec fleet_stop(binary()) :: :ok | {:error, :audit_log_not_running}
+  def fleet_stop(instruction_ref) when is_binary(instruction_ref) do
+    record_control(:fleet_global_stop, %{instruction_ref: instruction_ref, source: "release"})
+  end
+
+  @doc """
+  Record the lifting of a global stop (§9.3):
+  `bin/cybernetic rpc
+  "Cybernetic.Release.fleet_stop_lift(~s(REF))"`. The
+  lift names the instruction that ends the stop; a lift
+  with no standing stop is recorded and changes nothing.
+  """
+  @spec fleet_stop_lift(binary()) :: :ok | {:error, :audit_log_not_running}
+  def fleet_stop_lift(instruction_ref) when is_binary(instruction_ref) do
+    record_control(:fleet_global_stop_lifted, %{
+      instruction_ref: instruction_ref,
+      scope: "fleet",
+      source: "release"
+    })
+  end
+
+  defp record_control(type, payload) do
+    if Process.whereis(Cybernetic.Audit.Log) == nil do
+      {:error, :audit_log_not_running}
+    else
+      Cybernetic.Audit.Log.record(type, payload)
+      :ok
+    end
+  end
+
+  @doc """
   Rollback the last migration.
   """
   def rollback(repo, version) do

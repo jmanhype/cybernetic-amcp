@@ -29,6 +29,16 @@ left nothing gated still fails loudly.  The distinction is drawn from
 the run's record alone, never from configuration, so an empty queue
 stops crying wolf without muting a node that dropped work it was
 handed.
+
+Proactivity (Phase 1): a run is one of two kinds.  A `pass` run is
+the backstop cadence.  An `event` run (--run-kind event) was woken by
+one GitHub event and exists to do intake for it: the pass-shaped legs
+render not_expected, and three proactivity legs grade the intake
+itself -- disposition_completeness (exactly one disposition per
+received trigger), dedupe_integrity (no second decision per trigger
+identity; the shared attempt cap holds), and observe_integrity
+(Phase 1 admits nothing).  The three legs also grade pass runs,
+whose discovery road records dispositions too.
 """
 
 from __future__ import annotations
@@ -485,6 +495,156 @@ def check_bus(
     )
 
 
+def check_dispositions(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Disposition completeness (proactivity spec section 10.3).
+
+    Every Trigger the run received must carry exactly one
+    disposition from the closed set -- filtered outcomes
+    included; there is no silent drop in intake.  A
+    disposition with no matching receipt is just as much a
+    failure: the record would be claiming a decision about
+    an event it never saw.
+    """
+    received = rows_of_type(rows, "fleet_trigger_received")
+    dispositions = rows_of_type(rows, "fleet_trigger_disposition")
+    received_ids = [payload(row).get("trigger_id") for row in received]
+    disposition_ids = [payload(row).get("trigger_id") for row in dispositions]
+
+    # The pairing is per receipt, not per identity: a
+    # redelivery is itself received (and recorded) and gets
+    # its own disposition -- `duplicate`.  So the invariant
+    # is equal counts plus no orphan dispositions; that a
+    # redelivery resolved to `duplicate` rather than to a
+    # second decision is dedupe_integrity's job.
+    missing: list[str] = []
+    if len(disposition_ids) != len(received_ids):
+        missing.append(
+            f"{len(received_ids)} trigger(s) received but "
+            f"{len(disposition_ids)} disposition(s) recorded; need one per receipt"
+        )
+    for trigger_id in disposition_ids:
+        if trigger_id not in received_ids:
+            missing.append(f"disposition recorded for unreceived trigger {trigger_id}")
+
+    counts = {
+        "fleet_trigger_received": len(received),
+        "fleet_trigger_disposition": len(dispositions),
+        "would_accept": sum(
+            1 for row in dispositions if payload(row).get("disposition") == "would_accept"
+        ),
+        "duplicate": sum(
+            1 for row in dispositions if payload(row).get("disposition") == "duplicate"
+        ),
+    }
+    return leg(
+        "disposition_completeness",
+        "fleet proactivity spec 10.3 (fleet_trigger_received / fleet_trigger_disposition)",
+        ["exactly one fleet_trigger_disposition per fleet_trigger_received"],
+        counts,
+        missing,
+    )
+
+
+def check_dedupe(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Dedupe integrity (proactivity spec sections 3.2, 7.2).
+
+    Two invariants, both read off this run's rows:
+
+    - a trigger identity carries at most one non-duplicate
+      disposition -- a redelivery must resolve to
+      `duplicate`, never to a second decision;
+    - no (node, item, version) exceeds the shared attempt
+      cap of 3 acceptances across the event and backstop
+      paths combined.
+    """
+    non_duplicate: Counter = Counter()
+    for row in rows_of_type(rows, "fleet_trigger_disposition"):
+        entry = payload(row)
+        if entry.get("disposition") != "duplicate":
+            non_duplicate[entry.get("trigger_id")] += 1
+
+    missing: list[str] = []
+    for trigger_id, count in non_duplicate.items():
+        if count > 1:
+            missing.append(
+                f"trigger {trigger_id} has {count} non-duplicate dispositions"
+            )
+
+    accepted: Counter = Counter()
+    for row in rows_of_type(rows, "s1_task_accepted"):
+        entry = payload(row)
+        accepted[(entry.get("node_id"), entry.get("item_id"), entry.get("item_version"))] += 1
+    for (node_id, item_id, version), count in accepted.items():
+        if count > 3:
+            missing.append(
+                f"item {item_id} version {version} on node {node_id} accepted "
+                f"{count} times (shared attempt cap is 3)"
+            )
+
+    return leg(
+        "dedupe_integrity",
+        "fleet proactivity spec 3.2 / 7.2 (fleet_trigger_disposition, s1_task_accepted)",
+        [
+            "at most one non-duplicate disposition per trigger identity",
+            "at most 3 s1_task_accepted per (node, item, version)",
+        ],
+        {
+            "non_duplicate_dispositions": sum(non_duplicate.values()),
+            "accepted_item_versions": len(accepted),
+            "max_acceptances_per_item_version": max(accepted.values(), default=0),
+        },
+        missing,
+    )
+
+
+def check_observe(rows: list[dict[str, Any]], run_kind: str) -> dict[str, Any]:
+    """Observe integrity (proactivity spec section 11, Phase 1).
+
+    Phase 1 admits nothing.  An `accepted` disposition is
+    only ever legitimate for a Category whose accept mode
+    is `auto` -- and no Category is `auto` in Phase 1, so
+    any acceptance fails here twice over.  On an event run
+    the sharper invariant holds: the run exists to record
+    decisions, so any `s1_task_accepted` row at all is a
+    breach.
+    """
+    missing: list[str] = []
+    accepted_dispositions = 0
+    for row in rows_of_type(rows, "fleet_trigger_disposition"):
+        entry = payload(row)
+        if entry.get("disposition") == "accepted":
+            accepted_dispositions += 1
+            if entry.get("accept_mode") != "auto":
+                missing.append(
+                    f"trigger {entry.get('trigger_id')} accepted with "
+                    f"accept_mode {entry.get('accept_mode')!r} (only 'auto' may accept)"
+                )
+    accepted_rows = len(rows_of_type(rows, "s1_task_accepted"))
+    if run_kind == "event" and accepted_rows:
+        missing.append(
+            f"event run recorded {accepted_rows} s1_task_accepted row(s); "
+            "observe mode admits nothing"
+        )
+    return leg(
+        "observe_integrity",
+        "fleet proactivity spec 11 Phase 1 (fleet_trigger_disposition, s1_task_accepted)",
+        [
+            "no accepted disposition without accept_mode 'auto'",
+            "no s1_task_accepted rows on an event run",
+        ],
+        {
+            "accepted_dispositions": accepted_dispositions,
+            "s1_task_accepted": accepted_rows,
+            "run_kind": run_kind,
+        },
+        missing,
+    )
+
+
+def not_expected_leg(name: str, source: str, looked_for: list[str], note: str) -> dict[str, Any]:
+    return leg(name, source, looked_for, {}, [], expected=False, notes=[note])
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Fail a fleet run when a configured leg left no record."
@@ -520,6 +680,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="Whether EMBEDDINGS_API_KEY was set for the run (value is never read)",
     )
     parser.add_argument("--min-fleet-passes", type=int, default=1)
+    parser.add_argument(
+        "--run-kind",
+        choices=["pass", "event"],
+        default="pass",
+        help=(
+            "What kind of run produced the record: 'pass' (the backstop "
+            "cadence; the default) or 'event' (woken by one GitHub event "
+            "for intake only -- pass-shaped legs are then not_expected "
+            "and observe integrity requires zero admissions)"
+        ),
+    )
     parser.add_argument(
         "--min-seq",
         type=int,
@@ -598,36 +769,91 @@ def main(argv: Iterable[str] | None = None) -> int:
                 [],
             )
         )
-        legs.extend(
-            [
-                check_fleet_passes(graded, args.min_fleet_passes),
-                check_node_cycles(graded, fleet_repos),
-                check_embeddings(
-                    graded,
-                    provider=args.embeddings_provider,
-                    model=args.embeddings_model,
-                    dimensions=dimensions,
-                    api_key_present=args.embeddings_api_key_present,
-                ),
-                check_producing(graded, producing_repos),
-                check_dead_letter(graded, fleet_repos),
-                check_tool_gate(graded, tool_repos),
-                check_bus(
-                    graded,
-                    logs_text,
-                    node_bus=args.node_bus,
-                    fleet_repos=fleet_repos,
-                    require_items=args.require_bus_items,
-                    bus_item_repos=bus_item_repos,
-                ),
-            ]
-        )
+        if args.run_kind == "event":
+            note = (
+                "Event run (--run-kind event): the run exists to do "
+                "intake for the one event that woke it; pass-shaped "
+                "legs are not expected."
+            )
+            legs.extend(
+                [
+                    not_expected_leg(
+                        "fleet_passes",
+                        "fleet.yml pass wait (--min-fleet-passes)",
+                        ["fleet_pass"],
+                        note,
+                    ),
+                    not_expected_leg(
+                        "node_cycles",
+                        "SDLC_FLEET_REPOS",
+                        ["sdlc_cycle per configured fleet node"],
+                        note,
+                    ),
+                    not_expected_leg(
+                        "embeddings_status",
+                        "EMBEDDINGS_PROVIDER / EMBEDDINGS_MODEL / EMBEDDINGS_DIMENSIONS",
+                        ["embeddings_status matching every sdlc_cycle (node_id, cycle)"],
+                        note,
+                    ),
+                    not_expected_leg(
+                        "producing_core",
+                        "SDLC_FLEET_PRODUCING_REPOS",
+                        ["s1_task_accepted per producing node", "s1_patch_gated per producing node"],
+                        note,
+                    ),
+                    check_dead_letter(graded, fleet_repos),
+                    not_expected_leg(
+                        "tool_gate",
+                        "SDLC_FLEET_TOOL_ACQUISITION_REPOS",
+                        ["tool_invocation per granted node"],
+                        note,
+                    ),
+                    not_expected_leg(
+                        "node_bus",
+                        "SDLC_NODE_BUS=amqp (+ fleet-logs.txt for consumer startup)",
+                        ["Node bus consumer startup line per fleet node (fleet-logs.txt)"],
+                        note,
+                    ),
+                    check_dispositions(graded),
+                    check_dedupe(graded),
+                    check_observe(graded, args.run_kind),
+                ]
+            )
+        else:
+            legs.extend(
+                [
+                    check_fleet_passes(graded, args.min_fleet_passes),
+                    check_node_cycles(graded, fleet_repos),
+                    check_embeddings(
+                        graded,
+                        provider=args.embeddings_provider,
+                        model=args.embeddings_model,
+                        dimensions=dimensions,
+                        api_key_present=args.embeddings_api_key_present,
+                    ),
+                    check_producing(graded, producing_repos),
+                    check_dead_letter(graded, fleet_repos),
+                    check_tool_gate(graded, tool_repos),
+                    check_bus(
+                        graded,
+                        logs_text,
+                        node_bus=args.node_bus,
+                        fleet_repos=fleet_repos,
+                        require_items=args.require_bus_items,
+                        bus_item_repos=bus_item_repos,
+                    ),
+                    check_dispositions(graded),
+                    check_dedupe(graded),
+                    check_observe(graded, args.run_kind),
+                ]
+            )
 
     missing = [
         f"{entry['name']}: {item}" for entry in legs for item in entry["missing"]
     ]
     summary = {
         "verdict": "fail" if missing else "pass",
+        "run_kind": args.run_kind,
         "records_total": len(rows),
         "records_this_run": len(graded),
         "records_restored": len(rows) - len(graded),

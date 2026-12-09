@@ -140,28 +140,38 @@ defmodule Cybernetic.Workloads.SDLC.GitHubFeed do
   end
 
   defp map_items(issues) do
-    items =
-      Enum.map(issues, fn issue ->
-        kind = if Map.has_key?(issue, "pull_request"), do: :pr, else: :issue
-        body = issue["body"] || ""
-
-        %{
-          id: "#{kind}-#{issue["number"]}",
-          kind: kind,
-          number: issue["number"],
-          title: issue["title"],
-          body: body,
-          age_days: age_days(issue["created_at"]),
-          version: issue["updated_at"],
-          labels: Enum.map(issue["labels"] || [], & &1["name"])
-        }
-        |> put_diff(body)
-        |> put_hints(body)
-      end)
-
-    {:ok, items}
+    {:ok, Enum.map(issues, &item_from_payload/1)}
   rescue
     _ -> {:error, :malformed_payload}
+  end
+
+  @doc """
+  Map one decoded GitHub issue/PR payload — the shape the
+  list endpoint returns, and the shape an `issues` /
+  `pull_request` webhook event carries under its `issue` /
+  `pull_request` key — to a feed item. Public so event
+  intake (`Cybernetic.Workloads.SDLC.Intake`) builds the
+  very item the pass path would build for the same source:
+  one mapping, one identity, one version.
+  """
+  @spec item_from_payload(map()) :: map()
+  def item_from_payload(issue) do
+    kind = if Map.has_key?(issue, "pull_request"), do: :pr, else: :issue
+    body = issue["body"] || ""
+
+    %{
+      id: "#{kind}-#{issue["number"]}",
+      kind: kind,
+      number: issue["number"],
+      title: issue["title"],
+      body: body,
+      age_days: age_days(issue["created_at"]),
+      version: issue["updated_at"],
+      labels: Enum.map(issue["labels"] || [], & &1["name"]),
+      author: get_in(issue, ["user", "login"])
+    }
+    |> put_diff(body)
+    |> put_hints(body)
   end
 
   defp put_diff(item, body) do

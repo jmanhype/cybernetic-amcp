@@ -192,6 +192,7 @@ defmodule Cybernetic.Workloads.SDLC do
   alias Cybernetic.VSM.Recursive.Supervisor
   alias Cybernetic.Workloads.SDLC.EOS
   alias Cybernetic.Workloads.SDLC.Gates
+  alias Cybernetic.Workloads.SDLC.Intake
   alias Cybernetic.Workloads.SDLC.SeenSet
   alias Cybernetic.Workloads.SDLC.Workers.Coder
   alias Cybernetic.Workloads.SDLC.Workers.Reviewer
@@ -333,6 +334,14 @@ defmodule Cybernetic.Workloads.SDLC do
           |> Enum.reject(&MapSet.member?(state.seen, &1[:id]))
           |> Enum.filter(&SeenSet.offer?(attempts, &1))
 
+        # Fleet proactivity (spec §3.3 transport choice):
+        # this pass is the discovery road for repos whose
+        # events cannot reach the fleet workflow. Record
+        # one intake trigger per newly offered Item version
+        # — ahead of admission, best-effort, and never
+        # allowed to change the cycle's own work.
+        record_discovery_triggers(config, new_items)
+
         settlement = run_forecast_and_settlement(config)
         plan_id = open_plan(config, cycle)
         {admitted, denied, attempts} = admit_items(state, new_items, plan_id)
@@ -408,6 +417,22 @@ defmodule Cybernetic.Workloads.SDLC do
 
         {:reply, {:error, :feed_unavailable}, state}
     end
+  end
+
+  # Fleet proactivity's discovery road (§3.3): the fleet
+  # workflow lives in `jmanhype/cybernetic-amcp`, whose own
+  # events arrive as real triggers; every other fleet repo
+  # is discovered by its backstop passes. The intake stage
+  # dedupes by Item version, so a pass records each version
+  # at most once across the whole carried record.
+  @workflow_repo "jmanhype/cybernetic-amcp"
+
+  defp record_discovery_triggers(%Config{} = config, new_items) do
+    if Map.get(config.target, :repo) != @workflow_repo do
+      Intake.record_discovery(new_items, config)
+    end
+
+    :ok
   end
 
   # The embeddings leg's in-run observability (dogfood
