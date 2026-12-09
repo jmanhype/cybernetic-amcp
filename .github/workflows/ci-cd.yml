@@ -142,14 +142,21 @@ jobs:
       
       - name: Check for sensitive data
         run: |
-          # Check for hardcoded secrets
-          if grep -r "sk-[a-zA-Z0-9]\{32,\}" --exclude-dir=.git .; then
+          # Check for hardcoded secrets. Scan git-tracked files only:
+          # the Trivy step above downloads its binary vulnerability DB
+          # into .cache/trivy, and the previous workspace-wide grep
+          # matched secret-shaped strings inside trivy.db itself,
+          # failing this job on the scanner's own cache (and, via
+          # `needs: [test, security]`, skipping the image build).
+          # Tracked files are the set this check exists to protect;
+          # the pattern and fail-on-match behavior are unchanged.
+          if git grep -H "sk-[a-zA-Z0-9]\{32,\}"; then
             echo "Found potential API keys!"
             exit 1
           fi
           
-          # Check for private keys
-          if find . -name "*.pem" -o -name "*.key" | grep -v test; then
+          # Check for private keys (tracked files only, as above)
+          if git ls-files -- "*.pem" "*.key" | grep -v test; then
             echo "Found potential private keys!"
             exit 1
           fi
