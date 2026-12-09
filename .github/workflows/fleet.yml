@@ -55,11 +55,40 @@ name: Standing Fleet
 # actions/cache, so a run boundary is no longer a memory
 # wipe; the verdict step grades only the current run's
 # records (the restored sequence count is its floor).
+#
+# Proactivity (Phase 1, observe-only; spec ratified
+# 2026-12-09): the workflow also wakes on this repo's own
+# issue and pull-request events. An event run does intake
+# for the one event that woke it — gate, rule assessment,
+# exactly one recorded disposition — and admits nothing:
+# every Category is observe, so a positive assessment is
+# recorded as would_accept and rendered into the run's
+# Digest and would-act artifacts for Jay's batch review.
+# Cross-repo events cannot reach a workflow that lives in
+# this repo, so the sandbox and recastroom nodes are
+# discovered by the backstop passes instead (the §3.3
+# transport choice, recorded as a deviation in the spec's
+# build addendum). The 6-hour cron remains as backstop,
+# unchanged. One concurrency group serializes all of it:
+# two runs never share the carried state at once.
 
 on:
   schedule:
     - cron: "0 */6 * * *"
   workflow_dispatch:
+    inputs:
+      control:
+        description: "Control op: 'stop:<ref>' or 'lift:<ref>' (empty = none)"
+        required: false
+        default: ""
+  issues:
+    types: [opened, edited, reopened]
+  pull_request:
+    types: [opened, edited, reopened, review_requested]
+
+concurrency:
+  group: standing-fleet
+  cancel-in-progress: false
 
 jobs:
   fleet-pass:
@@ -143,6 +172,12 @@ jobs:
       EMBEDDINGS_DIMENSIONS: "768"
       EMBEDDINGS_API_KEY: ${{ secrets.EMBEDDINGS_API_KEY }}
       SDLC_FLEET_INTERVAL_MS: "60000"
+      # Proactivity accept modes (Phase 1): unset in this
+      # workflow on purpose — every Category defaults to
+      # observe and nothing is admitted on any path. The
+      # knob exists for a later, separately authorized
+      # phase; setting it here is a mandate change.
+      SDLC_FLEET_ACCEPT_MODES: ""
       # Per-node AMQP bus (Track E; dogfood gap G3):
       # runtime.exs honors SDLC_NODE_BUS=amqp by opting
       # every fleet node into its bus bindings — each node
@@ -185,6 +220,32 @@ jobs:
       CRAFT_ANYTHING_CLI: /opt/craft/craft-anything-cli
 
     steps:
+      - name: Classify the run (proactivity)
+        # event = woken by one GitHub event, intake only;
+        # pass = the backstop cadence (schedule / dispatch).
+        run: |
+          if [ "${{ github.event_name }}" = "issues" ] || [ "${{ github.event_name }}" = "pull_request" ]; then
+            echo "RUN_KIND=event" >> "$GITHUB_ENV"
+          else
+            echo "RUN_KIND=pass" >> "$GITHUB_ENV"
+          fi
+
+      - name: Stage the event trigger (proactivity)
+        if: github.event_name == 'issues' || github.event_name == 'pull_request'
+        env:
+          TRIGGER_JSON: ${{ toJSON(github.event) }}
+        run: |
+          {
+            echo "FLEET_TRIGGER_EVENT=${{ github.event_name }}"
+            echo "FLEET_TRIGGER_JSON<<FLEET_TRIGGER_EOF"
+            echo "$TRIGGER_JSON"
+            echo "FLEET_TRIGGER_EOF"
+          } >> "$GITHUB_ENV"
+
+      - name: Stage the control instruction (proactivity)
+        if: github.event_name == 'workflow_dispatch' && inputs.control != ''
+        run: echo "FLEET_CONTROL=${{ inputs.control }}" >> "$GITHUB_ENV"
+
       # No GHCR login: the package is public (verified
       # 2026-12-05 — an anonymous pull token is issued and
       # the :main manifest answers 200), and the workflow
@@ -195,6 +256,7 @@ jobs:
         run: docker pull $FLEET_IMAGE
 
       - name: Install the Craft Anything CLI (the coder's study tool)
+        if: env.RUN_KIND != 'event'
         # Pinned to v0.6.0, the release the dev hosts run;
         # the tarball is verified against the release's
         # own SHA256SUMS.txt before extraction. The boot
@@ -323,6 +385,7 @@ jobs:
           sudo chown 1000:1000 $GITHUB_WORKSPACE/fleet-evidence
 
       - name: Check out the sandbox repo (the producing node's tree)
+        if: env.RUN_KIND != 'event'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: jmanhype/amcp-s1-proof-sandbox
@@ -330,6 +393,7 @@ jobs:
           path: fleet-checkouts/amcp-s1-proof-sandbox
 
       - name: Check out recastroom-studio (the graduated node's tree)
+        if: env.RUN_KIND != 'event'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: jmanhype/recastroom-studio
@@ -341,18 +405,25 @@ jobs:
 
       - name: Boot the image with the fleet configured
         run: |
+          mounts="-v $FLEET_PRIV:/app/priv -v $FLEET_EVIDENCE:/fleet/evidence"
+          interval="$SDLC_FLEET_INTERVAL_MS"
+          if [ "$RUN_KIND" != "event" ]; then
+            mounts="$mounts -v $FLEET_CHECKOUTS:/fleet/checkouts:ro -v $FLEET_CRAFT:/opt/craft:ro -v $FLEET_CRAFT/glibc:/lib64:ro"
+          else
+            # An event run is intake-only: the pass timer is
+            # parked (a day) so no backstop pass can run
+            # inside it, and the producing mounts are absent
+            # because no work is admitted to need them.
+            interval="86400000"
+          fi
           docker run -d --name cybernetic-fleet --network host \
-            -v $FLEET_PRIV:/app/priv \
-            -v $FLEET_CHECKOUTS:/fleet/checkouts:ro \
-            -v $FLEET_EVIDENCE:/fleet/evidence \
-            -v $FLEET_CRAFT:/opt/craft:ro \
-            -v $FLEET_CRAFT/glibc:/lib64:ro \
+            $mounts \
             -e CRAFT_ANYTHING_CLI \
             -e RELEASE_DISTRIBUTION=none \
             -e DATABASE_URL -e AMQP_URL -e REDIS_URL \
             -e SECRET_KEY_BASE -e CYBERNETIC_HMAC_SECRET \
             -e JWT_SECRET -e PASSWORD_SALT \
-            -e SDLC_FLEET_REPOS -e SDLC_FLEET_INTERVAL_MS \
+            -e SDLC_FLEET_REPOS -e SDLC_FLEET_INTERVAL_MS="$interval" \
             -e SDLC_FLEET_PRODUCING_REPOS \
             -e SDLC_FLEET_TOOL_ACQUISITION_REPOS \
             -e SDLC_NODE_BUS \
@@ -364,6 +435,8 @@ jobs:
             -e EMBEDDINGS_PATH -e EMBEDDINGS_MODEL \
             -e EMBEDDINGS_DIMENSIONS -e EMBEDDINGS_API_KEY \
             -e GITHUB_TOKEN \
+            -e FLEET_TRIGGER_EVENT -e FLEET_TRIGGER_JSON -e FLEET_CONTROL \
+            -e SDLC_FLEET_ACCEPT_MODES \
             $FLEET_IMAGE
 
       - name: Require /health
@@ -379,6 +452,7 @@ jobs:
           exit 1
 
       - name: Let the fleet run three passes
+        if: env.RUN_KIND != 'event'
         # One pass per interval (60 s) plus cycle time —
         # and a producing cycle runs minutes (LLM calls,
         # test runs, a gated coder task), so the wait is
@@ -406,6 +480,24 @@ jobs:
             sleep 15
           done
           echo "fewer than three new passes recorded in time"
+          docker logs cybernetic-fleet | tail -50
+          exit 1
+
+      - name: Wait for the boot intake (event runs)
+        if: env.RUN_KIND == 'event'
+        # The boot op runs once the audit log and the
+        # continuity restore are up, then records
+        # :fleet_intake_complete with the disposition. Ten
+        # minutes covers a cold boot plus a slow restore;
+        # the intake itself is seconds.
+        run: |
+          for i in $(seq 1 120); do
+            if grep -rq '"fleet_intake_complete"' $FLEET_PRIV 2>/dev/null; then
+              echo "intake completed"; exit 0
+            fi
+            sleep 5
+          done
+          echo "no fleet_intake_complete recorded in time"
           docker logs cybernetic-fleet | tail -50
           exit 1
 
@@ -455,12 +547,45 @@ jobs:
         # carries it either way.
         run: |
           python3 --version
-          python3 fleet-verdict/scripts/fleet_verdict/check_fleet_verdict.py \
+          if [ "$RUN_KIND" = "event" ]; then
+            # Event runs grade the intake, not the passes:
+            # pass-shaped legs render not_expected and
+            # observe integrity requires zero admissions.
+            python3 fleet-verdict/scripts/fleet_verdict/check_fleet_verdict.py \
+              --audit "$FLEET_PRIV" \
+              --logs fleet-logs.txt \
+              --output fleet-verdict.json \
+              --min-fleet-passes 0 \
+              --run-kind event \
+              --min-seq "${RESTORED_SEQ:-0}"
+          else
+            python3 fleet-verdict/scripts/fleet_verdict/check_fleet_verdict.py \
+              --audit "$FLEET_PRIV" \
+              --logs fleet-logs.txt \
+              --output fleet-verdict.json \
+              --min-fleet-passes 3 \
+              --min-seq "${RESTORED_SEQ:-0}"
+          fi
+
+      - name: Render the Digest and the would-act rows (proactivity)
+        # The fleet's only routine voice (spec section 9):
+        # a pure projection of the same record the verdict
+        # just graded. Best-effort -- a rendering failure
+        # must not mask the grade -- but the artifacts ride
+        # the upload either way, and the would-act rows are
+        # the transcription source for Jay's ledger.
+        if: always()
+        run: |
+          python3 fleet-verdict/scripts/fleet_verdict/fleet_digest.py \
             --audit "$FLEET_PRIV" \
-            --logs fleet-logs.txt \
-            --output fleet-verdict.json \
-            --min-fleet-passes 3 \
-            --min-seq "${RESTORED_SEQ:-0}"
+            --min-seq "${RESTORED_SEQ:-0}" \
+            --run-kind "$RUN_KIND" \
+            --run-id "${{ github.run_id }}" \
+            --output fleet-digest.md || true
+          python3 fleet-verdict/scripts/fleet_verdict/fleet_would_acts.py \
+            --audit "$FLEET_PRIV" \
+            --min-seq "${RESTORED_SEQ:-0}" \
+            --output fleet-would-acts.md || true
 
       - name: Upload the audit record
         if: always()
@@ -472,6 +597,8 @@ jobs:
             ${{ env.FLEET_EVIDENCE }}
             fleet-logs.txt
             fleet-verdict.json
+            fleet-digest.md
+            fleet-would-acts.md
           retention-days: 90
 
       - name: Stop the container
