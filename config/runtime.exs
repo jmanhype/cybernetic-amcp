@@ -558,7 +558,80 @@ fleet_config =
     ms -> Keyword.put(fleet_config, :interval_ms, String.to_integer(ms))
   end
 
+# Fleet proactivity (Phase 1): a run may be woken by one
+# GitHub event — the workflow passes the event name in
+# FLEET_TRIGGER_EVENT and the event payload (the
+# github.event JSON) in FLEET_TRIGGER_JSON — or carry
+# Jay's control instruction in FLEET_CONTROL
+# ("stop:<ref>" / "lift:<ref>", §9.3). Either becomes a
+# fleet boot op; neither widens any token scope.
+fleet_trigger =
+  case {System.get_env("FLEET_TRIGGER_EVENT"), System.get_env("FLEET_TRIGGER_JSON")} do
+    {event, json} when is_binary(event) and is_binary(json) ->
+      case Jason.decode(json) do
+        {:ok, payload} -> %{event_name: event, payload: payload}
+        {:error, _reason} -> nil
+      end
+
+    _other ->
+      nil
+  end
+
+fleet_control =
+  case System.get_env("FLEET_CONTROL") do
+    "stop:" <> ref -> {:stop, ref}
+    "lift:" <> ref -> {:lift, ref}
+    _other -> nil
+  end
+
+fleet_config =
+  if fleet_trigger,
+    do: Keyword.put(fleet_config, :boot_trigger, fleet_trigger),
+    else: fleet_config
+
+fleet_config =
+  if fleet_control,
+    do: Keyword.put(fleet_config, :boot_control, fleet_control),
+    else: fleet_config
+
 config :cybernetic, Cybernetic.VSM.Node.Fleet, fleet_config
+
+# SDLC_FLEET_ACCEPT_MODES names per-Category accept modes
+# as "owner/repo#kind=mode" entries (§5.1). Unset, every
+# Category is observe — Phase 1 admits nothing on any
+# path. Kinds and modes are whitelisted; anything else is
+# dropped, never atomized.
+kind_atoms = %{
+  "triage" => :triage,
+  "reviewer" => :reviewer,
+  "tester" => :tester,
+  "coder" => :coder,
+  "tool" => :tool
+}
+
+mode_atoms = %{"observe" => :observe, "auto" => :auto, "off" => :off}
+
+accept_modes =
+  (System.get_env("SDLC_FLEET_ACCEPT_MODES") || "")
+  |> String.split(",", trim: true)
+  |> Enum.flat_map(fn entry ->
+    case String.split(String.trim(entry), ["#", "="]) do
+      [repo, kind, mode] ->
+        with {:ok, kind_atom} <- Map.fetch(kind_atoms, kind),
+             {:ok, mode_atom} <- Map.fetch(mode_atoms, mode) do
+          [{repo, kind_atom, mode_atom}]
+        else
+          :error -> []
+        end
+
+      _other ->
+        []
+    end
+  end)
+
+config :cybernetic, Cybernetic.Workloads.SDLC.Intake,
+  accept_modes: accept_modes,
+  producing_repos: producing_repos
 
 # Pedram-route step 5 (continuity): when a fleet is
 # configured, the belief store restores its cross-run
