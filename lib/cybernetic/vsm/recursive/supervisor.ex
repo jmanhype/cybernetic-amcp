@@ -583,7 +583,8 @@ defmodule Cybernetic.VSM.Recursive.Supervisor do
   and means the new bounds are IN FORCE (pushed to the
   child's S3 and acked before the reply). Refusal returns
   `{:error, :amendment_refused, reason}` with reason
-  `:exceeds_ceiling | :below_current_usage | :invalid_bounds`
+  `:exceeds_ceiling | :below_current_usage | :invalid_bounds |
+  :below_rate_limit_floor`
   and the envelope unchanged. A child that is terminating (or
   already terminated) answers `{:error, :child_terminating}`;
   an unknown child answers `{:error, :not_found}`. The
@@ -635,8 +636,8 @@ defmodule Cybernetic.VSM.Recursive.Supervisor do
   ceiling (a grant with no ceiling field has zero room, so
   every widening ask from a legacy child is refused this
   way), plus the amendment path's own `:exceeds_ceiling`,
-  `:below_current_usage` and `:invalid_bounds` — and the
-  envelope is unchanged. A terminating child answers
+  `:below_current_usage`, `:invalid_bounds` and
+  `:below_rate_limit_floor` — and the envelope is unchanged. A terminating child answers
   `{:error, :child_terminating}`; an unknown child answers
   `{:error, :not_found}`.
 
@@ -1922,6 +1923,10 @@ defmodule Cybernetic.VSM.Recursive.ChildS3 do
   @kill_after_violations 4
   @window_ms 1_000
 
+  # The ratchet floor (see ChildS5, which owns it): the
+  # smallest `rate_limit` the valve will run under.
+  @min_rate_limit 10
+
   # Client API
 
   def start_link(opts) do
@@ -2104,7 +2109,7 @@ defmodule Cybernetic.VSM.Recursive.ChildS3 do
   defp restored_bounds(child_id, quotas) do
     case Supervisor.whereis(child_id, :s5) do
       nil ->
-        quotas
+        raise_rate_limit_to_floor(child_id, quotas)
 
       s5 ->
         s5
@@ -2115,6 +2120,33 @@ defmodule Cybernetic.VSM.Recursive.ChildS3 do
   catch
     :exit, _ -> quotas
   end
+
+  # The valve-side half of the ratchet floor, on the quotas
+  # fallback only (no ChildS5 answering): bounds that reach
+  # the valve below the floor are raised to it and the
+  # raise is recorded under the same event as ChildS5's
+  # restore heal, never silent. When ChildS5 answers, its
+  # envelope is mirrored EXACTLY — the valve and the policy
+  # organ never disagree — and any heal is ChildS5's own,
+  # recorded once, at its restore.
+  defp raise_rate_limit_to_floor(child_id, bounds) when is_map(bounds) do
+    case Map.get(bounds, :rate_limit) do
+      rate_limit when is_integer(rate_limit) and rate_limit < @min_rate_limit ->
+        Log.record(:envelope_bound_raised_to_floor, %{
+          child_id: child_id,
+          field: :rate_limit,
+          from: rate_limit,
+          to: @min_rate_limit
+        })
+
+        Map.put(bounds, :rate_limit, @min_rate_limit)
+
+      _other ->
+        bounds
+    end
+  end
+
+  defp raise_rate_limit_to_floor(_child_id, bounds), do: bounds
 
   # A hold placed by the algedonic ladder (step 4) stands
   # in this process's `held` flag and in the audit record:
@@ -2571,7 +2603,13 @@ defmodule Cybernetic.VSM.Recursive.ChildS5 do
     measurement, PUSHED to S5 on every check tick and every
     authorization — never pulled. The child may also
     tighten its own envelope unilaterally (`tighten/2`); it
-    may only narrow, never widen past its grant.
+    may only narrow, never widen past its grant. Every path
+    — bargain, self-amendment, tightening — also refuses a
+    `rate_limit` below the ratchet floor
+    (`:below_rate_limit_floor`): the bound guards ChildS3's
+    burst-shaped admission valve, and sizing it under the
+    floor is a mis-sized bound, not a choice any proposer
+    may make.
   - **Self-amendment (Pedram-route redesign, step 1).** The
     grant may carry a `cohesion_ceiling` (and
     `cohesion_kinds` for the worker-kind allowance): the
@@ -2603,7 +2641,11 @@ defmodule Cybernetic.VSM.Recursive.ChildS5 do
     invalid record starts the unit at its founding envelope
     with an `:envelope_restore_failed` record, never a
     silent revert and never a merge that could widen past
-    the record. The cohesion ceiling and kinds are
+    the record. The one exception is the ratchet floor: a
+    recorded `rate_limit` below it is raised to it at
+    restore, recorded as `:envelope_bound_raised_to_floor`
+    ahead of the `:envelope_restored` record that carries
+    the envelope actually in force. The cohesion ceiling and kinds are
     grant-derived and recomputed at every start; they are
     never persisted, and the restore never consults them
     (the parent path lawfully adopts above the ceiling).
@@ -2648,6 +2690,19 @@ defmodule Cybernetic.VSM.Recursive.ChildS5 do
   # them, from any proposer.
   @ceilings %{workers: 100, memory_mb: 2048}
   @bound_keys [:workers, :rate_limit, :memory_mb]
+
+  # The ratchet floor: the smallest `rate_limit` any
+  # amendment path may set, and the value a persisted
+  # envelope below it is raised to at restore. Admissions
+  # arrive in single-cycle bursts against ChildS3's
+  # 1-second valve window, so a bound sized to average
+  # demand starves every burst past the bound — the Dec-7
+  # ratchet halved one node's bound 100 -> 3 in five
+  # auto-adopted forecast amendments, and persistence froze
+  # it there. 10 sits above the largest observed
+  # single-cycle burst (7) with headroom, far below the
+  # founding default (100): a floor, not a target.
+  @min_rate_limit 10
 
   # The belief key the operative envelope persists under
   # (Pedram-route step 5, spec §8 requirement 2): written
@@ -3024,7 +3079,11 @@ defmodule Cybernetic.VSM.Recursive.ChildS5 do
   # its belief namespace at start. The recorded envelope is
   # adopted EXACTLY or not at all — a restore never merges,
   # so it can never widen the unit past its last recorded
-  # envelope (the step's kill criterion). A record that
+  # envelope (the step's kill criterion). The single
+  # exception is the ratchet floor: a recorded `rate_limit`
+  # below it is raised to it (never past it), on the record
+  # (`:envelope_bound_raised_to_floor`) — a raise of the
+  # safety bound, not a widening of any grant. A record that
   # fails validation, cannot be read, or is absent starts
   # the unit at its founding envelope and says so in the
   # audit record (`:envelope_restore_failed`); a silent
@@ -3038,13 +3097,15 @@ defmodule Cybernetic.VSM.Recursive.ChildS5 do
     case Beliefs.read_ns(namespace, @envelope_belief_key) do
       {:ok, recorded} ->
         if valid_recorded_envelope?(recorded) do
+          healed = raise_rate_limit_to_floor(child_id, recorded)
+
           Log.record(:envelope_restored, %{
             child_id: child_id,
-            envelope: recorded,
+            envelope: healed,
             founding_envelope: founding
           })
 
-          recorded
+          healed
         else
           Log.record(:envelope_restore_failed, %{
             child_id: child_id,
@@ -3057,6 +3118,32 @@ defmodule Cybernetic.VSM.Recursive.ChildS5 do
       {:error, reason} ->
         Log.record(:envelope_restore_failed, %{child_id: child_id, reason: reason})
         founding
+    end
+  end
+
+  # The restore-side half of the ratchet floor: a recorded
+  # envelope whose `rate_limit` sits below the floor is
+  # raised TO the floor — the one sanctioned deviation from
+  # exact restore, and never a silent one: the raise is its
+  # own audit record, written ahead of `:envelope_restored`,
+  # which then carries the envelope actually in force. The
+  # heal is in force only; restore never writes, so the
+  # stored record still holds the pre-heal bound and
+  # adoptions remain the envelope's only writes. A bound at
+  # or above the floor — and every other field, always —
+  # restores exactly as recorded.
+  defp raise_rate_limit_to_floor(child_id, recorded) do
+    if recorded.rate_limit < @min_rate_limit do
+      Log.record(:envelope_bound_raised_to_floor, %{
+        child_id: child_id,
+        field: :rate_limit,
+        from: recorded.rate_limit,
+        to: @min_rate_limit
+      })
+
+      %{recorded | rate_limit: @min_rate_limit}
+    else
+      recorded
     end
   end
 
@@ -3562,6 +3649,9 @@ defmodule Cybernetic.VSM.Recursive.ChildS5 do
       end) ->
         {:error, :invalid_bounds}
 
+      rate_limit_below_floor?(bounds) ->
+        {:error, :below_rate_limit_floor}
+
       not valid_amendment_allowances?(bounds) ->
         {:error, :invalid_bounds}
 
@@ -3571,6 +3661,19 @@ defmodule Cybernetic.VSM.Recursive.ChildS5 do
   end
 
   defp validate_amendment(_bounds), do: {:error, :invalid_bounds}
+
+  # The ratchet floor, enforced here so every path that
+  # shares this validation — amendment, self-amendment,
+  # tightening, and the self-amendment room check — refuses
+  # it identically (the room answer can never promise what
+  # adoption would refuse). A `rate_limit` at the floor is
+  # lawful; the refusal is strictly below it.
+  defp rate_limit_below_floor?(bounds) do
+    case Map.fetch(bounds, :rate_limit) do
+      {:ok, rate_limit} -> rate_limit < @min_rate_limit
+      :error -> false
+    end
+  end
 
   # An amendment may name only the numeric bounds, the
   # worker-kind allowance, and the tool-acquisition
