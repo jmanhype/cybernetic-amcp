@@ -34,6 +34,16 @@ defmodule Cybernetic.Workloads.SDLC.Gates do
      secret-shaped literals (private keys, credential
      assignments, known token shapes). A hit fails.
 
+  6. **Ratchet** — the counterexample ratchet
+     (`Cybernetic.Workloads.SDLC.Ratchet`): permanent
+     named checks learned from reviewed failures. A
+     patch-structural `:fail` hit (an assertion rewrite)
+     preempts gates 1–3 — they are recorded
+     `:ratchet_preempted` and never run. An evidence
+     hit (a vacuous reproduction) rejects after the
+     run gates execute. A `:flag` hit caps the status
+     at `:human_required`.
+
   The overall status: any gate failing is `:rejected`;
   an `:incomplete` executor result stays `:incomplete`
   (its preserved diff is still gated); a hygiene flag is
@@ -57,6 +67,7 @@ defmodule Cybernetic.Workloads.SDLC.Gates do
   alias Cybernetic.VSM.Node.Mandate
   alias Cybernetic.Workloads.SDLC.CommandEnv
   alias Cybernetic.Workloads.SDLC.Gates.RepoSetup
+  alias Cybernetic.Workloads.SDLC.Ratchet
 
   @test_file_patterns [
     ~r{(^|/)test/},
@@ -100,15 +111,45 @@ defmodule Cybernetic.Workloads.SDLC.Gates do
     hygiene = gate_hygiene(mandate, artifact.patch, files)
     security = gate_security(artifact.patch)
 
+    # The ratchet's patch-structural checks run before
+    # the command gates: a known failure class fails
+    # here, by name, and gates 1–3 are recorded as
+    # preempted rather than spent on it.
+    patch_hits = Ratchet.check_patch(artifact.patch, files)
+
     run_gates =
-      evaluate_run_gates(mandate, artifact, ctx, runner)
+      if Ratchet.fail?(patch_hits) do
+        preempted = %{
+          verdict: :fail,
+          reason: :ratchet_preempted,
+          ratchet_hits: Enum.map(patch_hits, & &1.id)
+        }
+
+        %{reproduction: preempted, regression: preempted, ci: preempted}
+      else
+        evaluate_run_gates(mandate, artifact, ctx, runner)
+      end
+
+    evidence_hits =
+      if Ratchet.fail?(patch_hits),
+        do: [],
+        else: Ratchet.check_evidence(run_gates)
+
+    hits = patch_hits ++ evidence_hits
+
+    ratchet = %{
+      verdict: Ratchet.verdict(hits),
+      hits: hits,
+      registry_version: Ratchet.registry_version()
+    }
 
     gates = %{
       reproduction: run_gates.reproduction,
       regression: run_gates.regression,
       ci: run_gates.ci,
       hygiene: hygiene,
-      security: security
+      security: security,
+      ratchet: ratchet
     }
 
     evidence = %{status: overall_status(artifact, gates), gates: gates, files_changed: files}

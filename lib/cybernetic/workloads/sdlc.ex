@@ -1006,6 +1006,7 @@ defmodule Cybernetic.Workloads.SDLC do
       item_version: SeenSet.version(item),
       status: evidence.status,
       gates: Map.new(evidence.gates, fn {gate, result} -> {gate, result.verdict} end),
+      ratchet_hits: Enum.map(evidence.gates.ratchet.hits, & &1.id),
       files_changed: evidence.files_changed
     })
 
