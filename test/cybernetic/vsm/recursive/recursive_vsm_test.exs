@@ -729,16 +729,25 @@ defmodule Cybernetic.VSM.Recursive.RecursiveVSMTest do
 
     assert control_calls != [], "trace failed to observe the scale_child control call"
 
+    # The tightening target is the ratchet floor (10): the
+    # floor refuses a unilateral tighten below it on the
+    # same validation every amendment path shares, so the
+    # hardest lawful tighten is the floor itself — still a
+    # 10x narrowing of the founding 100, exercised by the
+    # child alone.
     {tighten_result, scale_calls} =
       with_api_trace(:scale_child, fn ->
-        ChildS5.tighten(s5, %{rate_limit: 1})
+        ChildS5.tighten(s5, %{rate_limit: 10})
       end)
 
     assert {:ok, envelope} = tighten_result
-    assert envelope.rate_limit == 1
+    assert envelope.rate_limit == 10
     assert scale_calls == [], "tightening went through the parent API"
 
-    assert {:ok, _} = ChildS3.admit(s3, fn -> :ok end)
+    for _ <- 1..10 do
+      assert {:ok, _} = ChildS3.admit(s3, fn -> :ok end)
+    end
+
     assert {:error, :rate_limited} = ChildS3.admit(s3, fn -> :ok end)
 
     # Tightening may only narrow.
