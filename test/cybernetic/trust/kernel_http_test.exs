@@ -10,7 +10,7 @@ defmodule Cybernetic.Trust.Kernel.HTTPTest do
 
   use ExUnit.Case, async: true
 
-  alias Cybernetic.Trust.{Credential, Intent}
+  alias Cybernetic.Trust.{AuditRef, Credential, Intent}
   alias Cybernetic.Trust.Kernel.HTTP
 
   @now ~U[2026-12-09 21:30:00Z]
@@ -215,7 +215,15 @@ defmodule Cybernetic.Trust.Kernel.HTTPTest do
     credential = credential(intent, fingerprint)
     stub_reply(stub, self(), 200, verified_body(fingerprint))
 
-    assert :ok = HTTP.verify_credential(client, credential, fingerprint, @now)
+    # The validated verification audit reference comes back
+    # for the loop's audit chain — not validated and dropped.
+    assert {:ok, %AuditRef{} = verification} =
+             HTTP.verify_credential(client, credential, fingerprint, @now)
+
+    assert verification.audit_id == "verify-audit-1"
+    assert verification.attestation == String.duplicate("a", 64)
+    assert verification.signature == "fake-audit-signature"
+    refute inspect(verification) =~ "fake-ephemeral-test-token"
     assert_received {:kernel_request, "/api/token/verify", body, ["Bearer " <> _secret]}
     assert body["agent_id"] == "vaos-fleet"
     assert body["intent_hash"] == fingerprint

@@ -20,8 +20,14 @@ defmodule Cybernetic.Trust.AuditRef do
           signature: String.t() | nil
         }
 
+  @type plain :: %{
+          audit_id: String.t(),
+          attestation: String.t(),
+          signature: String.t() | nil
+        }
+
   @doc "The plain-map form for digests and action records."
-  @spec to_map(t()) :: map()
+  @spec to_map(t()) :: plain()
   def to_map(%__MODULE__{} = ref) do
     %{audit_id: ref.audit_id, attestation: ref.attestation, signature: ref.signature}
   end

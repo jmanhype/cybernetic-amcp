@@ -52,6 +52,42 @@ defmodule Cybernetic.Trust.Loop do
      `promotion: :human_only, auto_merge: false`. These are
      not options.
 
+  ## The audit chain
+
+  Every action record — performed, authorized-unperformed,
+  or the record carried by a post-action audit error —
+  holds one `audit_chain` with all three kernel entries in
+  loop order, each slot typed so absence and failure are
+  stated, never implied by a missing key or a bare `nil`:
+
+      audit_chain: %{
+        issuance:
+          %{status: :recorded, audit_ref: ref}
+          | %{status: :not_provided},
+        verification: %{status: :recorded, audit_ref: ref},
+        confirmation:
+          %{status: :recorded, audit_ref: ref}
+          | %{status: :not_performed}
+          | %{status: :failed, reason: reason}
+      }
+
+  where `ref` is `Cybernetic.Trust.AuditRef.plain()`.
+  Issuance is the credential's own reference, preserved
+  distinctly — the confirmation never overwrites it, and
+  `credential.audit_ref` in the record stays issuance.
+  `:not_provided` is reachable only through a transport
+  that issued without a reference (the HTTP transport
+  refuses one). Verification is always `:recorded`: no
+  record exists until the kernel's audited verdict stands.
+  Confirmation is `:not_performed` exactly when no
+  `perform` ran, and `:failed` when the action happened
+  but its audit confirmation did not — that record rides
+  the `{:audit_record_failed, reason, record}` error, with
+  issuance and verification intact. Reasons and the
+  executor's result reference are scrubbed of the
+  credential token before they enter a record or an error,
+  whatever a transport or executor handed back.
+
   ## Intended call sites (not wired in this build)
 
   Admission stays exactly as it is. When an owner graduates
@@ -74,10 +110,19 @@ defmodule Cybernetic.Trust.Loop do
   kernel registry is in-memory.
   """
 
-  alias Cybernetic.Trust.{Claim, Config, Credential, Digest, Event}
+  alias Cybernetic.Trust.{AuditRef, Claim, Config, Credential, Digest, Event}
   alias Cybernetic.VSM.Node.Mandate
 
   @type transport :: {module(), term()}
+
+  @type recorded_audit :: %{status: :recorded, audit_ref: AuditRef.plain()}
+
+  @type audit_chain :: %{
+          issuance: recorded_audit() | %{status: :not_provided},
+          verification: recorded_audit(),
+          confirmation:
+            recorded_audit() | %{status: :not_performed} | %{status: :failed, reason: term()}
+        }
 
   @type result :: %{
           claim: Claim.t(),
@@ -110,7 +155,9 @@ defmodule Cybernetic.Trust.Loop do
   missing options, an invalid mandate, or a transport
   failure. An audit failure after a performed action is an
   error carrying the record — the action happened, and the
-  caller must not be told it did not.
+  caller must not be told it did not; its `audit_chain`
+  keeps issuance and verification and states the
+  confirmation as `:failed` with the token-free reason.
   """
   @spec run(Event.t(), keyword()) :: {:ok, result()} | {:blocked, block()} | {:error, term()}
   def run(%Event{} = event, opts) do
@@ -237,8 +284,12 @@ defmodule Cybernetic.Trust.Loop do
     with {:ok, declaration} <- kernel.declare_intent(client, intent),
          {:ok, credential} <- kernel.obtain_credential(client, declaration) do
       case kernel.verify_credential(client, credential, declaration.fingerprint, deps.now) do
-        :ok -> act(event, deps, claim, declaration, credential)
-        {:error, reason} -> blocked_with_digest({:credential_refused, reason}, event, deps, claim)
+        {:ok, %AuditRef{} = verification} ->
+          act(event, deps, claim, declaration, credential, verification)
+
+        {:error, reason} ->
+          refused = {:credential_refused, token_free(reason, credential)}
+          blocked_with_digest(refused, event, deps, claim)
       end
     end
   end
@@ -262,11 +313,22 @@ defmodule Cybernetic.Trust.Loop do
   defp scalar(value) when is_integer(value), do: Integer.to_string(value)
   defp scalar(value), do: inspect(value)
 
-  defp act(event, deps, claim, declaration, credential) do
+  defp act(event, deps, claim, declaration, credential, verification) do
     case deps.perform do
       nil ->
+        chain = audit_chain(credential, verification, %{status: :not_performed})
+
         record =
-          action_record(event, deps, claim, declaration, credential, :authorized_unperformed, nil)
+          action_record(
+            event,
+            deps,
+            claim,
+            declaration,
+            credential,
+            :authorized_unperformed,
+            nil,
+            chain
+          )
 
         finish(event, deps, claim, record)
 
@@ -279,13 +341,18 @@ defmodule Cybernetic.Trust.Loop do
           mandate: event.mandate
         }
 
-        with {:ok, result_ref} <- perform.(credential, context) do
-          audit(event, deps, claim, declaration, credential, result_ref)
+        case perform.(credential, context) do
+          {:ok, result_ref} ->
+            result_ref = token_free(result_ref, credential)
+            audit(event, deps, claim, declaration, credential, verification, result_ref)
+
+          {:error, reason} ->
+            {:error, token_free(reason, credential)}
         end
     end
   end
 
-  defp audit(event, deps, claim, declaration, credential, result_ref) do
+  defp audit(event, deps, claim, declaration, credential, verification, result_ref) do
     {kernel, client} = deps.kernel
 
     attrs = %{
@@ -295,22 +362,89 @@ defmodule Cybernetic.Trust.Loop do
       context: %{"claim_id" => claim.id, "repo" => event.repo}
     }
 
+    # The confirmation stands beside issuance and
+    # verification in the chain; it never replaces the
+    # credential's issuance reference, and its failure is a
+    # typed slot in the record the error carries, not a gap.
     case kernel.record_audit(client, credential, attrs) do
-      {:ok, audit_ref} ->
-        credential = %{credential | audit_ref: audit_ref}
+      {:ok, %AuditRef{} = confirmation} ->
+        chain = audit_chain(credential, verification, recorded(confirmation))
 
         record =
-          action_record(event, deps, claim, declaration, credential, :performed, result_ref)
+          action_record(
+            event,
+            deps,
+            claim,
+            declaration,
+            credential,
+            :performed,
+            result_ref,
+            chain
+          )
 
         finish(event, deps, claim, record)
 
       {:error, reason} ->
+        reason = token_free(reason, credential)
+        chain = audit_chain(credential, verification, %{status: :failed, reason: reason})
+
         record =
-          action_record(event, deps, claim, declaration, credential, :performed, result_ref)
+          action_record(
+            event,
+            deps,
+            claim,
+            declaration,
+            credential,
+            :performed,
+            result_ref,
+            chain
+          )
 
         {:error, {:audit_record_failed, reason, record}}
     end
   end
+
+  defp audit_chain(credential, verification, confirmation) do
+    %{
+      issuance: issuance(credential.audit_ref),
+      verification: recorded(verification),
+      confirmation: confirmation
+    }
+  end
+
+  defp issuance(nil), do: %{status: :not_provided}
+  defp issuance(%AuditRef{} = ref), do: recorded(ref)
+
+  defp recorded(%AuditRef{} = ref), do: %{status: :recorded, audit_ref: AuditRef.to_map(ref)}
+
+  # Transports owe token-free reasons; this makes the record
+  # and error guarantee the loop's own, whatever came back.
+  # The exact token is scrubbed wherever it stands in the
+  # term, including inside a longer string.
+  defp token_free(reason, %Credential{token: token})
+       when is_binary(token) and token != "" do
+    scrub(reason, token)
+  end
+
+  defp token_free(reason, _credential), do: reason
+
+  defp scrub(value, token) when is_binary(value), do: String.replace(value, token, "[redacted]")
+
+  defp scrub(value, token) when is_tuple(value) do
+    value |> Tuple.to_list() |> Enum.map(&scrub(&1, token)) |> List.to_tuple()
+  end
+
+  defp scrub(value, token) when is_list(value), do: Enum.map(value, &scrub(&1, token))
+
+  defp scrub(%_{} = value, token) do
+    struct(value, Map.new(Map.from_struct(value), fn {k, v} -> {k, scrub(v, token)} end))
+  end
+
+  defp scrub(value, token) when is_map(value) do
+    Map.new(value, fn {k, v} -> {scrub(k, token), scrub(v, token)} end)
+  end
+
+  defp scrub(value, _token), do: value
 
   defp finish(_event, deps, claim, record) do
     {ledger, client} = deps.ledger
@@ -326,7 +460,7 @@ defmodule Cybernetic.Trust.Loop do
     end
   end
 
-  defp action_record(event, deps, claim, declaration, credential, status, result_ref) do
+  defp action_record(event, deps, claim, declaration, credential, status, result_ref, chain) do
     %{
       trigger_identity: event.identity,
       repo: event.repo,
@@ -342,6 +476,7 @@ defmodule Cybernetic.Trust.Loop do
         fingerprint: declaration.fingerprint
       },
       credential: Credential.public_record(credential),
+      audit_chain: chain,
       mandate: Mandate.to_audit(event.mandate),
       budget_gate_state: deps.budget_gate_state,
       promotion: :human_only,

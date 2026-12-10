@@ -11,6 +11,14 @@ defmodule Cybernetic.Trust.Credential do
   persistence path for a credential anywhere in the trust
   layer; a credential that outlives its loop iteration has
   already expired by construction.
+
+  `audit_ref` is the *issuance* audit entry and only that,
+  for the credential's whole life: verification and
+  confirmation references live beside it in the action
+  record's `audit_chain` (see `Cybernetic.Trust.Loop`),
+  never in its place. It is `nil` only when a transport
+  provided none — the HTTP transport refuses an unaudited
+  issuance, so there it is always present.
   """
 
   alias Cybernetic.Trust.AuditRef
@@ -64,7 +72,12 @@ defmodule Cybernetic.Trust.Credential do
   `Cybernetic.Trust.Kernel.HTTP`.
   """
   @spec check_claims(t(), String.t(), DateTime.t()) ::
-          :ok | {:error, :fingerprint_mismatch | :invalid_ttl | :credential_expired | :credential_not_yet_valid}
+          :ok
+          | {:error,
+             :fingerprint_mismatch
+             | :invalid_ttl
+             | :credential_expired
+             | :credential_not_yet_valid}
   def check_claims(%__MODULE__{} = credential, fingerprint, %DateTime{} = now) do
     cond do
       credential.fingerprint != fingerprint ->

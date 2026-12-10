@@ -15,12 +15,20 @@ defmodule Cybernetic.Trust.Kernel do
      that declaration, no standing privilege.
   3. `verify_credential/4` — the kernel's own verdict on
      signature, lifetime, registry state, and fingerprint,
-     before anything is performed. A transport that cannot
-     obtain that verdict fails closed; it never substitutes
-     a local claims check and calls it verification.
+     before anything is performed, returned as the
+     verification `Cybernetic.Trust.AuditRef`. A transport
+     that cannot obtain that verdict fails closed; it never
+     substitutes a local claims check and calls it
+     verification, and an unaudited verdict is not a verdict.
   4. `record_audit/3` — the hash-chained audit entry for
      what was done, returned as a `Cybernetic.Trust.AuditRef`
      the action record and digest carry.
+
+  The three references — issuance (on the credential),
+  verification, confirmation — are distinct entries and the
+  loop carries all of them in one `audit_chain`; none ever
+  overwrites another. Error reasons from every callback are
+  token-free: no token or secret may ride one out.
 
   Implementations: `Cybernetic.Trust.Kernel.HTTP` (the real
   kernel HTTP surface) and the test fake. The client term is
@@ -49,11 +57,14 @@ defmodule Cybernetic.Trust.Kernel do
 
   @doc """
   Verify a credential against the declared fingerprint at
-  `now`. `:ok` means the kernel itself vouches for signature,
-  lifetime, registry state, and binding — nothing weaker.
+  `now`. `{:ok, audit_ref}` means the kernel itself vouches
+  for signature, lifetime, registry state, and binding —
+  nothing weaker — and `audit_ref` is the validated
+  verification audit entry, carried into the action
+  record's `audit_chain`, never discarded.
   """
   @callback verify_credential(client(), Credential.t(), String.t(), DateTime.t()) ::
-              :ok | {:error, term()}
+              {:ok, AuditRef.t()} | {:error, term()}
 
   @doc "Append the hash-chained audit entry for a performed action."
   @callback record_audit(client(), Credential.t(), audit_attrs()) ::

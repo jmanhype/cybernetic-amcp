@@ -110,7 +110,24 @@ defmodule Cybernetic.Trust.LoopTest do
     assert record.promotion == :human_only
     assert record.auto_merge == false
     assert record.credential.ttl_seconds == 60
-    assert record.credential.audit_ref.audit_id =~ "fake-audit-"
+
+    # The full chain in one artifact: three distinct entries,
+    # and the credential's own reference stays issuance — the
+    # confirmation never overwrites it.
+    chain = record.audit_chain
+    assert %{status: :recorded, audit_ref: issuance} = chain.issuance
+    assert %{status: :recorded, audit_ref: verification} = chain.verification
+    assert %{status: :recorded, audit_ref: confirmation} = chain.confirmation
+    assert issuance.audit_id =~ "fake-issuance-audit-"
+    assert verification.audit_id =~ "fake-verification-audit-"
+    assert confirmation.audit_id =~ "fake-confirmation-audit-"
+
+    assert [issuance, verification, confirmation]
+           |> Enum.map(& &1.audit_id)
+           |> Enum.uniq()
+           |> length() == 3
+
+    assert record.credential.audit_ref == issuance
     assert record.intent.parameters["trigger_identity"] == @identity
     assert record.intent.parameters["claim_id"] == result.claim.id
     assert record.intent.parameters["mandate_kind"] == "reviewer"
@@ -139,9 +156,69 @@ defmodule Cybernetic.Trust.LoopTest do
     ledger: ledger
   } do
     assert {:ok, result} = Loop.run(event(), opts(kernel, ledger))
-    assert result.action_record.status == :authorized_unperformed
-    assert result.action_record.credential.audit_ref == nil
+    record = result.action_record
+    assert record.status == :authorized_unperformed
+
+    # Issuance and verification stand recorded; the missing
+    # confirmation is a typed absence, not a gap or a nil.
+    assert %{status: :recorded, audit_ref: issuance} = record.audit_chain.issuance
+    assert %{status: :recorded, audit_ref: verification} = record.audit_chain.verification
+    assert record.audit_chain.confirmation == %{status: :not_performed}
+    assert issuance.audit_id =~ "fake-issuance-audit-"
+    assert verification.audit_id =~ "fake-verification-audit-"
+    assert issuance.audit_id != verification.audit_id
+    assert record.credential.audit_ref == issuance
+    refute inspect(result) =~ "fake-ephemeral-test-token"
     refute :record_audit in FakeKernel.calls(kernel)
+  end
+
+  test "a confirmation failure after perform keeps the chain, typed and token-free", %{
+    ledger: ledger
+  } do
+    {:ok, kernel} = FakeKernel.start_link(now: @now, mode: :confirmation_failure)
+    perform = fn _credential, _context -> {:ok, "comment-1"} end
+
+    assert {:error, {:audit_record_failed, reason, record}} =
+             error = Loop.run(event(), opts(kernel, ledger, perform: perform))
+
+    # The action happened and the record says so, with
+    # issuance and verification intact beside the failure.
+    assert record.status == :performed
+    assert record.result_ref == "comment-1"
+    assert %{status: :recorded, audit_ref: issuance} = record.audit_chain.issuance
+    assert %{status: :recorded, audit_ref: verification} = record.audit_chain.verification
+    assert record.audit_chain.confirmation == %{status: :failed, reason: reason}
+    assert issuance.audit_id =~ "fake-issuance-audit-"
+    assert verification.audit_id =~ "fake-verification-audit-"
+    assert record.credential.audit_ref == issuance
+    assert record.promotion == :human_only
+    assert record.auto_merge == false
+
+    # The fake's reason deliberately embeds the token; neither
+    # the error nor the record may carry it out.
+    assert {:kernel_unreachable, message} = reason
+    assert message =~ "[redacted]"
+    refute inspect(error) =~ "fake-ephemeral-test-token"
+  end
+
+  test "a token handed back by the executor never enters the record", %{
+    kernel: kernel,
+    ledger: ledger
+  } do
+    perform = fn credential, _context -> {:ok, "comment-" <> credential.token} end
+
+    assert {:ok, result} = Loop.run(event(), opts(kernel, ledger, perform: perform))
+    assert result.action_record.result_ref == "comment-[redacted]"
+    refute inspect(result) =~ "fake-ephemeral-test-token"
+  end
+
+  test "an issuance without a reference is typed, never silently absent", %{ledger: ledger} do
+    {:ok, kernel} = FakeKernel.start_link(now: @now, mode: :unaudited_issuance)
+
+    assert {:ok, result} = Loop.run(event(), opts(kernel, ledger))
+    assert result.action_record.audit_chain.issuance == %{status: :not_provided}
+    assert %{status: :recorded} = result.action_record.audit_chain.verification
+    assert result.action_record.credential.audit_ref == nil
   end
 
   test "a contested claim is blocked at the gate; the kernel is never asked", %{
@@ -181,7 +258,11 @@ defmodule Cybernetic.Trust.LoopTest do
       event(
         evidence: [
           %Evidence{summary: "Probe supported it", direction: :support, strength: 0.9},
-          %Evidence{summary: "Caller analysis weakened it", direction: :contradict, strength: 0.65}
+          %Evidence{
+            summary: "Caller analysis weakened it",
+            direction: :contradict,
+            strength: 0.65
+          }
         ]
       )
 
@@ -236,7 +317,10 @@ defmodule Cybernetic.Trust.LoopTest do
              Loop.run(%{base | mandate: widened}, opts(kernel, ledger))
 
     assert {:error, :mandate_repo_mismatch} =
-             Loop.run(%{base | mandate: %{base.mandate | repo: "other/repo"}}, opts(kernel, ledger))
+             Loop.run(
+               %{base | mandate: %{base.mandate | repo: "other/repo"}},
+               opts(kernel, ledger)
+             )
 
     assert FakeLedger.calls(ledger) == []
   end

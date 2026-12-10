@@ -184,7 +184,8 @@ defmodule Cybernetic.Trust.Kernel.HTTP do
   end
 
   @impl Kernel
-  @spec verify_credential(t(), Credential.t(), String.t(), DateTime.t()) :: :ok | {:error, term()}
+  @spec verify_credential(t(), Credential.t(), String.t(), DateTime.t()) ::
+          {:ok, AuditRef.t()} | {:error, term()}
   def verify_credential(
         %__MODULE__{} = client,
         %Credential{} = credential,
@@ -196,7 +197,9 @@ defmodule Cybernetic.Trust.Kernel.HTTP do
     # claims-clean credential still needs the kernel's own
     # verdict on signature and registry state, and only an
     # audited 200 naming this agent, token id, fingerprint,
-    # and lifetime is that verdict.
+    # and lifetime is that verdict. The validated
+    # verification audit reference is returned, so the loop
+    # can carry it in the action record's audit chain.
     body = %{
       agent_id: credential.agent_id,
       token: credential.token,
@@ -304,18 +307,26 @@ defmodule Cybernetic.Trust.Kernel.HTTP do
       response["ttl_seconds"] != Credential.ttl_seconds() ->
         {:error, :invalid_ttl}
 
-      not audited_lifetime?(response, credential) ->
+      not lifetime_matches?(response, credential) ->
         {:error, :malformed_kernel_verify_response}
 
       true ->
-        :ok
+        verification_audit_ref(response)
     end
   end
 
-  defp audited_lifetime?(response, credential) do
+  defp lifetime_matches?(response, credential) do
     same_time?(response["issued_at"], credential.issued_at) and
-      same_time?(response["expires_at"], credential.expires_at) and
-      audit_ref(response) != :error
+      same_time?(response["expires_at"], credential.expires_at)
+  end
+
+  # An unaudited "verified" is not a verdict; an audited one
+  # hands its reference back for the audit chain.
+  defp verification_audit_ref(response) do
+    case audit_ref(response) do
+      {:ok, _ref} = ok -> ok
+      :error -> {:error, :malformed_kernel_verify_response}
+    end
   end
 
   defp same_time?(value, %DateTime{} = expected) when is_binary(value) do

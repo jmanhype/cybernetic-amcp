@@ -3,7 +3,13 @@ defmodule Cybernetic.Trust.FakeKernel do
   Hermetic `Cybernetic.Trust.Kernel` for tests: real
   declarations and fingerprints, obviously fake ephemeral
   tokens, and a verifier with the kernel's refusal shapes.
-  Modes: `:ok`, `:expired`, `:wrong_fingerprint`.
+  Issuance, verification, and confirmation each carry a
+  distinct audit reference, as the kernel's do. Modes:
+  `:ok`, `:expired`, `:wrong_fingerprint`,
+  `:confirmation_failure` (whose reason deliberately embeds
+  the fake token, so tests prove the loop scrubs it), and
+  `:unaudited_issuance` (a transport that issued without a
+  reference — the HTTP transport refuses one).
   """
 
   @behaviour Cybernetic.Trust.Kernel
@@ -42,26 +48,38 @@ defmodule Cybernetic.Trust.FakeKernel do
        agent_id: intent.agent_id,
        fingerprint: fingerprint,
        issued_at: issued_at,
-       expires_at: DateTime.add(issued_at, Credential.ttl_seconds(), :second)
+       expires_at: DateTime.add(issued_at, Credential.ttl_seconds(), :second),
+       audit_ref: if(state.mode == :unaudited_issuance, do: nil, else: audit_ref("issuance"))
      }}
   end
 
   @impl Kernel
   def verify_credential(pid, credential, fingerprint, now) do
     record(pid, :verify_credential)
-    Credential.check_claims(credential, fingerprint, now)
+
+    case Credential.check_claims(credential, fingerprint, now) do
+      :ok -> {:ok, audit_ref("verification")}
+      {:error, _reason} = error -> error
+    end
   end
 
   @impl Kernel
-  def record_audit(pid, _credential, _attrs) do
+  def record_audit(pid, credential, _attrs) do
     record(pid, :record_audit)
 
-    {:ok,
-     %AuditRef{
-       audit_id: "fake-audit-#{System.unique_integer([:positive])}",
-       attestation: String.duplicate("a", 64),
-       signature: "fake-signature"
-     }}
+    if Agent.get(pid, & &1.mode) == :confirmation_failure do
+      {:error, {:kernel_unreachable, "confirmation failed for " <> credential.token}}
+    else
+      {:ok, audit_ref("confirmation")}
+    end
+  end
+
+  defp audit_ref(entry) do
+    %AuditRef{
+      audit_id: "fake-#{entry}-audit-#{System.unique_integer([:positive])}",
+      attestation: String.duplicate(String.first(entry), 64),
+      signature: "fake-#{entry}-signature"
+    }
   end
 
   defp record(pid, call), do: Agent.update(pid, &%{&1 | calls: [call | &1.calls]})
