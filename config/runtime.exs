@@ -651,3 +651,40 @@ end
 if System.get_env("SDLC_NODE_BUS") == "amqp" do
   config :cybernetic, :node_bus, enabled: true
 end
+
+# Production admission/trust construction (default off).
+# Runtime config in a release cannot rely on application
+# modules being loaded, so this only stores raw named
+# values; Cybernetic.Trust.ProductionConfig validates and
+# constructs the clients at application boot, before any
+# child is built. When both enable flags are unset or
+# "false" nothing else is read at all -- no secret is
+# required, no client exists, and observe is unchanged.
+# Any other flag value is carried through so construction
+# can refuse it by name instead of guessing. Accept modes
+# are not touched here; enabling a Category stays the
+# separate SDLC_FLEET_ACCEPT_MODES ruling above.
+admission_flags = [
+  System.get_env("VAOS_FLEET_ADMISSION_ENABLED"),
+  System.get_env("VAOS_FLEET_TRUST_LOOP_ENABLED")
+]
+
+if Enum.any?(admission_flags, &(&1 not in [nil, "false"])) do
+  config :cybernetic,
+         :admission_production_env,
+         Map.new(
+           [
+             "VAOS_FLEET_ADMISSION_ENABLED",
+             "VAOS_FLEET_TRUST_LOOP_ENABLED",
+             "VAOS_KERNEL_BASE_URL",
+             "VAOS_API_SECRET",
+             "VAOS_FLEET_LEDGER_STORE_PATH",
+             "VAOS_FLEET_OWNER",
+             "VAOS_FLEET_AGENT_ID",
+             "VAOS_KERNEL_RECEIVE_TIMEOUT_MS",
+             "VAOS_KERNEL_CONNECT_TIMEOUT_MS",
+             "VAOS_FLEET_INITIALIZE_NODES"
+           ],
+           fn name -> {name, System.get_env(name)} end
+         )
+end

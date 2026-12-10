@@ -13,9 +13,10 @@ defmodule Cybernetic.Workloads.SDLC.Admission do
   a real HTTP kernel agent is registered idempotently only
   inside an explicitly enabled trust run. Clients are
   config/DI-supplied (`:admission` app env merged with
-  `config.target[:admission]`); constructing a production
-  kernel client from deployment secrets is deployment work,
-  deliberately not done or faked here.
+  `config.target[:admission]`); production clients are
+  constructed only by `Cybernetic.Trust.ProductionConfig`
+  from explicitly enabled deployment environment, and are
+  absent by default.
 
   Accounting is coder-only in v1. The default LLM path drops
   provider usage (`DefaultLLM` returns text only), so a coder
