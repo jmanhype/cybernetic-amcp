@@ -62,11 +62,16 @@ defmodule Cybernetic.Trust.Loop do
   `global_stop: Intake.stopped?()`, the accounting reserve
   as `budget_gate`, and the executor invocation as
   `perform`; record the outcome in the fleet audit beside
-  the disposition. Until the kernel verify surface and the
-  bundled ledger land (see `Cybernetic.Trust.Kernel.HTTP`
-  and `Cybernetic.Trust.Ledger.Library`), that wiring would
-  only ever refuse — which is the correct behavior, and the
-  reason it is documented rather than done.
+  the disposition. The kernel verify/registration surface
+  and the bundled ledger have landed (see
+  `Cybernetic.Trust.Kernel.HTTP` and
+  `Cybernetic.Trust.Ledger.Library`); the wiring itself
+  still waits on an owner ruling to enable the loop and
+  wire admission (reserve/meter/settle), which is why it is
+  documented rather than done. An explicitly enabled host
+  registers the fleet agent idempotently at its startup
+  (`Cybernetic.Trust.Kernel.HTTP.register_agent/2`) — the
+  kernel registry is in-memory.
   """
 
   alias Cybernetic.Trust.{Claim, Config, Credential, Digest, Event}

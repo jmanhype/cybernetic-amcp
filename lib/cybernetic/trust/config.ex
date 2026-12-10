@@ -6,9 +6,9 @@ defmodule Cybernetic.Trust.Config do
   without an explicit enable refuses before touching the
   ledger or the kernel.
 
-  Turning it on is an owner ruling per deployment, after the
-  named seams close (kernel verify surface, agent
-  registration, bundled ledger) — see
+  Turning it on is an owner ruling per deployment (the
+  kernel verify surface, agent registration, and bundled
+  ledger have landed; admission wiring has not) — see
   `Cybernetic.Trust.Loop`. Nothing here reads secrets; the
   kernel client's secret is the host runtime's to supply.
   """
