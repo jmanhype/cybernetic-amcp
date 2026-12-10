@@ -215,5 +215,13 @@ config :cybernetic, :opencode,
 # 768 dimensions (both verified 2026-12-05).
 config :cybernetic, :embeddings, provider: :ollama, dimensions: 768
 
+# Trust loop (Cybernetic.Trust.Loop): the vaos-kernel +
+# vaos-ledger layer. OFF by default and wired into no
+# admission path in this build; enabling it is an owner
+# ruling per deployment, after the seams named in the loop's
+# moduledoc close. No secret lives here — the kernel
+# client's secret is supplied by the host runtime.
+config :cybernetic, :trust_loop, enabled: false
+
 # Import environment specific config
 import_config "#{config_env()}.exs"
