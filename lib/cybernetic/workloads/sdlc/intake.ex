@@ -26,11 +26,15 @@ defmodule Cybernetic.Workloads.SDLC.Intake do
 
   ## Observe integrity (§11, Phase 1)
 
-  This build is Phase 1: **intake admits nothing.** A
-  positive assessment in an `observe` Category is recorded
-  as `would_accept`; a Category configured `auto` is
-  clamped to observe (`effective_mode` on the disposition
-  says so) until a later phase builds admission. The
+  By default **intake admits nothing.** A positive
+  assessment in an `observe` Category is recorded as
+  `would_accept`; a Category configured `auto` is clamped
+  to observe (`effective_mode` says so) unless the context
+  carries an `:admission` callback -- supplied only by the
+  Fleet boot-trigger path when admission is explicitly
+  enabled with trust clients (see
+  `Cybernetic.Workloads.SDLC.Admission`), never by
+  `context_for/1` or poll discovery. The
   would-acts themselves are transcribed into Jay's ledger
   by the main-chat flow from the run artifact — this
   module's dispositions are the canonical source (§5.2).
@@ -75,7 +79,8 @@ defmodule Cybernetic.Workloads.SDLC.Intake do
           required(:rules) => Rules.t(),
           required(:modes) => map(),
           required(:producing_repos) => [binary()],
-          optional(:run_id) => binary() | nil
+          optional(:run_id) => binary() | nil,
+          optional(:admission) => function()
         }
 
   @type disposition :: %{
@@ -423,7 +428,7 @@ defmodule Cybernetic.Workloads.SDLC.Intake do
 
     case match_rules(trigger, context, config, candidate_kind, hint_complete?, producing?) do
       {:rule, rule, kind} ->
-        %{
+        positive = %{
           base
           | disposition: "would_accept",
             matched_rule: rule.id,
@@ -433,13 +438,27 @@ defmodule Cybernetic.Workloads.SDLC.Intake do
             effective_mode: "observe"
         }
 
+        maybe_admit(trigger, context, config, positive, %{
+          kind: kind,
+          rule_id: rule.id,
+          rule_version: rule.version,
+          hint_complete?: hint_complete?
+        })
+
       :hint_path ->
-        %{
+        positive = %{
           base
           | disposition: "would_accept",
             strength: "explicit",
             effective_mode: "observe"
         }
+
+        maybe_admit(trigger, context, config, positive, %{
+          kind: candidate_kind,
+          rule_id: nil,
+          rule_version: nil,
+          hint_complete?: hint_complete?
+        })
 
       :inert ->
         %{
@@ -451,6 +470,44 @@ defmodule Cybernetic.Workloads.SDLC.Intake do
       :no_match ->
         %{base | disposition: "deferred_to_backstop"}
     end
+  end
+
+  # The admission seam, and only it: a callback present AND
+  # the FINAL {repo, kind} Category configured auto (a
+  # fixed-kind rule may have moved the kind). Anything else
+  # returns today's would_accept map untouched. The callback
+  # is total here -- a raise/exit becomes one unavailable
+  # disposition, so exactly-one survives it.
+  defp maybe_admit(trigger, context, config, positive, assessment) do
+    callback = context[:admission]
+
+    if is_function(callback, 3) and
+         Map.get(context.modes, {trigger.repo, assessment.kind}, :observe) == :auto do
+      assessment =
+        Map.merge(assessment, %{
+          base: positive,
+          rules_version: context.rules.rules_version,
+          producing_repos: context.producing_repos
+        })
+
+      try do
+        case callback.(config, trigger, assessment) do
+          %{} = disposition -> disposition
+          _other -> unavailable(positive, "admission_callback_invalid")
+        end
+      rescue
+        error -> unavailable(positive, Exception.message(error))
+      catch
+        :exit, reason -> unavailable(positive, inspect(reason))
+        :throw, reason -> unavailable(positive, inspect(reason))
+      end
+    else
+      positive
+    end
+  end
+
+  defp unavailable(positive, reason) do
+    %{positive | disposition: "unavailable", filter_reason: reason, effective_mode: "auto"}
   end
 
   # Every enabled Rule is judged exactly once (§4.2). A
@@ -491,7 +548,9 @@ defmodule Cybernetic.Workloads.SDLC.Intake do
   # A complete hint block (§4.1 case 3): kind, scope
   # paths, and acceptance — the static pre-authorization
   # Jay files with the Item.
-  defp complete_hint?(item) do
+  @doc "Whether an item carries a complete hint block (revalidation reads this too)."
+  @spec complete_hint?(map()) :: boolean()
+  def complete_hint?(item) do
     work = item[:work]
     scope = item[:scope]
     acceptance = item[:acceptance]

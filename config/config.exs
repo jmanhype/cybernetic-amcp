@@ -223,6 +223,12 @@ config :cybernetic, :embeddings, provider: :ollama, dimensions: 768
 # client's secret is supplied by the host runtime.
 config :cybernetic, :trust_loop, enabled: false, ledger_path: nil
 
+# Fleet admission wiring (Cybernetic.Workloads.SDLC.Admission):
+# OFF by default. Enabling, any Category to auto, trust
+# clients, and deployment secrets are separate owner rulings;
+# no secret or client is constructed here.
+config :cybernetic, :admission, enabled: false
+
 # Bundled vaos-ledger: its own application never auto-starts a ledger
 # (the dependency is also runtime: false). The fleet starts
 # Vaos.Ledger.Epistemic.Ledger itself, only when :trust_loop is

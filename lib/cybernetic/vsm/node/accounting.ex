@@ -42,8 +42,11 @@ defmodule Cybernetic.VSM.Node.Accounting do
     reservation is refused (the caller stops the work);
     settling unmetered work charges the full
     reservation, because unmeasured spend is unknown
-    spend. There is no cancel/refund transition: an
-    accepted coder task consumes its daily count.
+    spend. There is no refund for accepted or performed
+    work: an accepted coder task consumes its daily
+    count. `void_unadmitted/3` is narrower -- only an
+    unmetered reservation whose task was never started
+    (a valve denial after reserve) may void.
 
   Default posture: 10 coder tasks per node per UTC day
   and a 10,000,000-token daily ceiling, matching the
@@ -51,10 +54,10 @@ defmodule Cybernetic.VSM.Node.Accounting do
   are explicit fields on the budget record and may be
   set at install time, never widened afterwards.
 
-  This module is pure state plus the beliefs seam, and
-  it is **not wired into any live admission path**
-  (observe window; off by default by construction).
-  Intended call sites, for the integration pass:
+  This module is pure state plus the beliefs seam.
+  `Cybernetic.Workloads.SDLC.Admission` wires it into
+  admission default-off (observe window protected).
+  Its call sites:
 
   1. `Cybernetic.Workloads.SDLC.Intake` gate (§4.1
      case 5): after the SeenSet gate and before
@@ -87,8 +90,8 @@ defmodule Cybernetic.VSM.Node.Accounting do
   @default_token_ceiling 10_000_000
   @kinds [:coder, :triage, :reviewer, :tester, :tool]
   @paths [:event, :backstop]
-  @statuses [:reserved, :metered, :settled]
-  @audit_types [:budget_installed, :reserved, :metered, :settled]
+  @statuses [:reserved, :metered, :settled, :voided]
+  @audit_types [:budget_installed, :reserved, :metered, :settled, :voided]
 
   @ledger_keys [:audit, :budgets, :reservations, :version]
   @budget_keys [
@@ -130,7 +133,7 @@ defmodule Cybernetic.VSM.Node.Accounting do
           coder_tasks: 0 | 1,
           tokens: pos_integer(),
           metered_tokens: non_neg_integer() | nil,
-          status: :reserved | :metered | :settled
+          status: :reserved | :metered | :settled | :voided
         }
 
   @type audit_record :: %{
@@ -332,6 +335,52 @@ defmodule Cybernetic.VSM.Node.Accounting do
   end
 
   def settle(_state, _reservation_id, _attrs), do: {:error, :invalid_request}
+
+  @doc """
+  Void a reservation whose task was never admitted
+  (`:at` required; optional atom `:reason` is validated
+  but the fleet audit, not this exact ledger shape,
+  carries it). Only `:reserved` with no metering may
+  void. Metered, settled, or already-voided work is
+  refused: this never refunds accepted/performed work.
+  The id remains used forever.
+  """
+  @spec void_unadmitted(t(), String.t(), map()) ::
+          {:ok, ledger(), audit_record()} | {:error, atom()}
+  def void_unadmitted(state, reservation_id, attrs) when is_map(attrs) do
+    with {:ok, ledger} <- known(state),
+         {:ok, reservation} <- fetch_unadmitted(ledger, reservation_id),
+         {:ok, at} <- void_attrs(attrs) do
+      budget = ledger.budgets[reservation.budget_id]
+
+      record =
+        audit_record(ledger, :voided, at, budget, reservation.id,
+          coder_tasks: reservation.coder_tasks,
+          tokens: reservation.tokens
+        )
+
+      ledger =
+        ledger
+        |> put_in([:reservations, reservation.id], %{reservation | status: :voided})
+        |> append_audit(record)
+
+      {:ok, ledger, record}
+    else
+      {:error, reason, _detail} -> {:error, reason}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  def void_unadmitted(_state, _reservation_id, _attrs), do: {:error, :invalid_request}
+
+  @doc "One reservation by id, or nil (unknown ledgers answer nil, never a fabricated record)."
+  @spec reservation(t(), String.t()) :: reservation() | nil
+  def reservation(state, reservation_id) do
+    case known(state) do
+      {:ok, ledger} -> ledger.reservations[reservation_id]
+      {:error, _reason, _detail} -> nil
+    end
+  end
 
   # ------------------------------------------------------------------
   # The gate
@@ -574,6 +623,7 @@ defmodule Cybernetic.VSM.Node.Accounting do
   end
 
   defp valid_metering?(%{status: :settled, metered_tokens: nil}), do: true
+  defp valid_metering?(%{status: :voided, metered_tokens: nil}), do: true
 
   defp valid_metering?(%{status: :settled} = reservation) do
     positive_integer?(reservation.metered_tokens) and
@@ -651,7 +701,7 @@ defmodule Cybernetic.VSM.Node.Accounting do
     records = Enum.filter(ledger.audit, &(&1.reservation_id == reservation.id))
 
     reserved_once?(records, reservation) and metered_exactly?(records, reservation) and
-      settled_exactly?(records, reservation)
+      settled_exactly?(records, reservation) and voided_exactly?(records, reservation)
   end
 
   defp reserved_once?(records, reservation) do
@@ -680,6 +730,19 @@ defmodule Cybernetic.VSM.Node.Accounting do
           record.tokens == charged_tokens(reservation)
 
       {status, []} when status != :settled ->
+        true
+
+      _other ->
+        false
+    end
+  end
+
+  defp voided_exactly?(records, reservation) do
+    case {reservation.status, Enum.filter(records, &(&1.type == :voided))} do
+      {:voided, [record]} ->
+        record.coder_tasks == reservation.coder_tasks and record.tokens == reservation.tokens
+
+      {status, []} when status != :voided ->
         true
 
       _other ->
@@ -794,7 +857,24 @@ defmodule Cybernetic.VSM.Node.Accounting do
     case ledger.reservations[reservation_id] do
       nil -> {:error, :unknown_reservation}
       %{status: :settled} -> {:error, :already_settled}
+      %{status: :voided} -> {:error, :voided_reservation}
       reservation -> {:ok, reservation}
+    end
+  end
+
+  defp fetch_unadmitted(ledger, reservation_id) do
+    case ledger.reservations[reservation_id] do
+      nil -> {:error, :unknown_reservation}
+      %{status: :reserved, metered_tokens: nil} = reservation -> {:ok, reservation}
+      _other -> {:error, :not_unadmitted}
+    end
+  end
+
+  defp void_attrs(attrs) do
+    if valid_at?(attrs[:at]) and (is_nil(attrs[:reason]) or is_atom(attrs[:reason])) do
+      {:ok, attrs.at}
+    else
+      {:error, :invalid_request}
     end
   end
 
@@ -845,7 +925,7 @@ defmodule Cybernetic.VSM.Node.Accounting do
   end
 
   defp open_reservations(ledger, budget_id) do
-    reservations_for(ledger, budget_id, &(&1.status != :settled))
+    reservations_for(ledger, budget_id, &(&1.status in [:reserved, :metered]))
   end
 
   defp charged_tokens(reservation), do: reservation.metered_tokens || reservation.tokens
