@@ -6,10 +6,10 @@ defmodule Cybernetic.Trust.Ledger.Library do
   `Vaos.Ledger.Epistemic.Ledger` under its own supervision
   with its own store path, and hands this adapter the server.
 
-  Shapes as plain-read from the "proper and whole" branch
-  (`592ab45`, merged to master as `d49adf2c`; the merged
-  tree itself was neither checked out nor run in this
-  build): keyword attributes in, the
+  Shapes re-verified against the merged ledger tree
+  (`d49adf2c`, Jay-approved 2026-12-10; its 438-test suite
+  green, and this adapter now proven against the real
+  bundled library in tests): keyword attributes in, the
   created struct out (`{:error, :not_found}` for evidence or
   attacks on an unknown claim), and
   `consistency_pass/2` returning `:ok`,
@@ -18,15 +18,12 @@ defmodule Cybernetic.Trust.Ledger.Library do
   backlog moves when the controller is present; a digest
   never fails because a next move could not be ranked.
 
-  The ledger is deliberately not a fleet dependency in this
-  build: `new/1` refuses with `:vaos_ledger_not_bundled`
-  when the library is absent, and the module seam
-  (`ledger_module:` / `controller_module:`) is what the
-  hermetic tests drive with a stub speaking the ledger's
-  shapes. Bundling it — dependency, supervision, store
-  path — is the named integration step, not a hidden one.
-  Live status: untested against a running ledger in this
-  build; shape-tested only.
+  The ledger is bundled as a local path dependency with
+  `runtime: false` (see `mix.exs`); it is started only by
+  `Cybernetic.Trust.Ledger.Supervision` when the trust loop
+  is explicitly enabled with a store path, or by tests with
+  a temp path. `new/1` still refuses with
+  `:vaos_ledger_not_bundled` if the named module is absent.
   """
 
   @behaviour Cybernetic.Trust.Ledger

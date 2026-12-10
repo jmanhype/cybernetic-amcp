@@ -122,7 +122,18 @@ defmodule Cybernetic.MixProject do
       {:opentelemetry_phoenix, "~> 1.2"},
 
       # Prometheus metrics exporter
-      {:telemetry_metrics_prometheus_core, "~> 1.1"}
+      {:telemetry_metrics_prometheus_core, "~> 1.1"},
+
+      # vaos-ledger (Stream F, local proof): path dependency to the
+      # sibling ledger checkout re-verified at d49adf2c, overridable
+      # with VAOS_LEDGER_PATH. LOCAL packaging only -- product
+      # packaging must replace this with a pinned git/Hex/vendored
+      # source before any other host builds it. runtime: false is
+      # load-bearing: the ledger OTP application is never auto-started;
+      # Cybernetic.Trust.Ledger.Supervision starts its GenServer under
+      # fleet supervision only when the trust loop is explicitly enabled.
+      {:vaos_ledger,
+       path: System.get_env("VAOS_LEDGER_PATH", "../verify-vaos-ledger"), runtime: false}
     ]
     |> Enum.reject(&is_nil/1)
   end

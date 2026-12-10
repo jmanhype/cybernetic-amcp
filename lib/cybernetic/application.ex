@@ -331,6 +331,7 @@ defmodule Cybernetic.Application do
           |> Kernel.++(telemetry_children())
           |> Kernel.++(audit_children())
           |> Kernel.++(continuity_restore_children())
+          |> Kernel.++(Cybernetic.Trust.Ledger.Supervision.children())
         end
 
       opts = [

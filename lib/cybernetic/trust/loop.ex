@@ -34,8 +34,14 @@ defmodule Cybernetic.Trust.Loop do
      under `needs_you`; the kernel is never asked for a
      credential the belief cannot support.
   6. **Budget precondition.** An optional `budget_gate`
-     function (the accounting seam: reserve before
+     function (the accounting seam --
+     `Cybernetic.Trust.AccountingGate`; reserve before
      credential, settle at the call site) may refuse here.
+     It may return `:ok | {:error, reason}`, or carry the
+     accounting gate state as `{:ok, gate_state} |
+     {:error, reason, gate_state}`; a carried state is
+     preserved verbatim in the result, the action record,
+     or the block, for the disposition/audit record.
   7. **Intent-bound credential.** The declared intent is
      bound to the trigger identity, the claim, and the
      mandate before fingerprinting, so a credential cannot
@@ -71,14 +77,16 @@ defmodule Cybernetic.Trust.Loop do
   @type result :: %{
           claim: Claim.t(),
           action_record: map(),
-          digest: Digest.t()
+          digest: Digest.t(),
+          budget_gate_state: map() | nil
         }
 
   @type block :: %{
           reason: term(),
           trigger_identity: String.t(),
           claim: Claim.t() | nil,
-          digest: Digest.t() | nil
+          digest: Digest.t() | nil,
+          budget_gate_state: map() | nil
         }
 
   @doc """
@@ -88,7 +96,7 @@ defmodule Cybernetic.Trust.Loop do
   `ledger: {module, client}`, `owner:`, and `global_stop:`.
   Optional: `enabled:` (default `Cybernetic.Trust.Config`),
   `now:` (default the current time), `budget_gate:`
-  (`Mandate.t() -> :ok | {:error, term()}`), and `perform:`
+  (`Mandate.t() -> :ok | {:ok, map()} | {:error, term()} | {:error, term(), map()}`), and `perform:`
   (`(Credential.t(), context -> {:ok, result_ref} | {:error, term()})`).
 
   Returns `{:ok, result}`, `{:blocked, block}` for every
@@ -123,6 +131,7 @@ defmodule Cybernetic.Trust.Loop do
            global_stop: Keyword.fetch!(opts, :global_stop),
            now: Keyword.get(opts, :now, DateTime.utc_now()),
            budget_gate: Keyword.get(opts, :budget_gate),
+           budget_gate_state: nil,
            perform: Keyword.get(opts, :perform)
          }}
 
@@ -156,9 +165,14 @@ defmodule Cybernetic.Trust.Loop do
 
     with {:ok, claim} <- register(event, ledger, client) do
       case ledger.consistency_gate(client, claim.id) do
-        :ok -> budget_then_credential(event, deps, claim)
-        {:blocked, reasons} -> blocked_with_digest({:consistency_gate, reasons}, event, deps, claim)
-        {:error, _reason} = error -> error
+        :ok ->
+          budget_then_credential(event, deps, claim)
+
+        {:blocked, reasons} ->
+          blocked_with_digest({:consistency_gate, reasons}, event, deps, claim)
+
+        {:error, _reason} = error ->
+          error
       end
     end
   end
@@ -193,9 +207,21 @@ defmodule Cybernetic.Trust.Loop do
 
   defp budget_then_credential(event, deps, claim) do
     case deps.budget_gate && deps.budget_gate.(event.mandate) do
-      nil -> credential(event, deps, claim)
-      :ok -> credential(event, deps, claim)
-      {:error, reason} -> blocked_with_digest({:budget_gate, reason}, event, deps, claim)
+      nil ->
+        credential(event, deps, claim)
+
+      :ok ->
+        credential(event, deps, claim)
+
+      {:ok, gate_state} ->
+        credential(event, %{deps | budget_gate_state: gate_state}, claim)
+
+      {:error, reason} ->
+        blocked_with_digest({:budget_gate, reason}, event, deps, claim)
+
+      {:error, reason, gate_state} ->
+        deps = %{deps | budget_gate_state: gate_state}
+        blocked_with_digest({:budget_gate, reason}, event, deps, claim)
     end
   end
 
@@ -234,7 +260,9 @@ defmodule Cybernetic.Trust.Loop do
   defp act(event, deps, claim, declaration, credential) do
     case deps.perform do
       nil ->
-        record = action_record(event, deps, claim, declaration, credential, :authorized_unperformed, nil)
+        record =
+          action_record(event, deps, claim, declaration, credential, :authorized_unperformed, nil)
+
         finish(event, deps, claim, record)
 
       perform ->
@@ -265,11 +293,16 @@ defmodule Cybernetic.Trust.Loop do
     case kernel.record_audit(client, credential, attrs) do
       {:ok, audit_ref} ->
         credential = %{credential | audit_ref: audit_ref}
-        record = action_record(event, deps, claim, declaration, credential, :performed, result_ref)
+
+        record =
+          action_record(event, deps, claim, declaration, credential, :performed, result_ref)
+
         finish(event, deps, claim, record)
 
       {:error, reason} ->
-        record = action_record(event, deps, claim, declaration, credential, :performed, result_ref)
+        record =
+          action_record(event, deps, claim, declaration, credential, :performed, result_ref)
+
         {:error, {:audit_record_failed, reason, record}}
     end
   end
@@ -278,7 +311,13 @@ defmodule Cybernetic.Trust.Loop do
     {ledger, client} = deps.ledger
 
     with {:ok, digest} <- ledger.digest(client, [record], deps.now) do
-      {:ok, %{claim: claim, action_record: record, digest: digest}}
+      {:ok,
+       %{
+         claim: claim,
+         action_record: record,
+         digest: digest,
+         budget_gate_state: deps.budget_gate_state
+       }}
     end
   end
 
@@ -299,6 +338,7 @@ defmodule Cybernetic.Trust.Loop do
       },
       credential: Credential.public_record(credential),
       mandate: Mandate.to_audit(event.mandate),
+      budget_gate_state: deps.budget_gate_state,
       promotion: :human_only,
       auto_merge: false,
       recorded_at: DateTime.to_iso8601(deps.now)
@@ -314,10 +354,16 @@ defmodule Cybernetic.Trust.Loop do
         {:error, _reason} -> nil
       end
 
-    {:blocked, block(reason, event, claim, digest)}
+    {:blocked, block(reason, event, claim, digest, deps.budget_gate_state)}
   end
 
-  defp block(reason, event, claim, digest) do
-    %{reason: reason, trigger_identity: event.identity, claim: claim, digest: digest}
+  defp block(reason, event, claim, digest, budget_gate_state \\ nil) do
+    %{
+      reason: reason,
+      trigger_identity: event.identity,
+      claim: claim,
+      digest: digest,
+      budget_gate_state: budget_gate_state
+    }
   end
 end
