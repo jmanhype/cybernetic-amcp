@@ -861,8 +861,13 @@ case System.get_env("VAOS_FLEET_SANDBOX_CONFIG_FILE") do
                     {dispatch_string_keys[key], value}
 
                   {key, value} when is_map_key(dispatch_number_keys, key) ->
-                    unless is_integer(value) and value >= 0 do
-                      raise "sandbox podman dispatch #{key} must be a non-negative integer"
+                    min =
+                      if key in ["remote_operator_uid", "remote_operator_gid"],
+                        do: 0,
+                        else: 1
+
+                    unless is_integer(value) and value >= min do
+                      raise "sandbox podman dispatch #{key} must be an integer >= #{min}"
                     end
 
                     {dispatch_number_keys[key], value}
@@ -893,8 +898,15 @@ case System.get_env("VAOS_FLEET_SANDBOX_CONFIG_FILE") do
               {string_keys[key], value}
 
             {key, value} when is_map_key(number_keys, key) ->
-              unless is_integer(value) and value >= 0 do
-                raise "sandbox podman #{key} must be a non-negative integer"
+              # operator ids may be 0-shaped here (the adapter
+              # refuses a root operator identity itself); every
+              # other number is a limit/timeout the adapter
+              # requires >= 1, so refuse 0 at boot instead of
+              # per-check (port addition, Opus H1/M2).
+              min = if key in ["operator_uid", "operator_gid"], do: 0, else: 1
+
+              unless is_integer(value) and value >= min do
+                raise "sandbox podman #{key} must be an integer >= #{min}"
               end
 
               {number_keys[key], value}
@@ -907,5 +919,76 @@ case System.get_env("VAOS_FLEET_SANDBOX_CONFIG_FILE") do
 
       _other ->
         raise "sandbox podman must be a JSON object"
+    end
+
+    # Cross-section validation (port addition, 2026-12-13,
+    # Opus review H1; backport to kit): shape-valid sections
+    # that disagree with each other used to boot cleanly and
+    # then fail every gate check at run time, burning each
+    # item's coder attempts into the dead-letter set — the
+    # same rollout failure as deploying with no adapter at
+    # all. A sandbox the operator meant to configure must
+    # refuse at boot, not per item. This checks only what
+    # the JSON itself proves; host facts (image pulled,
+    # seccomp/helper trust, dispatch reachability) still
+    # fail closed per check in the adapter.
+    sandbox_adapter = sandbox["adapter"]
+    sandbox_podman = sandbox["podman"]
+    sandbox_checks = sandbox["command_checks"]
+
+    cond do
+      sandbox_adapter == "podman" and not is_map(sandbox_podman) ->
+        raise "sandbox adapter \"podman\" requires a podman object"
+
+      sandbox_adapter != "podman" and
+          (is_map(sandbox_podman) or is_map(sandbox_checks)) ->
+        raise "sandbox podman/command_checks without adapter \"podman\" " <>
+                "would silently stay on the fail-closed Noop adapter"
+
+      sandbox_adapter == "podman" ->
+        required = ["mode", "image", "seccomp_profile", "allowed_base", "checks"]
+        missing = Enum.reject(required, &Map.has_key?(sandbox_podman, &1))
+
+        unless missing == [] do
+          raise "sandbox podman is missing required keys: #{Enum.join(missing, ", ")}"
+        end
+
+        unless is_map(sandbox_podman["checks"]) and
+                 map_size(sandbox_podman["checks"]) > 0 do
+          raise "sandbox podman checks must be a non-empty JSON object"
+        end
+
+        if is_map(sandbox_podman["dispatch"]) do
+          dispatch_required = [
+            "host",
+            "ssh_config",
+            "remote_base",
+            "remote_operator_uid",
+            "remote_operator_gid"
+          ]
+
+          dispatch_missing =
+            Enum.reject(dispatch_required, &Map.has_key?(sandbox_podman["dispatch"], &1))
+
+          unless dispatch_missing == [] do
+            raise "sandbox podman dispatch is missing required keys: " <>
+                    Enum.join(dispatch_missing, ", ")
+          end
+        end
+
+        if is_map(sandbox_checks) do
+          unknown =
+            sandbox_checks
+            |> Map.values()
+            |> Enum.reject(&Map.has_key?(sandbox_podman["checks"], &1))
+
+          unless unknown == [] do
+            raise "sandbox command_checks names checks missing from " <>
+                    "podman checks: #{Enum.join(Enum.uniq(unknown), ", ")}"
+          end
+        end
+
+      true ->
+        :ok
     end
 end
