@@ -510,6 +510,10 @@ defmodule Cybernetic.Workloads.SDLC.EOS do
          # would execute on the host. The patch applies to
          # a plain tree; no repository is needed.
          {:ok, _} <- File.rm_rf(Path.join(workdir, ".git")),
+         # Verify the strip took: a surviving .git would
+         # hand git the target's filter config (Opus
+         # M-B, 2026-12-13).
+         {:error, :enoent} <- File.lstat(Path.join(workdir, ".git")),
          :ok <- apply_patch(workdir, patch) do
       try do
         hashes =
@@ -548,6 +552,7 @@ defmodule Cybernetic.Workloads.SDLC.EOS do
       end
     else
       {:error, reason, _file} -> {:error, {:copy_failed, reason}}
+      {:ok, _stat} -> {:error, :git_dir_strip_failed}
       {:error, reason} -> {:error, reason}
     end
   end
@@ -582,19 +587,9 @@ defmodule Cybernetic.Workloads.SDLC.EOS do
     try do
       # The copy's .git was stripped by the caller, so no
       # target config/attributes (filter drivers) are
-      # read; also neutralize host git config.
-      git_args = [
-        "-c",
-        "core.fsmonitor=false",
-        "-c",
-        "core.hooksPath=/dev/null",
-        "apply",
-        patch_file
-      ]
-
-      git_env = [{"GIT_CONFIG_NOSYSTEM", "1"}, {"GIT_CONFIG_GLOBAL", "/dev/null"}]
-
-      case System.cmd("git", git_args, cd: workdir, env: git_env, stderr_to_stdout: true) do
+      # read; HostGit also neutralizes host git config
+      # and inherited GIT_* redirection.
+      case Cybernetic.Workloads.SDLC.HostGit.run(["apply", patch_file], workdir) do
         {_, 0} -> :ok
         {output, _} -> {:error, {:patch_does_not_apply, String.slice(output, 0, 200)}}
       end

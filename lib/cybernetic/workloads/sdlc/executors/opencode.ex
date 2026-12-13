@@ -100,6 +100,7 @@ defmodule Cybernetic.Workloads.SDLC.Executors.OpencodeExecutor do
 
   alias Cybernetic.VSM.Node.Mandate
   alias Cybernetic.Workloads.SDLC.CommandEnv
+  alias Cybernetic.Workloads.SDLC.HostGit
 
   @default_command "opencode"
 
@@ -303,28 +304,41 @@ defmodule Cybernetic.Workloads.SDLC.Executors.OpencodeExecutor do
   # -- git (the GLM executor's isolation discipline) -----
 
   defp capture_diff(workdir) do
-    with {_, 0} <- System.cmd("git", ["add", "-A"], cd: workdir, stderr_to_stdout: true),
+    # Re-sanitize: the agent process wrote freely in
+    # this copy since isolated_copy sanitized it, and
+    # host git must not honor a re-planted .git/config
+    # (filter drivers) the agent left behind (Opus H1,
+    # 2026-12-13).
+    with :ok <- HostGit.sanitize_copy(workdir, require_repo: true),
+         {_, 0} <- HostGit.run(["add", "-A"], workdir),
+         :ok <- HostGit.sanitize_copy(workdir, require_repo: true),
          {patch, 0} <-
-           System.cmd("git", ["diff", "--cached"], cd: workdir, stderr_to_stdout: true) do
+           HostGit.run(["diff", "--cached", "--no-ext-diff", "--no-textconv"], workdir) do
       {:ok, patch}
     else
+      {:error, reason} -> {:error, {:unsafe_git_dir, reason}}
       {output, _code} -> {:error, {:git_failed, String.slice(output, 0, 200)}}
     end
   end
 
   defp changed_files(workdir) do
-    case System.cmd("git", ["diff", "--cached", "--name-only"],
-           cd: workdir,
-           stderr_to_stdout: true
-         ) do
-      {output, 0} -> output |> String.split("\n", trim: true)
+    with :ok <- HostGit.sanitize_copy(workdir, require_repo: true),
+         {output, 0} <-
+           HostGit.run(
+             ["diff", "--cached", "--name-only", "--no-ext-diff", "--no-textconv"],
+             workdir
+           ) do
+      String.split(output, "\n", trim: true)
+    else
       _ -> []
     end
   end
 
   defp file_list(workdir) do
-    case System.cmd("git", ["ls-files"], cd: workdir, stderr_to_stdout: true) do
-      {output, 0} -> output |> String.split("\n", trim: true) |> Enum.take(200)
+    with :ok <- HostGit.sanitize_copy(workdir, require_repo: true),
+         {output, 0} <- HostGit.run(["ls-files"], workdir) do
+      output |> String.split("\n", trim: true) |> Enum.take(200)
+    else
       _ -> []
     end
   end
@@ -339,14 +353,24 @@ defmodule Cybernetic.Workloads.SDLC.Executors.OpencodeExecutor do
     workdir = Path.join(System.tmp_dir!(), "s1_opencode_#{suffix}")
 
     with {:ok, _files} <- File.cp_r(repo_path, workdir),
-         {_, 0} <-
-           System.cmd("git", ["reset", "--hard", "HEAD"], cd: workdir, stderr_to_stdout: true),
-         {_, 0} <- System.cmd("git", ["clean", "-fd"], cd: workdir, stderr_to_stdout: true) do
+         # The copy's .git is target-controlled: sanitize
+         # it before the first host git call so filter /
+         # diff / fsmonitor drivers in its config cannot
+         # execute on the host (HostGit). Note the agent
+         # process itself runs in this copy by design;
+         # this fence is for the host git calls around it.
+         :ok <- HostGit.sanitize_copy(workdir, require_repo: true),
+         {_, 0} <- HostGit.run(["reset", "--hard", "HEAD"], workdir),
+         {_, 0} <- HostGit.run(["clean", "-fd"], workdir) do
       {:ok, workdir}
     else
       {:error, reason, _file} ->
         File.rm_rf(workdir)
         {:error, {:copy_failed, reason}}
+
+      {:error, reason} ->
+        File.rm_rf(workdir)
+        {:error, {:unsafe_git_dir, reason}}
 
       {output, _code} ->
         File.rm_rf(workdir)

@@ -145,7 +145,9 @@ defmodule Cybernetic.Workloads.SDLC.SandboxRunnerTest do
   end
 
   test "a check that ran and failed reports its own exit status", ctx do
-    result({:error, {:check_failed, %{exit_status: 3, output_hash: @hash, check_name: :mix_test}}})
+    result(
+      {:error, {:check_failed, %{exit_status: 3, output_hash: @hash, check_name: :mix_test}}}
+    )
 
     assert {output, 3, :ran} = SandboxRunner.run("mix test", ctx.cwd)
     assert output =~ "mix_test"
@@ -154,7 +156,9 @@ defmodule Cybernetic.Workloads.SDLC.SandboxRunnerTest do
   end
 
   test "check_failed with exit status 0 is never reported as exit 0", ctx do
-    result({:error, {:check_failed, %{exit_status: 0, output_hash: @hash, check_name: :mix_test}}})
+    result(
+      {:error, {:check_failed, %{exit_status: 0, output_hash: @hash, check_name: :mix_test}}}
+    )
 
     assert {_output, exit_code, outcome} = SandboxRunner.run("mix test", ctx.cwd)
     assert exit_code != 0
@@ -425,7 +429,11 @@ defmodule Cybernetic.Workloads.SDLC.SandboxRunnerTest do
       "\"-c\""
     ]
 
-    for {file, source} <- [{"gates.ex", gates}, {"tester.ex", tester}, {"sandbox_runner.ex", runner}],
+    for {file, source} <- [
+          {"gates.ex", gates},
+          {"tester.ex", tester},
+          {"sandbox_runner.ex", runner}
+        ],
         forbidden <- shell_forms do
       refute String.contains?(source, forbidden),
              "#{file} must not contain #{inspect(forbidden)}"
@@ -433,14 +441,16 @@ defmodule Cybernetic.Workloads.SDLC.SandboxRunnerTest do
 
     # The tester and the runner start no host process at
     # all; the gates keep exactly one, the operator's
-    # `git apply` onto the throwaway copy.
+    # `git apply` onto the throwaway copy — through
+    # HostGit (2026-12-13 filter-driver hardening), with
+    # the copy sanitized first. The full host-git
+    # contract lives in host_git_test.exs.
     system_cmd = "System" <> ".cmd"
     refute String.contains?(tester, system_cmd)
     refute String.contains?(runner, system_cmd)
-
-    assert Regex.scan(~r/System\.cmd\(\s*("[^"]*"|\S+)/, gates) == [
-             [system_cmd <> "(\"git\"", "\"git\""]
-           ]
+    refute String.contains?(gates, system_cmd)
+    assert gates =~ ~s|HostGit.run(["apply", patch_file], copy)|
+    assert gates =~ "HostGit.sanitize_copy(workdir)"
 
     # Both default runners are the sandbox bridge.
     for source <- [gates, tester] do

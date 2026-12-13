@@ -127,6 +127,7 @@ defmodule Cybernetic.Workloads.SDLC.Gates do
 
   alias Cybernetic.VSM.Node.Mandate
   alias Cybernetic.Workloads.SDLC.Gates.RepoSetup
+  alias Cybernetic.Workloads.SDLC.HostGit
   alias Cybernetic.Workloads.SDLC.Ratchet
   alias Cybernetic.Workloads.SDLC.SandboxRunner
 
@@ -329,6 +330,7 @@ defmodule Cybernetic.Workloads.SDLC.Gates do
     case item[:reproduction] do
       command when is_binary(command) ->
         {base_output, base_exit, base_outcome} = run_command(runner, command, base_copy)
+
         {patched_output, patched_exit, patched_outcome} =
           run_command(runner, command, patched_copy)
 
@@ -375,6 +377,7 @@ defmodule Cybernetic.Workloads.SDLC.Gates do
       results =
         Enum.map(commands, fn command ->
           {base_output, base_exit, base_outcome} = run_command(runner, command, base_copy)
+
           {patched_output, patched_exit, patched_outcome} =
             run_command(runner, command, patched_copy)
 
@@ -524,7 +527,7 @@ defmodule Cybernetic.Workloads.SDLC.Gates do
     File.write!(patch_file, patch)
 
     try do
-      case System.cmd("git", ["apply", patch_file], cd: copy, stderr_to_stdout: true) do
+      case HostGit.run(["apply", patch_file], copy) do
         {_, 0} -> :ok
         {output, _} -> {:error, {:patch_does_not_apply, String.slice(output, 0, 200)}}
       end
@@ -537,9 +540,23 @@ defmodule Cybernetic.Workloads.SDLC.Gates do
     suffix = Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
     workdir = Path.join(System.tmp_dir!(), "s1_gates_#{suffix}")
 
-    case File.cp_r(repo_path, workdir) do
-      {:ok, _files} -> {:ok, workdir}
-      {:error, reason, _file} -> {:error, {:copy_failed, reason}}
+    with {:ok, _files} <- File.cp_r(repo_path, workdir),
+         # The copy's .git is target-controlled: sanitize
+         # it before `git apply` (and before any runner
+         # command) so filter/diff/fsmonitor drivers in
+         # its config cannot execute on the host
+         # (HostGit). A plain tree without .git is fine:
+         # apply needs no repository.
+         :ok <- HostGit.sanitize_copy(workdir) do
+      {:ok, workdir}
+    else
+      {:error, reason, _file} ->
+        File.rm_rf(workdir)
+        {:error, {:copy_failed, reason}}
+
+      {:error, reason} ->
+        File.rm_rf(workdir)
+        {:error, {:unsafe_git_dir, reason}}
     end
   end
 
