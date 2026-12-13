@@ -60,13 +60,24 @@ defmodule Cybernetic.Workloads.SDLC.Workers.TesterTest do
     mandate
   end
 
+  # The fixture commands are this test's own, so they run
+  # through an explicitly injected runner: the default
+  # runner is the sandbox bridge (Slice 9) and refuses
+  # anything that is not an allowlisted sandbox check.
+  defp runner, do: &Cybernetic.TestSupport.HostShellRunner.run/2
+
   defp test_runs do
     Log.entries_between()
     |> Enum.filter(&(&1["type"] == "s1_test_run"))
   end
 
   test "exit 0 is a pass, recorded with the command", ctx do
-    run_ctx = %{config: ctx.config, repo_path: ctx.repo, belief_opts: ctx.belief_opts}
+    run_ctx = %{
+      config: ctx.config,
+      repo_path: ctx.repo,
+      belief_opts: ctx.belief_opts,
+      runner: runner()
+    }
     assert {:ok, artifact} = Tester.run(mandate("true"), run_ctx)
 
     assert artifact.verdict == :pass
@@ -89,7 +100,8 @@ defmodule Cybernetic.Workloads.SDLC.Workers.TesterTest do
     assert {:ok, artifact} =
              Tester.run(mandate("echo boom && exit 3"), %{
                config: ctx.config,
-               repo_path: ctx.repo
+               repo_path: ctx.repo,
+               runner: runner()
              })
 
     assert artifact.verdict == :fail
@@ -109,7 +121,8 @@ defmodule Cybernetic.Workloads.SDLC.Workers.TesterTest do
     assert {:ok, artifact} =
              Tester.run(mandate("echo changed > code.txt && echo marker > new.txt"), %{
                config: ctx.config,
-               repo_path: ctx.repo
+               repo_path: ctx.repo,
+               runner: runner()
              })
 
     assert artifact.verdict == :pass
@@ -118,6 +131,31 @@ defmodule Cybernetic.Workloads.SDLC.Workers.TesterTest do
 
     # The copy is gone afterwards.
     assert copies.() == before
+  end
+
+  test "not_executed and infra_error are fails, never passes", ctx do
+    for outcome <- [:not_executed, :infra_error] do
+      runner = fn _command, _cwd -> {"refused", 0, outcome} end
+
+      assert {:ok, artifact} =
+               Tester.run(mandate("mix test"), %{
+                 config: ctx.config,
+                 repo_path: ctx.repo,
+                 belief_opts: ctx.belief_opts,
+                 runner: runner
+               })
+
+      assert artifact.verdict == :fail
+      assert artifact.outcome == outcome
+      # The contradictory exit 0 is corrected: the record
+      # never reads as a pass the outcome denies.
+      assert artifact.exit_code == 1
+    end
+
+    assert [
+             %{"payload" => %{"outcome" => "not_executed"}},
+             %{"payload" => %{"outcome" => "infra_error"}}
+           ] = test_runs()
   end
 
   test "no command in the mandate is an honest error", ctx do

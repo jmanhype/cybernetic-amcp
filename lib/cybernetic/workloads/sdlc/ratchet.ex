@@ -91,8 +91,9 @@ defmodule Cybernetic.Workloads.SDLC.Ratchet do
       mode: :fail,
       description:
         "Base and patched runs fail with the same environment/startup " <>
-          "signature, so the comparison never exercised the code: the " <>
-          "evidence is vacuous and can support no verdict.",
+          "signature — or, under the hash-only sandbox runner, with the " <>
+          "identical output_hash — so the comparison never exercised " <>
+          "the code: the evidence is vacuous and can support no verdict.",
       origin:
         "2026-12-06 fleet runs — the image's python3 shipped no pytest, " <>
           "so base and patched died identically at interpreter startup " <>
@@ -232,11 +233,9 @@ defmodule Cybernetic.Workloads.SDLC.Ratchet do
   defp vacuous_in_reproduction(%{base_exit: base_exit, patched_exit: patched_exit} = result)
        when is_integer(base_exit) and is_integer(patched_exit) do
     if base_exit != 0 and patched_exit != 0 do
-      base_signature = startup_signature(result[:base_output_tail])
-      patched_signature = startup_signature(result[:patched_output_tail])
-
-      if base_signature != nil and base_signature == patched_signature do
-        hit(:vacuous_reproduction, %{source: :reproduction, signature: base_signature})
+      case vacuous_signature(result) do
+        nil -> nil
+        signature -> hit(:vacuous_reproduction, %{source: :reproduction, signature: signature})
       end
     end
   end
@@ -245,20 +244,61 @@ defmodule Cybernetic.Workloads.SDLC.Ratchet do
 
   defp vacuous_in_regression(%{commands: [_ | _] = commands}) do
     if Enum.all?(commands, &vacuous_command?/1) do
-      hit(:vacuous_reproduction, %{source: :regression, commands: length(commands)})
+      signatures =
+        commands
+        |> Enum.map(&vacuous_signature/1)
+        |> Enum.uniq()
+
+      hit(:vacuous_reproduction, %{
+        source: :regression,
+        commands: length(commands),
+        signature: hd(signatures)
+      })
     end
   end
 
   defp vacuous_in_regression(_other), do: nil
 
   defp vacuous_command?(%{label: :fail_to_fail} = result) do
-    base_signature = startup_signature(result[:base_output_tail])
-    patched_signature = startup_signature(result[:patched_output_tail])
-
-    base_signature != nil and base_signature == patched_signature
+    vacuous_signature(result) != nil
   end
 
   defp vacuous_command?(_other), do: false
+
+  # Two failing runs are vacuous evidence when they died
+  # the same way: the same startup signature in their
+  # output text (injected/host runners), or — under the
+  # sandbox runner, whose tails carry an output hash
+  # instead of text and can therefore never match a
+  # startup signature — the identical `output_hash` on
+  # both sides, i.e. byte-identical output. A startup
+  # death whose hashes differ (a path or timestamp in
+  # the message) stays indistinguishable from a genuine
+  # failure in hash-only evidence; refusals and infra
+  # faults no longer reach this check as `:fail_to_fail`
+  # at all, because the gates label them
+  # `:not_executed` / `:infra_error` and fail.
+  defp vacuous_signature(result) do
+    base_signature = startup_signature(result[:base_output_tail])
+    patched_signature = startup_signature(result[:patched_output_tail])
+    base_hash = output_hash(result[:base_output_tail])
+    patched_hash = output_hash(result[:patched_output_tail])
+
+    cond do
+      base_signature != nil and base_signature == patched_signature -> base_signature
+      base_hash != nil and base_hash == patched_hash -> :identical_output_hash
+      true -> nil
+    end
+  end
+
+  defp output_hash(tail) when is_binary(tail) do
+    case Regex.run(~r/output_hash ([0-9a-f]{16,})/, tail) do
+      [_, hash] -> hash
+      _no_hash -> nil
+    end
+  end
+
+  defp output_hash(_other), do: nil
 
   defp startup_signature(tail) when is_binary(tail) do
     Enum.find_value(@startup_signatures, fn {name, pattern} ->

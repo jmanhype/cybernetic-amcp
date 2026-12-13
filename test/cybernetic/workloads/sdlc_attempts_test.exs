@@ -227,7 +227,11 @@ defmodule Cybernetic.Workloads.SDLCAttemptsTest do
       {:ok, %{patch: patch, files_changed: ["answer.txt"], turns: 1, status: :complete}}
     end
 
-    target = %{executor: executor, repo_path: repo}
+    target = %{
+      executor: executor,
+      repo_path: repo,
+      runner: &Cybernetic.TestSupport.HostShellRunner.run/2
+    }
     {:ok, feed_agent} = Agent.start_link(fn -> [coder_item("v1")] end)
 
     report = cycle(node_id, feed_agent, target)

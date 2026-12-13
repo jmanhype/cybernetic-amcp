@@ -202,6 +202,46 @@ defmodule Cybernetic.Workloads.SDLC.RatchetTest do
       assert [%{id: :vacuous_reproduction, mode: :fail}] = hits
     end
 
+    test "fires via regression on identical output_hash under the hash-only sandbox runner" do
+      hash = String.duplicate("ab", 32)
+
+      tail =
+        "sandbox check mix_test failed with exit status 1; output_hash #{hash}. " <>
+          "The sandbox reports an output hash only, not the output text."
+
+      run_gates = %{
+        reproduction: %{verdict: :not_applicable},
+        regression: %{
+          verdict: :pass,
+          commands: [
+            %{
+              label: :fail_to_fail,
+              base_exit: 1,
+              patched_exit: 1,
+              base_outcome: :ran,
+              patched_outcome: :ran,
+              base_output_tail: tail,
+              patched_output_tail: tail
+            }
+          ]
+        },
+        ci: %{verdict: :not_applicable, commands: []}
+      }
+
+      assert [%{id: :vacuous_reproduction, mode: :fail, detail: %{signature: :identical_output_hash}}] =
+               Ratchet.check_evidence(run_gates)
+
+      # Differing hashes are differing output: no hit.
+      other_tail = String.replace(tail, hash, String.duplicate("cd", 32))
+
+      run_gates =
+        put_in(run_gates, [:regression, :commands], [
+          %{hd(run_gates.regression.commands) | patched_output_tail: other_tail}
+        ])
+
+      assert [] == Ratchet.check_evidence(run_gates)
+    end
+
     test "does not fire on genuine, differing test failures" do
       run_gates = %{
         reproduction: %{

@@ -262,7 +262,8 @@ defmodule Cybernetic.Workloads.SDLCDispatchTest do
     workload =
       spawn_sdlc("sdlc/dispatch-coder", [:coder], [coder_item()], %{
         executor: executor,
-        repo_path: repo
+        repo_path: repo,
+        runner: &Cybernetic.TestSupport.HostShellRunner.run/2
       })
 
     assert {:ok, report} = SDLC.run_cycle(workload)
@@ -301,7 +302,8 @@ defmodule Cybernetic.Workloads.SDLCDispatchTest do
     workload =
       spawn_sdlc("sdlc/dispatch-coder-flag", [:coder], [coder_item()], %{
         executor: executor,
-        repo_path: repo
+        repo_path: repo,
+        runner: &Cybernetic.TestSupport.HostShellRunner.run/2
       })
 
     assert {:ok, report} = SDLC.run_cycle(workload)

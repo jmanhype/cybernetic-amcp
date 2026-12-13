@@ -14,11 +14,32 @@ defmodule Cybernetic.Workloads.SDLC.Workers.Tester do
   operator-authored acceptance check, executed only
   inside the throwaway copy. `ctx.runner` is the
   injectable execution seam,
-  `fun.(command, cwd) :: {output, exit_code}`; the
-  default runs the command under `sh -c` in the copy.
+  `fun.(command, cwd) :: {output, exit_code}` (read as
+  `:ran`) or the tri-state
+  `{output, exit_code, :ran | :not_executed | :infra_error}`.
 
-  Verdicts: exit 0 is `:pass`, a non-zero exit is `:fail`
-  — both are completed runs and return `{:ok, artifact}`.
+  The default runner (Slice 9) no longer hands the
+  command to a host shell. It is
+  `Cybernetic.Workloads.SDLC.SandboxRunner`: the command
+  string is looked up, by exact match, in the operator
+  allowlist (`config :cybernetic, :sandbox_command_checks`)
+  and the mapped check name runs in `Cybernetic.Sandbox`
+  against the copy. A command that is not in the
+  allowlist or an unavailable sandbox (the default
+  adapter is the fail-closed Noop) is `:not_executed`;
+  a sandbox infrastructure fault or unproven receipt is
+  `:infra_error`. Either is exit code 1, verdict
+  `:fail`, recorded with its `outcome`, and never
+  executed on the host. A sandbox receipt carries
+  an output hash, not output text, so under the default
+  runner `output_tail` states the check name, exit
+  status, and output hash (or the refusal reason), not
+  the command's own output.
+
+  Verdicts: a `:ran` exit 0 is `:pass`; a `:ran`
+  non-zero exit, `:not_executed`, and `:infra_error`
+  are `:fail` — all return `{:ok, artifact}` with the
+  tri-state `outcome` recorded.
   A run that could not happen at all (no command in the
   mandate, no repo path, a failed copy) returns
   `{:error, reason}`. Every outcome is recorded as
@@ -51,8 +72,8 @@ defmodule Cybernetic.Workloads.SDLC.Workers.Tester do
   alias Cybernetic.VSM.Node.Beliefs
   alias Cybernetic.VSM.Node.Config
   alias Cybernetic.VSM.Node.Mandate
-  alias Cybernetic.Workloads.SDLC.CommandEnv
   alias Cybernetic.Workloads.SDLC.DatabaseState
+  alias Cybernetic.Workloads.SDLC.SandboxRunner
 
   @impl true
   def kind, do: :tester
@@ -68,14 +89,20 @@ defmodule Cybernetic.Workloads.SDLC.Workers.Tester do
       started = System.monotonic_time(:millisecond)
 
       try do
-        {output, exit_code} = runner.(command, workdir)
+        {output, exit_code, outcome} =
+          runner.(command, workdir) |> SandboxRunner.normalize_result()
+
         duration_ms = System.monotonic_time(:millisecond) - started
-        verdict = if exit_code == 0, do: :pass, else: :fail
+        # Only a provably-ran exit 0 passes: a refused or
+        # infra-failed command is `:fail`, never a pass
+        # laundered through its exit code.
+        verdict = if outcome == :ran and exit_code == 0, do: :pass, else: :fail
 
         artifact = %{
           item_id: mandate.item_id,
           kind: :test_run,
           verdict: verdict,
+          outcome: outcome,
           command: command,
           exit_code: exit_code,
           duration_ms: duration_ms,
@@ -96,6 +123,7 @@ defmodule Cybernetic.Workloads.SDLC.Workers.Tester do
           mandate,
           %{
             verdict: :error,
+            outcome: :not_executed,
             command: List.first(mandate.acceptance.tests),
             exit_code: nil,
             duration_ms: 0,
@@ -151,18 +179,13 @@ defmodule Cybernetic.Workloads.SDLC.Workers.Tester do
     end
   end
 
-  defp default_runner(command, cwd) do
-    # The command runs with the release's runtime identity
-    # scrubbed (CommandEnv): inherited as-is, the release
-    # PATH makes a child `mix` boot the release's Erlang
-    # instead of the system one, and the run dies before
-    # the command starts.
-    System.cmd("sh", ["-c", command],
-      cd: cwd,
-      stderr_to_stdout: true,
-      env: CommandEnv.child_env()
-    )
-  end
+  # The default runner is the sandbox bridge (Slice 9):
+  # the mandate's command is target-repo code, so it
+  # runs only as an allowlisted sandbox check. A refusal
+  # comes back `:not_executed` and a sandbox fault
+  # `:infra_error` (both a `:fail` verdict); nothing
+  # here can reach a host shell.
+  defp default_runner(command, cwd), do: SandboxRunner.run(command, cwd)
 
   defp tail(output) when is_binary(output) do
     output
@@ -188,6 +211,7 @@ defmodule Cybernetic.Workloads.SDLC.Workers.Tester do
       repo: Map.get(config.target, :repo),
       item_id: mandate.item_id,
       verdict: artifact.verdict,
+      outcome: Map.get(artifact, :outcome),
       command: artifact.command,
       exit_code: artifact.exit_code,
       duration_ms: artifact.duration_ms,
@@ -204,6 +228,7 @@ defmodule Cybernetic.Workloads.SDLC.Workers.Tester do
         "test:#{mandate.item_id}",
         %{
           verdict: artifact.verdict,
+          outcome: Map.get(artifact, :outcome),
           exit_code: artifact.exit_code,
           duration_ms: artifact.duration_ms,
           command: artifact.command
