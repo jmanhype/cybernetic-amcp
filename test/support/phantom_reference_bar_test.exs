@@ -23,6 +23,15 @@ defmodule Cybernetic.PhantomReferenceBarTest do
   name of the Task.Supervisor Q-29 starts in `application.ex`,
   referenced only as a supervisor argument; proven resolving at
   runtime in the Q-29 merge verification.
+
+  Admission-wiring amendment (2026-12-13, PR #158): three names
+  the branch's new code introduces, none a phantom module —
+  `Cybernetic.Sandbox.Podman.Dispatch.SshTransport` is defined as a
+  nested `defmodule SshTransport` inside `dispatch.ex` (the
+  extraction regex only sees top-level `defmodule Cybernetic.*`);
+  `Cybernetic.Trust` and `Cybernetic.VSM.Node` are namespace
+  prefixes (captured from `Cybernetic.Trust.*` / `Cybernetic.VSM.Node.*`
+  references), same class as `Cybernetic.VSM.System1` above.
   """
   use ExUnit.Case, async: true
 
@@ -39,11 +48,14 @@ defmodule Cybernetic.PhantomReferenceBarTest do
                "Cybernetic.Intelligence.Policy",
                "Cybernetic.PostgrexTypes",
                "Cybernetic.PubSub",
+               "Cybernetic.Sandbox.Podman.Dispatch.SshTransport",
                "Cybernetic.Supervisor",
+               "Cybernetic.Trust",
                "Cybernetic.VSM.AMQPConsumer.S1",
                "Cybernetic.VSM.AMQPConsumer.S2",
                "Cybernetic.VSM.AMQPConsumer.S3",
                "Cybernetic.VSM.AMQPConsumer.S5",
+               "Cybernetic.VSM.Node",
                "Cybernetic.VSM.Recursive.DynamicSup",
                "Cybernetic.VSM.Registry",
                "Cybernetic.VSM.System1",

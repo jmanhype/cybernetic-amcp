@@ -91,9 +91,20 @@ jobs:
       - name: Check compilation
         run: mix compile
       
+      # Sandbox tests install the snapshot helper under a trusted
+      # root (root/euid-owned, non-group/other-writable ancestors).
+      # Their default /usr/local/lib is not writable by the runner
+      # user; $HOME is euid-owned with 0755 ancestors, so stage the
+      # trusted root there via the tests' documented override.
+      - name: Prepare sandbox trusted test root
+        run: |
+          mkdir -p "$HOME/.vaos-trusted-test"
+          chmod 755 "$HOME" "$HOME/.vaos-trusted-test"
+
       - name: Run tests
         env:
           MIX_ENV: test
+          VAOS_SBX_TRUSTED_TEST_ROOT: /home/runner/.vaos-trusted-test
           AMQP_URL: amqp://test:test@localhost:5672
           DATABASE_URL: postgres://postgres:postgres@localhost:5432/cybernetic_test
           REDIS_URL: redis://localhost:6379
