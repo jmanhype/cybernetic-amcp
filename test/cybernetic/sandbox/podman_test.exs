@@ -2442,13 +2442,34 @@ defmodule Cybernetic.Sandbox.PodmanTest do
     assert {:error, :untrusted} = ExecutableTrust.verify(setuid, :script)
   end
 
-  test "helper in this group-writable checkout refused (R4 High, actual layout)", ctx do
-    # The R4 finding's concrete layout: checkout ancestors are
-    # group-writable (2770) and the in-tree helper is 0770. Pointing
-    # the adapter at the in-tree helper must refuse, not execute it.
-    opts = Keyword.put(ctx.opts, :snapshot_helper_path, helper_path())
+  test "helper under group-writable ancestor refused (R4 High)", ctx do
+    # The R4 finding's concrete layout: ancestors group-writable
+    # (2770 on the dev VM checkout) with the helper inside. Build
+    # that layout explicitly so the refusal is proven on any host
+    # (CI checkouts are not group-writable), and also assert the
+    # in-tree helper refuses whenever this checkout actually has
+    # that layout.
+    gw = Path.join(ctx.trusted_dir, "gw-checkout")
+    File.mkdir!(gw)
+    File.chmod!(gw, 0o770)
+    helper = Path.join(gw, "snapshot_helper.py")
+    File.cp!(ctx.helper, helper)
+    File.chmod!(helper, 0o644)
+
+    opts = Keyword.put(ctx.opts, :snapshot_helper_path, helper)
     assert {:error, :executable_untrusted} = Podman.run_check(:mix_test, ctx.snap, @limits, opts)
     assert calls(ctx.agent) == []
+
+    in_tree_dir_mode = :erlang.band(File.stat!(Path.dirname(helper_path())).mode, 0o777)
+
+    if :erlang.band(in_tree_dir_mode, 0o020) != 0 do
+      opts = Keyword.put(ctx.opts, :snapshot_helper_path, helper_path())
+
+      assert {:error, :executable_untrusted} =
+               Podman.run_check(:mix_test, ctx.snap, @limits, opts)
+
+      assert calls(ctx.agent) == []
+    end
   end
 
   test "untrusted python/podman refused before helper or client execution (R4 High)", ctx do
