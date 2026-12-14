@@ -21,7 +21,8 @@ defmodule Cybernetic.Workloads.SDLC.Gates.RepoSetup do
   `prepare/2` closes that gap for Python targets,
   inside the gate's own copy, through the same runner
   seam the gates use (`fun.(command, cwd) ::
-  {output, exit_code}`):
+  {output, exit_code}` — read as `:ran` — or the
+  tri-state `{output, exit_code, outcome}`):
 
   1. **Detection** — a copy carrying a Python project
      marker (`pyproject.toml`, `setup.py`, `setup.cfg`,
@@ -78,7 +79,10 @@ defmodule Cybernetic.Workloads.SDLC.Gates.RepoSetup do
 
   @venv_python ".venv/bin/python"
 
-  @type runner :: (String.t(), Path.t() -> {String.t(), non_neg_integer()})
+  @type runner ::
+          (String.t(), Path.t() ->
+             {String.t(), integer()}
+             | {String.t(), integer(), Cybernetic.Workloads.SDLC.SandboxRunner.outcome()})
 
   @type record :: %{
           required(:status) => :not_applicable | :ok | :failed,
@@ -216,10 +220,20 @@ defmodule Cybernetic.Workloads.SDLC.Gates.RepoSetup do
   defp run_steps([], _copy, _runner, done), do: {:ok, Enum.reverse(done)}
 
   defp run_steps([{name, command} | rest], copy, runner, done) do
-    {output, exit} = runner.(command, copy)
-    entry = %{step: name, command: command, exit: exit, output_tail: tail(output)}
+    {output, exit, outcome} = run_command(runner, command, copy)
 
-    if exit == 0 do
+    entry = %{
+      step: name,
+      command: command,
+      exit: exit,
+      outcome: outcome,
+      output_tail: tail(output)
+    }
+
+    # A setup step that was refused or infra-failed did
+    # not prepare anything: it is a setup failure, never
+    # a step that silently counts as done.
+    if outcome == :ran and exit == 0 do
       run_steps(rest, copy, runner, [entry | done])
     else
       {:error, Enum.reverse([entry | done]), name}
@@ -227,8 +241,13 @@ defmodule Cybernetic.Workloads.SDLC.Gates.RepoSetup do
   end
 
   defp run_probe(command, copy, runner) do
-    {_output, exit} = runner.(command, copy)
-    exit
+    {_output, exit, outcome} = run_command(runner, command, copy)
+    if outcome == :ran, do: exit, else: 1
+  end
+
+  defp run_command(runner, command, copy) do
+    runner.(command, copy)
+    |> Cybernetic.Workloads.SDLC.SandboxRunner.normalize_result()
   end
 
   # --- Browser registration ---------------------------
@@ -273,14 +292,19 @@ defmodule Cybernetic.Workloads.SDLC.Gates.RepoSetup do
 
   defp find_executable(runner, copy, names) do
     command = Enum.map_join(names, " || ", &"command -v #{&1}")
-    {output, _exit} = runner.(command, copy)
+    {output, exit, outcome} = run_command(runner, command, copy)
 
-    output
-    |> String.split("\n", trim: true)
-    |> List.first()
-    |> case do
-      nil -> nil
-      path -> String.trim(path)
+    # Only a provably-ran exit-0 probe names a path: a
+    # refusal's text is not an executable, and must never
+    # be recorded, linked, or interpolated into exports.
+    if outcome == :ran and exit == 0 do
+      output
+      |> String.split("\n", trim: true)
+      |> List.first()
+      |> case do
+        nil -> nil
+        path -> String.trim(path)
+      end
     end
   end
 

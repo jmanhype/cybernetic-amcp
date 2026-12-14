@@ -67,9 +67,15 @@ defmodule Cybernetic.Workloads.SDLC.GatesTest do
     mandate
   end
 
+  # The fixture commands are this test's own, so they run
+  # through an explicitly injected runner: the default
+  # runner is the sandbox bridge (Slice 9) and refuses
+  # anything that is not an allowlisted sandbox check.
+  defp runner, do: &Cybernetic.TestSupport.HostShellRunner.run/2
+
   defp evaluate(repo, mandate, patch, item \\ %{}) do
     artifact = %{patch: patch, executor_status: :complete, files_changed: []}
-    Gates.evaluate(mandate, artifact, %{repo_path: repo, item: item})
+    Gates.evaluate(mandate, artifact, %{repo_path: repo, item: item, runner: runner()})
   end
 
   test "a clean fix that reproduces-then-passes verifies end to end", ctx do
@@ -174,11 +180,94 @@ defmodule Cybernetic.Workloads.SDLC.GatesTest do
     assert evidence.gates.hygiene.verdict == :fail
   end
 
+  test "default path: refused regression command is rejected, never verified", ctx do
+    # End-to-end on the production default: no injected
+    # runner, no reproduction, tests-only mandate — the
+    # exact shape that used to launder a refusal through
+    # :fail_to_fail into :verified with zero commands run.
+    # No allowlist and no adapter are configured, so the
+    # sandbox bridge refuses the command.
+    saved =
+      Map.new([:sandbox_command_checks, :sandbox_adapter], fn key ->
+        {key, Application.fetch_env(:cybernetic, key)}
+      end)
+
+    on_exit(fn ->
+      Enum.each(saved, fn
+        {key, {:ok, value}} -> Application.put_env(:cybernetic, key, value)
+        {key, :error} -> Application.delete_env(:cybernetic, key)
+      end)
+    end)
+
+    Application.delete_env(:cybernetic, :sandbox_command_checks)
+    Application.delete_env(:cybernetic, :sandbox_adapter)
+
+    patch = make_patch(ctx.repo, [{"answer.txt", "fixed\n"}])
+    m = mandate(%{acceptance: %{tests: ["mix test"], commands: []}})
+    artifact = %{patch: patch, executor_status: :complete, files_changed: []}
+
+    evidence = Gates.evaluate(m, artifact, %{repo_path: ctx.repo, item: %{}})
+
+    refute evidence.status == :verified
+    assert evidence.status == :rejected
+    assert evidence.gates.reproduction.verdict == :not_applicable
+    assert evidence.gates.ci.verdict == :not_applicable
+    assert evidence.gates.regression.verdict == :fail
+
+    assert [
+             %{
+               label: :not_executed,
+               base_outcome: :not_executed,
+               patched_outcome: :not_executed
+             }
+           ] = evidence.gates.regression.commands
+  end
+
+  test "an infra-failed base run credits no fix: no fail_to_pass, no reproduced_and_fixed",
+       ctx do
+    # Base copy infra-errors, patched copy passes. The
+    # bug was never observed on base, so neither gate may
+    # credit the fix.
+    runner = fn _command, cwd ->
+      if File.read!(Path.join(cwd, "answer.txt")) =~ "fixed" do
+        {"ok", 0, :ran}
+      else
+        {"container_start_failed", 1, :infra_error}
+      end
+    end
+
+    patch = make_patch(ctx.repo, [{"answer.txt", "fixed\n"}])
+    m = mandate(%{acceptance: %{tests: ["check"], commands: ["check"]}})
+    artifact = %{patch: patch, executor_status: :complete, files_changed: []}
+    item = %{reproduction: "check"}
+
+    evidence =
+      Gates.evaluate(m, artifact, %{repo_path: ctx.repo, item: item, runner: runner})
+
+    assert evidence.status == :rejected
+    assert evidence.gates.reproduction.verdict == :fail
+    assert evidence.gates.reproduction.reading == :infra_error
+    assert evidence.gates.regression.verdict == :fail
+
+    assert [%{label: :infra_error, base_outcome: :infra_error}] =
+             evidence.gates.regression.commands
+
+    # The CI command provably ran and passed on patched;
+    # that alone does not rescue the unobserved base.
+    assert evidence.gates.ci.verdict == :pass
+    assert [%{outcome: :ran, exit: 0}] = evidence.gates.ci.commands
+  end
+
   test "an incomplete executor result stays incomplete when the gates pass", ctx do
     patch = make_patch(ctx.repo, [{"answer.txt", "fixed\n"}])
     artifact = %{patch: patch, executor_status: :incomplete, files_changed: ["answer.txt"]}
 
-    evidence = Gates.evaluate(mandate(), artifact, %{repo_path: ctx.repo, item: %{}})
+    evidence =
+      Gates.evaluate(mandate(), artifact, %{
+        repo_path: ctx.repo,
+        item: %{},
+        runner: runner()
+      })
 
     assert evidence.status == :incomplete
   end

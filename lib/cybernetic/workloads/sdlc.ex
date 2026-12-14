@@ -190,6 +190,7 @@ defmodule Cybernetic.Workloads.SDLC do
   alias Cybernetic.VSM.Recursive.ChildS4
   alias Cybernetic.VSM.Recursive.ChildS5
   alias Cybernetic.VSM.Recursive.Supervisor
+  alias Cybernetic.Workloads.SDLC.Admission
   alias Cybernetic.Workloads.SDLC.EOS
   alias Cybernetic.Workloads.SDLC.Gates
   alias Cybernetic.Workloads.SDLC.Intake
@@ -228,6 +229,17 @@ defmodule Cybernetic.Workloads.SDLC do
   @spec run_cycle(GenServer.server()) :: {:ok, map()} | {:error, atom()}
   def run_cycle(server) do
     GenServer.call(server, :run_cycle, 360_000)
+  end
+
+  @doc """
+  Admit one assessed event in the workload that owns SeenSet
+  state (default-off; see `Admission`). Admission only --
+  the worker runs async -- so the call is bounded at the
+  credential's minute. Returns the disposition map.
+  """
+  @spec admit_event(GenServer.server(), map()) :: map()
+  def admit_event(server, request) do
+    GenServer.call(server, {:admit_event, request}, 60_000)
   end
 
   @doc """
@@ -289,8 +301,10 @@ defmodule Cybernetic.Workloads.SDLC do
     # offers it with the mandate's kind (ChildS3.admit/3),
     # as run_cycle/1 does.
     case build_mandate(state.config, item) do
+      # Dormant bypass guard: enabled admission refuses coder
+      # work here, where no accounting/SeenSet/audit exists.
       {:ok, mandate} ->
-        {:admit, fn -> run_worker(state, mandate, item, nil) end, state}
+        trigger_work(state, mandate, item)
 
       {:error, _reason} ->
         {:ignore, state}
@@ -298,6 +312,14 @@ defmodule Cybernetic.Workloads.SDLC do
   end
 
   def handle_trigger(_trigger, state), do: {:ignore, state}
+
+  defp trigger_work(state, mandate, item) do
+    if mandate.kind == :coder and match?({:ok, _}, Admission.settings(state.config)) do
+      {:ignore, state}
+    else
+      {:admit, fn -> run_worker(state, mandate, item, nil) end, state}
+    end
+  end
 
   # Server
 
@@ -308,6 +330,11 @@ defmodule Cybernetic.Workloads.SDLC do
       %{"node_id" => state.config.node_id, "cycle" => state.cycle + 1},
       fn -> do_run_cycle(state) end
     )
+  end
+
+  def handle_call({:admit_event, request}, _from, state) do
+    {disposition, state} = do_admit_event(state, request.trigger, request.assessment)
+    {:reply, disposition, state}
   end
 
   defp do_run_cycle(state) do
@@ -780,39 +807,367 @@ defmodule Cybernetic.Workloads.SDLC do
     end
   end
 
-  defp dispatch(state, s3, mandate, item, plan_id, {admitted, denied, attempts}) do
+  defp dispatch(state, s3, mandate, item, plan_id, {_admitted, _denied, attempts} = counts) do
     config = state.config
 
-    if mandate.kind == :coder and SeenSet.at_cap?(attempts, item) do
-      refuse_dead_lettered(config, mandate, item, {admitted, denied, attempts})
+    cond do
+      mandate.kind == :coder and SeenSet.at_cap?(attempts, item) ->
+        refuse_dead_lettered(config, mandate, item, counts)
+
+      settings = coder_settings(config, mandate) ->
+        dispatch_backstop(state, s3, mandate, item, plan_id, counts, settings)
+
+      true ->
+        valve_counts(state, s3, mandate, item, plan_id, counts, nil)
+    end
+  end
+
+  defp coder_settings(config, %{kind: :coder}) do
+    case Admission.settings(config) do
+      {:ok, settings} -> settings
+      :disabled -> nil
+    end
+  end
+
+  defp coder_settings(_config, _mandate), do: nil
+
+  # Backstop accounting (enabled coder only): stop recheck,
+  # reserve, valve, void on denial. No trust loop on this
+  # road -- see Admission's stated limit.
+  defp dispatch_backstop(state, s3, mandate, item, plan_id, counts, settings) do
+    config = state.config
+    {_admitted, _denied, attempts} = counts
+    now = Admission.now(settings)
+
+    if Admission.stopped?(settings) do
+      denied_counts(config, mandate, item, counts, "global_stop", %{})
     else
-      work = fn -> run_worker(state, mandate, item, plan_id) end
+      id =
+        "backstop:#{config.node_id}:#{SeenSet.key(item)}:#{SeenSet.version(item)}:" <>
+          "#{SeenSet.coder_attempts(attempts, item) + 1}"
 
-      case ChildS3.admit(s3, work, mandate.kind) do
-        {:ok, _task} ->
-          attempts = record_acceptance(config, attempts, item, mandate)
+      case Admission.reserve_coder(config, mandate, :backstop, id, settings, now) do
+        {:ok, reservation} ->
+          reservation = Map.merge(reservation, %{settings: settings, path: :backstop})
+          valve_counts(state, s3, mandate, item, plan_id, counts, reservation)
 
-          Log.record(:s1_task_accepted, %{
-            node_id: config.node_id,
-            item_id: json_safe(item[:id]),
-            item_version: SeenSet.version(item),
-            kind: mandate.kind,
-            mandate: Mandate.to_audit(mandate)
+        {:error, reason, gate_state} ->
+          denied_counts(config, mandate, item, counts, json_safe({:budget_gate, reason}), %{
+            gate_state: gate_state
           })
-
-          {admitted + 1, denied, attempts}
-
-        denial ->
-          Log.record(:s1_task_denied, %{
-            node_id: config.node_id,
-            item_id: json_safe(item[:id]),
-            kind: mandate.kind,
-            denial: json_safe(denial)
-          })
-
-          {admitted, denied + 1, attempts}
       end
     end
+  end
+
+  defp valve_counts(state, s3, mandate, item, plan_id, {admitted, denied, attempts}, reservation) do
+    config = state.config
+
+    case offer(state, s3, mandate, item, plan_id, reservation) do
+      {:ok, _task} ->
+        attempts = record_acceptance(config, attempts, item, mandate)
+        Log.record(:s1_task_accepted, accepted_record(config, mandate, item, reservation, %{}))
+        {admitted + 1, denied, attempts}
+
+      {:denied, denial} ->
+        denied_counts(config, mandate, item, {admitted, denied, attempts}, json_safe(denial), %{})
+    end
+  end
+
+  defp denied_counts(config, mandate, item, {admitted, denied, attempts}, denial, extra) do
+    Log.record(
+      :s1_task_denied,
+      Map.merge(
+        %{
+          node_id: config.node_id,
+          item_id: json_safe(item[:id]),
+          kind: mandate.kind,
+          denial: denial
+        },
+        extra
+      )
+    )
+
+    {admitted, denied + 1, attempts}
+  end
+
+  # ChildS3 starts the task inside admit, so any reservation
+  # already stands; a denial voids the never-started one.
+  defp offer(state, s3, mandate, item, plan_id, reservation) do
+    work = fn -> run_worker_admitted(state, mandate, item, plan_id, reservation) end
+
+    case ChildS3.admit(s3, work, mandate.kind) do
+      {:ok, task} ->
+        {:ok, task}
+
+      denial ->
+        if reservation do
+          Admission.void_unadmitted(
+            state.config,
+            reservation.reservation_id,
+            denial,
+            reservation.settings,
+            Admission.now(reservation.settings)
+          )
+        end
+
+        {:denied, denial}
+    end
+  end
+
+  defp accepted_record(config, mandate, item, reservation, extra) do
+    base = %{
+      node_id: config.node_id,
+      item_id: json_safe(item[:id]),
+      item_version: SeenSet.version(item),
+      kind: mandate.kind,
+      mandate: Mandate.to_audit(mandate)
+    }
+
+    accounted =
+      if reservation do
+        %{
+          reservation_id: reservation.reservation_id,
+          path: reservation.path,
+          reserved_tokens: reservation.reserved_tokens,
+          actual_tokens: nil,
+          token_basis: "mandate_cap_unmetered",
+          ceiling_basis: "worst_case_reservations_not_actuals",
+          gate_state: reservation.gate_state
+        }
+      else
+        %{}
+      end
+
+    base |> Map.merge(accounted) |> Map.merge(extra)
+  end
+
+  # Completion seam: settlement after gates/EOS/evidence, on
+  # crash too (original crash preserved). Nil reservation is
+  # today's run_worker exactly.
+  defp run_worker_admitted(state, mandate, item, plan_id, nil) do
+    run_worker(state, mandate, item, plan_id)
+  end
+
+  defp run_worker_admitted(state, mandate, item, plan_id, reservation) do
+    result = run_worker(state, mandate, item, plan_id)
+
+    Admission.settle_completion(
+      state.config,
+      reservation.reservation_id,
+      result,
+      reservation.settings
+    )
+
+    result
+  rescue
+    error ->
+      Admission.settle_completion(
+        state.config,
+        reservation.reservation_id,
+        :crashed,
+        reservation.settings
+      )
+
+      reraise error, __STACKTRACE__
+  catch
+    kind, reason ->
+      Admission.settle_completion(
+        state.config,
+        reservation.reservation_id,
+        :crashed,
+        reservation.settings
+      )
+
+      :erlang.raise(kind, reason, __STACKTRACE__)
+  end
+
+  # ------------------------------------------------------------------
+  # Event admission (in the workload, state coherent)
+
+  defp do_admit_event(state, trigger, assessment) do
+    case Admission.settings(state.config) do
+      {:ok, settings} ->
+        if Admission.event_ready?(settings) do
+          revalidate_event(state, trigger, assessment, settings)
+        else
+          {assessment.base, state}
+        end
+
+      :disabled ->
+        {assessment.base, state}
+    end
+  end
+
+  defp revalidate_event(state, trigger, assessment, settings) do
+    item = trigger.item
+    seen = SeenSet.current_state(state.attempts, item)
+
+    cond do
+      Admission.stopped?(settings) ->
+        {event_refusal(assessment, "ignored_filtered", "global_stop"), state}
+
+      seen != nil ->
+        disposition =
+          assessment.base
+          |> Map.merge(%{disposition: "duplicate", seen_state: Atom.to_string(seen)})
+
+        {disposition, state}
+
+      assessment.kind == :coder and SeenSet.at_cap?(state.attempts, item) ->
+        {event_refusal(assessment, "ignored_filtered", "revalidation_failed:budget"), state}
+
+      assessment.hint_complete? and not Intake.complete_hint?(item) ->
+        {event_refusal(assessment, "ignored_filtered", "revalidation_failed:rule"), state}
+
+      true ->
+        build_event_mandate(state, trigger, assessment, settings)
+    end
+  end
+
+  defp event_refusal(assessment, disposition, reason) do
+    Map.merge(assessment.base, %{
+      disposition: disposition,
+      filter_reason: reason,
+      effective_mode: "auto",
+      accept_mode: "auto"
+    })
+  end
+
+  defp build_event_mandate(state, trigger, assessment, settings) do
+    strength = if assessment.base.strength == "explicit", do: :explicit, else: :inferred
+    overrides = %{kind: assessment.kind, strength: strength}
+
+    case build_mandate(state.config, trigger.item, nil, overrides) do
+      {:ok, mandate} ->
+        trust_event(state, trigger, assessment, settings, mandate)
+
+      {:error, _reason} ->
+        {event_refusal(assessment, "ignored_filtered", "revalidation_failed:rule"), state}
+    end
+  end
+
+  defp trust_event(state, trigger, assessment, settings, mandate) do
+    now = Admission.now(settings)
+    reservation_id = if mandate.kind == :coder, do: trigger.identity
+
+    request = %{
+      config: state.config,
+      trigger: trigger,
+      assessment: assessment,
+      mandate: mandate,
+      now: now,
+      reservation_id: reservation_id
+    }
+
+    perform = fn _credential, _context ->
+      perform_event(state, mandate, trigger.item, settings, now, reservation_id)
+    end
+
+    case Admission.run_trust_event(request, settings, perform) do
+      {:admitted, info} -> event_admitted(state, trigger, assessment, mandate, info)
+      {:not_admitted, info} -> {event_not_admitted(assessment, info), state}
+    end
+  end
+
+  # Perform is admission only (60s credential): stop recheck,
+  # reserve, valve. Worker execution is async and unconfirmed
+  # by the kernel.
+  defp perform_event(state, mandate, item, settings, now, reservation_id) do
+    if Admission.stopped?(settings) do
+      {:error, :global_stop}
+    else
+      case event_reservation(state, mandate, settings, now, reservation_id) do
+        {:ok, reservation} -> offer_event(state, mandate, item, reservation)
+        {:error, _reason} = error -> error
+      end
+    end
+  end
+
+  defp event_reservation(_state, %{kind: kind}, _settings, _now, _id) when kind != :coder,
+    do: {:ok, nil}
+
+  defp event_reservation(state, mandate, settings, now, id) do
+    case Admission.reserve_coder(state.config, mandate, :event, id, settings, now) do
+      {:ok, reservation} -> {:ok, Map.merge(reservation, %{settings: settings, path: :event})}
+      {:error, reason, gate_state} -> {:error, {:budget_refused, reason, gate_state}}
+    end
+  end
+
+  defp offer_event(state, mandate, item, reservation) do
+    s3 = Supervisor.whereis(state.config.node_id, :s3)
+
+    case offer(state, s3, mandate, item, nil, reservation) do
+      {:ok, _task} ->
+        {:ok,
+         %{
+           reservation_id: reservation && reservation.reservation_id,
+           reserved_tokens: reservation && reservation.reserved_tokens,
+           gate_state: reservation && reservation.gate_state,
+           reservation: reservation && Map.delete(reservation, :settings),
+           item_key: SeenSet.key(item),
+           path: :event
+         }}
+
+      {:denied, denial} ->
+        {:error, {:valve_denied, denial}}
+    end
+  end
+
+  defp event_admitted(state, trigger, assessment, mandate, info) do
+    item = trigger.item
+    perform = info.perform || %{}
+    reservation = perform[:reservation] && Map.put(perform.reservation, :path, :event)
+    attempts = record_acceptance(state.config, state.attempts, item, mandate)
+    persist_attempts(state.config, attempts)
+
+    extra = %{
+      path: :event,
+      trigger_id: trigger.identity,
+      matched_rule: assessment.rule_id,
+      trust_audit_failed: info.trust_audit_failed
+    }
+
+    Log.record(
+      :s1_task_accepted,
+      accepted_record(state.config, mandate, item, reservation, extra)
+    )
+
+    state = %{state | attempts: attempts, seen: MapSet.put(state.seen, item[:id])}
+    {accepted_disposition(assessment, mandate, info, perform), state}
+  end
+
+  defp accepted_disposition(assessment, mandate, info, perform) do
+    record = info.record || %{}
+
+    Map.merge(assessment.base, %{
+      disposition: "accepted",
+      filter_reason: nil,
+      effective_mode: "auto",
+      accept_mode: "auto",
+      reservation_id: perform[:reservation_id],
+      reserved_tokens: perform[:reserved_tokens],
+      actual_tokens: nil,
+      token_basis: if(mandate.kind == :coder, do: "mandate_cap_unmetered"),
+      ceiling_basis: "worst_case_reservations_not_actuals",
+      gate_state: perform[:gate_state] || info.gate_state,
+      claim_id: record[:claim_id],
+      audit_chain: record[:audit_chain],
+      credential: record[:credential],
+      trust_audit_failed: info.trust_audit_failed,
+      promotion: :human_only,
+      auto_merge: false
+    })
+  end
+
+  defp event_not_admitted(assessment, info) do
+    assessment.base
+    |> Map.merge(%{
+      disposition: info.disposition,
+      filter_reason: info.filter_reason,
+      effective_mode: "auto",
+      accept_mode: "auto"
+    })
+    |> Map.merge(Map.take(info, [:gate_state, :claim_id, :detail]))
   end
 
   # The per-item attempt cap's refusal (SeenSet): the
@@ -916,18 +1271,18 @@ defmodule Cybernetic.Workloads.SDLC do
   # or feed-authored task data), which ride into the
   # mandate. The mandate's budget defaults to the program
   # caps; its executor defaults to `:glm`.
-  defp build_mandate(config, item, mix \\ nil) do
+  defp build_mandate(config, item, mix \\ nil, overrides \\ %{}) do
     mix = mix || Improvement.read_params(config).kind_mix
 
     Mandate.new(%{
       node_id: config.node_id,
       item_id: item[:id],
-      kind: kind_for_item(item, mix),
+      kind: overrides[:kind] || kind_for_item(item, mix),
       repo: Map.get(config.target, :repo),
       base_ref: item[:base_ref],
       scope: item[:scope] || %{paths: [], max_files: nil},
       acceptance: item[:acceptance] || %{tests: [], commands: []},
-      strength: item[:strength] || :inferred,
+      strength: overrides[:strength] || item[:strength] || :inferred,
       executor: item[:executor] || :glm
     })
   end

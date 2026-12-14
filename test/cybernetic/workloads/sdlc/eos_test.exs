@@ -409,4 +409,154 @@ defmodule Cybernetic.Workloads.SDLC.EOSTest do
       assert File.read!(Path.join([repo, "lib", "a.ex"])) == "defmodule A, do: :old\n"
     end
   end
+
+  describe "fail-closed host execution (2026-12-13)" do
+    setup do
+      previous = Application.get_env(:cybernetic, EOS)
+      Application.delete_env(:cybernetic, EOS)
+
+      on_exit(fn ->
+        if previous,
+          do: Application.put_env(:cybernetic, EOS, previous),
+          else: Application.delete_env(:cybernetic, EOS)
+      end)
+
+      :ok
+    end
+
+    # A board whose epic.py proves execution by writing a
+    # marker. With no operator runner configured, no
+    # board command may ever run it on the host.
+    defp marker_repo do
+      repo = tmp_repo()
+      marker = Path.join(repo, "EXECUTED")
+
+      File.write!(
+        Path.join([repo, "eos", "epic.py"]),
+        "open(#{inspect(marker)}, 'w').write('ran')\n"
+      )
+
+      {repo, marker}
+    end
+
+    test "every board command refuses without an injected runner; epic.py never runs" do
+      {repo, marker} = marker_repo()
+      epic = "specs/EPIC_001_SDL"
+
+      assert {:error, :eos_host_execution_disabled} = EOS.ready(repo, epic)
+      assert {:error, :eos_host_execution_disabled} = EOS.stale(repo)
+      assert {:error, :eos_host_execution_disabled} = EOS.reserve(repo, epic, "S1", "agent")
+
+      assert {:error, :eos_host_execution_disabled} =
+               EOS.claim(repo, epic, "S1-01", "agent", [])
+
+      assert {:error, :eos_host_execution_disabled} =
+               EOS.release(repo, epic, "S1-01", "agent", "todo", "note")
+
+      refute File.exists?(marker)
+    end
+
+    test "a non-function runner config refuses the same way" do
+      {repo, marker} = marker_repo()
+
+      assert {:error, :eos_host_execution_disabled} =
+               EOS.ready(repo, "specs/E", runner: "python3")
+
+      Application.put_env(:cybernetic, EOS, runner: :host)
+      assert {:error, :eos_host_execution_disabled} = EOS.stale(repo)
+      refute File.exists?(marker)
+    end
+
+    test "bind_evidence refuses before writing when no runner is configured" do
+      {repo, marker} = marker_repo()
+      epic = "specs/EPIC_001_SDL"
+      work_dir = Path.join([repo, epic, "_eos", "work"])
+      File.mkdir_p!(work_dir)
+      File.cp!(Path.join(@fixtures, "card.md"), Path.join(work_dir, "S1-01.md"))
+
+      binding = %{
+        card_id: "S1-01",
+        claim_id: "AMCP-S1-01",
+        title: "t",
+        summary: "s",
+        reuse: "r",
+        remaining: "none",
+        verdict: "established",
+        resolution: "answered",
+        heading: "Verified patch — issue-4",
+        section_body: "- Gate status: verified\n"
+      }
+
+      assert {:error, :eos_host_execution_disabled} = EOS.bind_evidence(repo, epic, binding)
+      refute File.exists?(Path.join([repo, epic, "evidence", "S1-01-evidence.md"]))
+      refute File.exists?(Path.join([repo, epic, "_eos", "audit", "claims.yaml"]))
+      refute File.exists?(marker)
+    end
+
+    test "patched_file_hashes refuses absolute, escaping, and symlinked paths" do
+      suffix = Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
+      repo = Path.join(System.tmp_dir!(), "eos_patch_guard_#{suffix}")
+      File.mkdir_p!(Path.join(repo, "lib"))
+      File.write!(Path.join([repo, "lib", "a.ex"]), "defmodule A, do: :old\n")
+      File.ln_s!("/etc/hostname", Path.join([repo, "lib", "link"]))
+      # Symlinked intermediate directory: lstat of the
+      # full path alone would follow it to /etc/hostname.
+      File.ln_s!("/etc", Path.join([repo, "lib", "d"]))
+      {_, 0} = System.cmd("git", ["init", "-q"], cd: repo)
+
+      patch = """
+      diff --git a/lib/a.ex b/lib/a.ex
+      --- a/lib/a.ex
+      +++ b/lib/a.ex
+      @@ -1 +1 @@
+      -defmodule A, do: :old
+      +defmodule A, do: :new
+      """
+
+      assert {:ok, hashes} =
+               EOS.patched_file_hashes(repo, patch, [
+                 "lib/a.ex",
+                 "lib/link",
+                 "lib/d/hostname",
+                 "../outside",
+                 "/etc/hostname"
+               ])
+
+      assert Map.keys(hashes) == ["lib/a.ex"]
+    end
+
+    test "patched_file_hashes does not run target git filter drivers" do
+      suffix = Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
+      repo = Path.join(System.tmp_dir!(), "eos_patch_filter_#{suffix}")
+      marker = Path.join(repo, "FILTER_RAN")
+      File.mkdir_p!(Path.join(repo, "lib"))
+      File.write!(Path.join([repo, "lib", "a.ex"]), "defmodule A, do: :old\n")
+      File.write!(Path.join(repo, ".gitattributes"), "* filter=x\n")
+      {_, 0} = System.cmd("git", ["init", "-q"], cd: repo)
+
+      {_, 0} =
+        System.cmd(
+          "git",
+          ["config", "filter.x.smudge", "touch #{marker}; cat"],
+          cd: repo
+        )
+
+      {_, 0} =
+        System.cmd("git", ["config", "filter.x.clean", "touch #{marker}; cat"], cd: repo)
+
+      patch = """
+      diff --git a/lib/a.ex b/lib/a.ex
+      --- a/lib/a.ex
+      +++ b/lib/a.ex
+      @@ -1 +1 @@
+      -defmodule A, do: :old
+      +defmodule A, do: :new
+      """
+
+      assert {:ok, %{"lib/a.ex" => _hash}} =
+               EOS.patched_file_hashes(repo, patch, ["lib/a.ex"])
+
+      refute File.exists?(marker)
+    end
+  end
 end

@@ -215,5 +215,26 @@ config :cybernetic, :opencode,
 # 768 dimensions (both verified 2026-12-05).
 config :cybernetic, :embeddings, provider: :ollama, dimensions: 768
 
+# Trust loop (Cybernetic.Trust.Loop): the vaos-kernel +
+# vaos-ledger layer. OFF by default and wired into no
+# admission path in this build; enabling it is an owner
+# ruling per deployment, after the seams named in the loop's
+# moduledoc close. No secret lives here — the kernel
+# client's secret is supplied by the host runtime.
+config :cybernetic, :trust_loop, enabled: false, ledger_path: nil
+
+# Fleet admission wiring (Cybernetic.Workloads.SDLC.Admission):
+# OFF by default. Enabling, any Category to auto, trust
+# clients, and deployment secrets are separate owner rulings;
+# no secret or client is constructed here.
+config :cybernetic, :admission, enabled: false
+
+# Bundled vaos-ledger: its own application never auto-starts a ledger
+# (the dependency is also runtime: false). The fleet starts
+# Vaos.Ledger.Epistemic.Ledger itself, only when :trust_loop is
+# explicitly enabled with a :ledger_path -- see
+# Cybernetic.Trust.Ledger.Supervision.
+config :vaos_ledger, skip_ledger_start: true
+
 # Import environment specific config
 import_config "#{config_env()}.exs"

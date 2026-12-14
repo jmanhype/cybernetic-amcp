@@ -162,7 +162,8 @@ defmodule Cybernetic.Workloads.SDLC.OTELSpansTest do
     workload =
       spawn_sdlc("sdlc/otel-coder", [:coder], [coder_item()], %{
         executor: executor,
-        repo_path: repo
+        repo_path: repo,
+        runner: &Cybernetic.TestSupport.HostShellRunner.run/2
       })
 
     assert {:ok, report} = SDLC.run_cycle(workload)

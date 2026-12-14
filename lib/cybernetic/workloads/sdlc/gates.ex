@@ -62,12 +62,74 @@ defmodule Cybernetic.Workloads.SDLC.Gates do
   command's output tail is recorded with its result:
   a verdict without the command's own words is how an
   interpreter-startup death once read as a test failure.
+
+  ## How gate commands execute (Slice 9)
+
+  Gate commands are target-repo code execution. With no
+  `ctx.runner` injected, they run **only** through
+  `Cybernetic.Workloads.SDLC.SandboxRunner`: the mandate
+  command string is looked up, by exact match, in the
+  operator allowlist
+  (`config :cybernetic, :sandbox_command_checks`) and the
+  mapped check name runs in `Cybernetic.Sandbox`. There
+  is no host shell path. Runner results are tri-state
+  (`:ran` | `:not_executed` | `:infra_error`; see
+  `SandboxRunner`): a command that is not in the
+  allowlist or a sandbox that is unavailable (the
+  default adapter is the fail-closed Noop) is
+  `:not_executed`, and a sandbox infrastructure fault
+  or an unproven receipt is `:infra_error`. The gates
+  fail closed on either — never `:verified`, never a
+  gate `:pass`, and never a `:fail_to_pass` /
+  `:reproduced_and_fixed` credit: a base run that did
+  not provably execute cannot establish that the bug
+  was present, and a patched run that did not provably
+  execute cannot establish that it is fixed. (Reading
+  refusals as plain exit-1 failures laundered them
+  through `:fail_to_fail`, which passes; that is the
+  defect the tri-state closes.) The refusal/infra text
+  is in each output tail, and each command record
+  carries its `base_outcome` / `patched_outcome` /
+  `outcome`. An injected `ctx.runner` returning the
+  legacy `{output, exit_code}` pair is read as `:ran`.
+
+  A sandbox receipt carries an output hash, not output
+  text, so under the default runner the recorded output
+  tails state the check name, exit status, and output
+  hash — not the command's own words. That blinds the
+  ratchet's startup-signature matching under this
+  runner; the ratchet instead also fires when both
+  sides fail with the identical `output_hash` (see
+  `Ratchet`), and a startup death whose hashes differ
+  remains indistinguishable from a genuine failure in
+  hash-only evidence.
+
+  **Python targets under the default runner.**
+  `RepoSetup` runs its setup steps (venv, pip installs,
+  probes) and its `export …; `-prefixed gate commands
+  through the same runner. Those strings are not in any
+  allowlist by default, so the first setup step is
+  refused and the three command gates fail as
+  `:setup_failed`. An operator could map the fixed setup
+  step strings exactly, but the prefixed gate commands
+  embed the per-run copy path, so exact matching cannot
+  map them: in practice a Python target needs an
+  injected `ctx.runner` until RepoSetup has a sandbox
+  path of its own. This is a deliberate fail-closed
+  state, not a working configuration.
+
+  The injected `ctx.runner` seam is unchanged: a caller
+  that supplies a runner owns how its commands execute.
+  The one host process this module still starts itself
+  is `git apply`, an operator tool applied to the
+  throwaway copy, not a mandate command.
   """
 
   alias Cybernetic.VSM.Node.Mandate
-  alias Cybernetic.Workloads.SDLC.CommandEnv
   alias Cybernetic.Workloads.SDLC.Gates.RepoSetup
+  alias Cybernetic.Workloads.SDLC.HostGit
   alias Cybernetic.Workloads.SDLC.Ratchet
+  alias Cybernetic.Workloads.SDLC.SandboxRunner
 
   @test_file_patterns [
     ~r{(^|/)test/},
@@ -100,8 +162,10 @@ defmodule Cybernetic.Workloads.SDLC.Gates do
   5-gate stack. `ctx` carries `:repo_path` (the pristine
   base), `:item` (the queue item; its `:reproduction`
   field feeds gate 1), and an injectable `:runner`
-  (`fun.(command, cwd) :: {output, exit_code}`, the same
-  seam as the tester kind).
+  (`fun.(command, cwd) :: {output, exit_code}` — read as
+  `:ran` — or the tri-state
+  `{output, exit_code, :ran | :not_executed | :infra_error}`,
+  the same seam as the tester kind).
   """
   @spec evaluate(Mandate.t(), map(), map()) :: map()
   def evaluate(%Mandate{} = mandate, artifact, ctx) do
@@ -245,23 +309,57 @@ defmodule Cybernetic.Workloads.SDLC.Gates do
   defp setup_record(base_record, patched_record),
     do: %{base: base_record, patched: patched_record}
 
+  # One gate command through the runner seam, normalized
+  # to the tri-state. The legacy injected pair is `:ran`;
+  # a malformed runner result is `:infra_error`.
+  defp run_command(runner, command, cwd) do
+    runner.(command, cwd) |> SandboxRunner.normalize_result()
+  end
+
+  # The outcome a pair of runs is read as when either
+  # side did not provably execute: `:infra_error` (an
+  # attempted-but-unproven run) outranks
+  # `:not_executed`, and `nil` means both sides ran and
+  # the exit codes may be compared.
+  defp unproven_outcome(:ran, :ran), do: nil
+  defp unproven_outcome(:infra_error, _patched), do: :infra_error
+  defp unproven_outcome(_base, :infra_error), do: :infra_error
+  defp unproven_outcome(_base, _patched), do: :not_executed
+
+  # Credo waiver: Reproduction gate enumerates base/patched outcome combinations; each branch is a distinct
+  # proven/unproven verdict.
+  # credo:disable-for-next-line Credo.Check.Refactor.CyclomaticComplexity
   defp gate_reproduction(item, base_copy, patched_copy, runner) do
     case item[:reproduction] do
       command when is_binary(command) ->
-        {base_output, base_exit} = runner.(command, base_copy)
-        {patched_output, patched_exit} = runner.(command, patched_copy)
+        {base_output, base_exit, base_outcome} = run_command(runner, command, base_copy)
 
-        verdict = if base_exit != 0 and patched_exit == 0, do: :pass, else: :fail
+        {patched_output, patched_exit, patched_outcome} =
+          run_command(runner, command, patched_copy)
+
+        unproven = unproven_outcome(base_outcome, patched_outcome)
+
+        # A fix is credited only when both sides provably
+        # ran: a refused/infra base run is not "fails on
+        # base", and a refused/infra patched run is not
+        # "passes on patched".
+        verdict =
+          if unproven == nil and base_exit != 0 and patched_exit == 0,
+            do: :pass,
+            else: :fail
 
         %{
           verdict: verdict,
           command: command,
           base_exit: base_exit,
           patched_exit: patched_exit,
+          base_outcome: base_outcome,
+          patched_outcome: patched_outcome,
           base_output_tail: tail(base_output),
           patched_output_tail: tail(patched_output),
           reading:
             cond do
+              unproven != nil -> unproven
               base_exit != 0 and patched_exit == 0 -> :reproduced_and_fixed
               base_exit == 0 -> :not_reproduced_on_base
               true -> :still_failing_on_patched
@@ -281,21 +379,31 @@ defmodule Cybernetic.Workloads.SDLC.Gates do
     else
       results =
         Enum.map(commands, fn command ->
-          {base_output, base_exit} = runner.(command, base_copy)
-          {patched_output, patched_exit} = runner.(command, patched_copy)
+          {base_output, base_exit, base_outcome} = run_command(runner, command, base_copy)
+
+          {patched_output, patched_exit, patched_outcome} =
+            run_command(runner, command, patched_copy)
 
           %{
             command: command,
             base_exit: base_exit,
             patched_exit: patched_exit,
+            base_outcome: base_outcome,
+            patched_outcome: patched_outcome,
             base_output_tail: tail(base_output),
             patched_output_tail: tail(patched_output),
-            label: four_state(base_exit, patched_exit)
+            # A side that did not provably execute gets no
+            # four-state label: `:fail_to_fail` would pass
+            # the gate and `:fail_to_pass` would credit a
+            # fix nobody observed.
+            label:
+              unproven_outcome(base_outcome, patched_outcome) ||
+                four_state(base_exit, patched_exit)
           }
         end)
 
       verdict =
-        if Enum.any?(results, &(&1.label == :pass_to_fail)) do
+        if Enum.any?(results, &(&1.label in [:pass_to_fail, :not_executed, :infra_error])) do
           :fail
         else
           :pass
@@ -313,11 +421,15 @@ defmodule Cybernetic.Workloads.SDLC.Gates do
     else
       results =
         Enum.map(commands, fn command ->
-          {output, exit_code} = runner.(command, patched_copy)
-          %{command: command, exit: exit_code, output_tail: tail(output)}
+          {output, exit_code, outcome} = run_command(runner, command, patched_copy)
+          %{command: command, exit: exit_code, outcome: outcome, output_tail: tail(output)}
         end)
 
-      verdict = if Enum.all?(results, &(&1.exit == 0)), do: :pass, else: :fail
+      verdict =
+        if Enum.all?(results, &(&1.outcome == :ran and &1.exit == 0)),
+          do: :pass,
+          else: :fail
+
       %{verdict: verdict, commands: results}
     end
   end
@@ -418,7 +530,7 @@ defmodule Cybernetic.Workloads.SDLC.Gates do
     File.write!(patch_file, patch)
 
     try do
-      case System.cmd("git", ["apply", patch_file], cd: copy, stderr_to_stdout: true) do
+      case HostGit.run(["apply", patch_file], copy) do
         {_, 0} -> :ok
         {output, _} -> {:error, {:patch_does_not_apply, String.slice(output, 0, 200)}}
       end
@@ -431,20 +543,32 @@ defmodule Cybernetic.Workloads.SDLC.Gates do
     suffix = Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
     workdir = Path.join(System.tmp_dir!(), "s1_gates_#{suffix}")
 
-    case File.cp_r(repo_path, workdir) do
-      {:ok, _files} -> {:ok, workdir}
-      {:error, reason, _file} -> {:error, {:copy_failed, reason}}
+    with {:ok, _files} <- File.cp_r(repo_path, workdir),
+         # The copy's .git is target-controlled: sanitize
+         # it before `git apply` (and before any runner
+         # command) so filter/diff/fsmonitor drivers in
+         # its config cannot execute on the host
+         # (HostGit). A plain tree without .git is fine:
+         # apply needs no repository.
+         :ok <- HostGit.sanitize_copy(workdir) do
+      {:ok, workdir}
+    else
+      {:error, reason, _file} ->
+        File.rm_rf(workdir)
+        {:error, {:copy_failed, reason}}
+
+      {:error, reason} ->
+        File.rm_rf(workdir)
+        {:error, {:unsafe_git_dir, reason}}
     end
   end
 
-  defp default_runner(command, cwd) do
-    # Same scrub as the tester's runner (CommandEnv): the
-    # gates' commands are repo commands, and a child `mix`
-    # on the inherited release PATH never reaches them.
-    System.cmd("sh", ["-c", command],
-      cd: cwd,
-      stderr_to_stdout: true,
-      env: CommandEnv.child_env()
-    )
-  end
+  # The default runner is the sandbox bridge (Slice 9):
+  # mandate commands are target-repo code, so they run
+  # only as allowlisted sandbox checks. Unmapped
+  # commands and an unavailable sandbox come back
+  # `:not_executed`, sandbox faults `:infra_error`, and
+  # the gates fail closed on both; nothing here can
+  # reach a host shell.
+  defp default_runner(command, cwd), do: SandboxRunner.run(command, cwd)
 end

@@ -148,6 +148,7 @@ defmodule Cybernetic.Workloads.SDLCEOSDispatchTest do
         feed: fn -> {:ok, snapshot} end,
         executor: executor,
         repo_path: repo,
+        runner: &Cybernetic.TestSupport.HostShellRunner.run/2,
         evidence_dir: evidence_dir,
         eos: %{epic: "specs/EPIC_001_SDL"},
         eos_runner: runner

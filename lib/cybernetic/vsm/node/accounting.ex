@@ -1,0 +1,956 @@
+defmodule Cybernetic.VSM.Node.Accounting do
+  @moduledoc """
+  A node's budget authority: budgets as first-class
+  records and a reserve -> meter -> settle state machine
+  that fails closed (VAOS Fleet product build, Stream A;
+  pattern borrowed from GRRR's accounting assessment, no
+  GRRR code imported).
+
+  The rules that matter, all enforced here rather than
+  left to callers:
+
+  - **Unknown is unspendable.** A missing, corrupted, or
+    incomplete persisted ledger restores as
+    `{:unknown, reason}` — never as a silently zeroed
+    ledger — and every transition and gate refuses it.
+    `new/0` is the only way to start a known ledger, and
+    it is an explicit initialization act, not a restore
+    fallback.
+  - **One gate, both paths.** `gate/2` (and
+    `category_gate/2` over it) checks the daily
+    coder-task cap and the daily token ceiling together,
+    path-blind: `:event` and `:backstop` admissions draw
+    on the same count (PROACTIVITY-SPEC §7.3). The coder
+    count is derived from the kind inside this module —
+    a caller cannot ask for coder work at zero coder
+    tasks, and a token request must be a positive
+    integer, so an exhausted ceiling cannot be passed
+    with a zero request.
+  - **Ceilings survive restarts.** The ledger persists
+    through `Cybernetic.VSM.Node.Beliefs` under
+    `"accounting:ledger"`, riding the Step 5 continuity
+    snapshot like the SeenSet and the ladder episodes.
+    Restore is exact-or-refused: exact key sets, spent
+    amounts that must equal the settled reservations,
+    open reservations that must fit the ceilings, and an
+    audit trail that must account for every budget and
+    reservation. Anything else is unknown.
+  - **Duplicates are refused.** A budget id, a
+    node-and-day pair, and a reservation id may each be
+    installed once; a second install never widens a cap.
+  - **Conservative settlement.** Metering past a
+    reservation is refused (the caller stops the work);
+    settling unmetered work charges the full
+    reservation, because unmeasured spend is unknown
+    spend. There is no refund for accepted or performed
+    work: an accepted coder task consumes its daily
+    count. `void_unadmitted/3` is narrower -- only an
+    unmetered reservation whose task was never started
+    (a valve denial after reserve) may void.
+
+  Default posture: 10 coder tasks per node per UTC day
+  and a 10,000,000-token daily ceiling, matching the
+  program posture named in PROACTIVITY-SPEC §7.3. Both
+  are explicit fields on the budget record and may be
+  set at install time, never widened afterwards.
+
+  This module is pure state plus the beliefs seam.
+  `Cybernetic.Workloads.SDLC.Admission` wires it into
+  admission default-off (observe window protected).
+  Its call sites:
+
+  1. `Cybernetic.Workloads.SDLC.Intake` gate (§4.1
+     case 5): after the SeenSet gate and before
+     assessment admits coder work, call `category_gate/2`
+     with `path: :event`; `{:error, _, gate_state}`
+     becomes a `deferred_to_backstop` disposition
+     carrying `gate_state`.
+  2. `Cybernetic.Workloads.SDLC` dispatch (the backstop
+     path, beside `SeenSet.at_cap?/2`): call `reserve/2`
+     with `path: :backstop` before `ChildS3.admit/3`;
+     a refusal is a denial record, never an admission.
+  3. Worker completion: `meter/3` with measured tokens
+     when the executor reports them, then `settle/3`;
+     persist after each transition and record the
+     returned audit record in the audit log.
+
+  Callers supply `at:` (an ISO 8601 timestamp) so the
+  machine stays deterministic and testable; the budget's
+  UTC day must match the timestamp's UTC day at gate and
+  reserve time, so yesterday's remaining balance cannot
+  fund today's work.
+  """
+
+  alias Cybernetic.VSM.Node.Beliefs
+  alias Cybernetic.VSM.Node.Config
+
+  @belief_key "accounting:ledger"
+  @version 1
+  @default_coder_task_cap 10
+  @default_token_ceiling 10_000_000
+  @kinds [:coder, :triage, :reviewer, :tester, :tool]
+  @paths [:event, :backstop]
+  @statuses [:reserved, :metered, :settled, :voided]
+  @audit_types [:budget_installed, :reserved, :metered, :settled, :voided]
+
+  @ledger_keys [:audit, :budgets, :reservations, :version]
+  @budget_keys [
+    :coder_task_cap,
+    :coder_tasks_spent,
+    :day,
+    :id,
+    :node_id,
+    :token_ceiling,
+    :tokens_spent
+  ]
+  @reservation_keys [
+    :budget_id,
+    :coder_tasks,
+    :id,
+    :kind,
+    :metered_tokens,
+    :path,
+    :status,
+    :tokens
+  ]
+  @audit_keys [:at, :budget_id, :coder_tasks, :reservation_id, :seq, :tokens, :type]
+
+  @type budget :: %{
+          id: String.t(),
+          node_id: String.t(),
+          day: String.t(),
+          coder_task_cap: pos_integer(),
+          token_ceiling: pos_integer(),
+          coder_tasks_spent: non_neg_integer(),
+          tokens_spent: non_neg_integer()
+        }
+
+  @type reservation :: %{
+          id: String.t(),
+          budget_id: String.t(),
+          kind: atom(),
+          path: :event | :backstop,
+          coder_tasks: 0 | 1,
+          tokens: pos_integer(),
+          metered_tokens: non_neg_integer() | nil,
+          status: :reserved | :metered | :settled | :voided
+        }
+
+  @type audit_record :: %{
+          seq: pos_integer(),
+          type: atom(),
+          at: String.t(),
+          budget_id: String.t(),
+          reservation_id: String.t() | nil,
+          coder_tasks: non_neg_integer(),
+          tokens: non_neg_integer()
+        }
+
+  @type ledger :: %{
+          version: pos_integer(),
+          budgets: %{String.t() => budget()},
+          reservations: %{String.t() => reservation()},
+          audit: [audit_record()]
+        }
+
+  @typedoc "A known ledger, or the unspendable unknown state."
+  @type t :: ledger() | {:unknown, term()}
+
+  @doc "The belief key the ledger is stored under (inside the node's namespace)."
+  @spec belief_key() :: String.t()
+  def belief_key, do: @belief_key
+
+  @doc "The default daily coder-task cap per node (PROACTIVITY-SPEC §7.3 posture)."
+  @spec default_coder_task_cap() :: pos_integer()
+  def default_coder_task_cap, do: @default_coder_task_cap
+
+  @doc "The default daily token ceiling per node."
+  @spec default_token_ceiling() :: pos_integer()
+  def default_token_ceiling, do: @default_token_ceiling
+
+  @doc """
+  A known, empty ledger. This is an explicit
+  initialization act only — restore never falls back to
+  it, so a lost ledger can never masquerade as a fresh
+  one with full ceilings.
+  """
+  @spec new() :: ledger()
+  def new, do: %{version: @version, budgets: %{}, reservations: %{}, audit: []}
+
+  @doc "The conventional budget id for a node and UTC day (`\"<node_id>:<day>\"`)."
+  @spec budget_id(String.t(), String.t()) :: String.t()
+  def budget_id(node_id, day), do: "#{node_id}:#{day}"
+
+  # ------------------------------------------------------------------
+  # Transitions
+  # ------------------------------------------------------------------
+
+  @doc """
+  Install a budget record. Required attrs: `:node_id`,
+  `:day` (UTC, `YYYY-MM-DD`), `:at`. Optional: `:id`
+  (default `budget_id/2`), `:coder_task_cap`,
+  `:token_ceiling` (default posture). A duplicate id or
+  a second budget for the same node and day is refused.
+  """
+  @spec install_budget(t(), map()) :: {:ok, ledger(), audit_record()} | {:error, atom()}
+  def install_budget(state, attrs) when is_map(attrs) do
+    with {:ok, ledger} <- known(state),
+         {:ok, budget} <- build_budget(attrs),
+         :ok <- refuse_duplicate_budget(ledger, budget) do
+      record = audit_record(ledger, :budget_installed, attrs.at, budget, nil)
+
+      ledger =
+        ledger
+        |> put_in([:budgets, budget.id], budget)
+        |> append_audit(record)
+
+      {:ok, ledger, record}
+    else
+      {:error, reason, _detail} -> {:error, reason}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  def install_budget(_state, _attrs), do: {:error, :invalid_request}
+
+  @doc """
+  Reserve against a budget: the admission transition.
+  Required attrs: `:id`, `:budget_id`, `:kind`, `:path`
+  (`:event` or `:backstop`), `:tokens` (positive),
+  `:at`. The coder-task count is derived from `:kind`
+  (coder is always 1, anything else 0). The same check
+  `gate/2` runs decides here, so a reservation can
+  never admit what the gate would refuse. A duplicate
+  reservation id is refused, settled or not.
+  """
+  @spec reserve(t(), map()) :: {:ok, ledger(), audit_record()} | {:error, atom()}
+  def reserve(state, attrs) when is_map(attrs) do
+    with {:ok, ledger} <- known(state),
+         {:ok, request} <- build_request(attrs),
+         :ok <- refuse_duplicate_reservation(ledger, attrs),
+         {:ok, budget} <- fetch_budget(ledger, request.budget_id),
+         :ok <- check_gate(ledger, budget, request) do
+      reservation = %{
+        id: attrs.id,
+        budget_id: budget.id,
+        kind: request.kind,
+        path: request.path,
+        coder_tasks: request.coder_tasks,
+        tokens: request.tokens,
+        metered_tokens: nil,
+        status: :reserved
+      }
+
+      record =
+        audit_record(ledger, :reserved, request.at, budget, reservation.id,
+          coder_tasks: reservation.coder_tasks,
+          tokens: reservation.tokens
+        )
+
+      ledger =
+        ledger
+        |> put_in([:reservations, reservation.id], reservation)
+        |> append_audit(record)
+
+      {:ok, ledger, record}
+    else
+      {:error, reason, _detail} -> {:error, reason}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  def reserve(_state, _attrs), do: {:error, :invalid_request}
+
+  @doc """
+  Meter measured tokens against an open reservation
+  (`:tokens` is a positive delta, `:at` required).
+  Metering past the reserved tokens is refused — the
+  reservation is the bound, and the caller stops the
+  work rather than the ledger absorbing the overrun.
+  """
+  @spec meter(t(), String.t(), map()) :: {:ok, ledger(), audit_record()} | {:error, atom()}
+  def meter(state, reservation_id, attrs) when is_map(attrs) do
+    with {:ok, ledger} <- known(state),
+         {:ok, reservation} <- fetch_open(ledger, reservation_id),
+         {:ok, delta, at} <- meter_attrs(attrs),
+         :ok <- within_reservation(reservation, delta) do
+      budget = ledger.budgets[reservation.budget_id]
+      metered = (reservation.metered_tokens || 0) + delta
+      reservation = %{reservation | metered_tokens: metered, status: :metered}
+      record = audit_record(ledger, :metered, at, budget, reservation.id, tokens: delta)
+
+      ledger =
+        ledger
+        |> put_in([:reservations, reservation.id], reservation)
+        |> append_audit(record)
+
+      {:ok, ledger, record}
+    else
+      {:error, reason, _detail} -> {:error, reason}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  def meter(_state, _reservation_id, _attrs), do: {:error, :invalid_request}
+
+  @doc """
+  Settle an open reservation (`:at` required). The coder
+  count is charged in full — an accepted task consumed
+  it — and tokens are charged as metered, or as the
+  full reservation when nothing was metered: unmeasured
+  spend is unknown spend, and unknown never settles at
+  a discount.
+  """
+  @spec settle(t(), String.t(), map()) :: {:ok, ledger(), audit_record()} | {:error, atom()}
+  def settle(state, reservation_id, attrs) when is_map(attrs) do
+    with {:ok, ledger} <- known(state),
+         {:ok, reservation} <- fetch_open(ledger, reservation_id),
+         {:ok, at} <- fetch_at(attrs) do
+      budget = ledger.budgets[reservation.budget_id]
+      charged = reservation.metered_tokens || reservation.tokens
+
+      budget = %{
+        budget
+        | coder_tasks_spent: budget.coder_tasks_spent + reservation.coder_tasks,
+          tokens_spent: budget.tokens_spent + charged
+      }
+
+      record =
+        audit_record(ledger, :settled, at, budget, reservation.id,
+          coder_tasks: reservation.coder_tasks,
+          tokens: charged
+        )
+
+      ledger =
+        ledger
+        |> put_in([:budgets, budget.id], budget)
+        |> put_in([:reservations, reservation.id], %{reservation | status: :settled})
+        |> append_audit(record)
+
+      {:ok, ledger, record}
+    else
+      {:error, reason, _detail} -> {:error, reason}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  def settle(_state, _reservation_id, _attrs), do: {:error, :invalid_request}
+
+  @doc """
+  Void a reservation whose task was never admitted
+  (`:at` required; optional atom `:reason` is validated
+  but the fleet audit, not this exact ledger shape,
+  carries it). Only `:reserved` with no metering may
+  void. Metered, settled, or already-voided work is
+  refused: this never refunds accepted/performed work.
+  The id remains used forever.
+  """
+  @spec void_unadmitted(t(), String.t(), map()) ::
+          {:ok, ledger(), audit_record()} | {:error, atom()}
+  def void_unadmitted(state, reservation_id, attrs) when is_map(attrs) do
+    with {:ok, ledger} <- known(state),
+         {:ok, reservation} <- fetch_unadmitted(ledger, reservation_id),
+         {:ok, at} <- void_attrs(attrs) do
+      budget = ledger.budgets[reservation.budget_id]
+
+      record =
+        audit_record(ledger, :voided, at, budget, reservation.id,
+          coder_tasks: reservation.coder_tasks,
+          tokens: reservation.tokens
+        )
+
+      ledger =
+        ledger
+        |> put_in([:reservations, reservation.id], %{reservation | status: :voided})
+        |> append_audit(record)
+
+      {:ok, ledger, record}
+    else
+      {:error, reason, _detail} -> {:error, reason}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  def void_unadmitted(_state, _reservation_id, _attrs), do: {:error, :invalid_request}
+
+  @doc "One reservation by id, or nil (unknown ledgers answer nil, never a fabricated record)."
+  @spec reservation(t(), String.t()) :: reservation() | nil
+  def reservation(state, reservation_id) do
+    case known(state) do
+      {:ok, ledger} -> ledger.reservations[reservation_id]
+      {:error, _reason, _detail} -> nil
+    end
+  end
+
+  # ------------------------------------------------------------------
+  # The gate
+  # ------------------------------------------------------------------
+
+  @doc """
+  The one budget gate, shared by the event and backstop
+  paths. Request: `:budget_id`, `:kind`, `:path`,
+  `:tokens` (positive), `:at`. Returns `{:ok, gate_state}`
+  or `{:error, reason, gate_state}`, where `gate_state`
+  carries the count, cap, and UTC reset boundary a
+  disposition must record (§7.3) — or `known: false`
+  when the balance is unknown, which never passes.
+  """
+  @spec gate(t(), map()) :: {:ok, map()} | {:error, atom(), map()}
+  def gate(state, request) when is_map(request) do
+    case known(state) do
+      {:ok, ledger} -> gate_known(ledger, request, &build_request/1)
+      {:error, reason, detail} -> {:error, reason, unknown_state(request, detail)}
+    end
+  end
+
+  def gate(_state, _request), do: {:error, :invalid_request, %{known: false}}
+
+  @doc """
+  The Phase 2 category gate: may a category containing
+  `kinds` admit work now? Request: `:budget_id`,
+  `:kinds` (non-empty), `:path`, `:tokens` (positive),
+  `:at`. A category containing `:coder` is gated as one
+  coder task plus the tokens, derived here — no caller
+  field can zero the coder count — so it cannot pass on
+  an unknown balance, at the daily coder cap, or past
+  the token ceiling.
+  """
+  @spec category_gate(t(), map()) :: {:ok, map()} | {:error, atom(), map()}
+  def category_gate(state, request) when is_map(request) do
+    case known(state) do
+      {:ok, ledger} -> gate_known(ledger, request, &build_category_request/1)
+      {:error, reason, detail} -> {:error, reason, unknown_state(request, detail)}
+    end
+  end
+
+  def category_gate(_state, _request), do: {:error, :invalid_request, %{known: false}}
+
+  @doc "Whether the gate passes the request. Unknown and invalid states are never spendable."
+  @spec spendable?(t(), map()) :: boolean()
+  def spendable?(state, request), do: match?({:ok, _gate_state}, gate(state, request))
+
+  @doc """
+  The balance of one budget: caps, spent, reserved by
+  open reservations, and remaining. `{:error, _}` for an
+  unknown ledger or an unknown budget — never zeros.
+  """
+  @spec balance(t(), String.t()) :: {:ok, map()} | {:error, atom()}
+  def balance(state, budget_id) do
+    with {:ok, ledger} <- known(state),
+         {:ok, budget} <- fetch_budget(ledger, budget_id) do
+      {:ok, gate_state(ledger, budget, nil)}
+    else
+      {:error, reason, _detail} -> {:error, reason}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp gate_known(ledger, request, build) do
+    with {:ok, built} <- build.(request),
+         {:ok, budget} <- fetch_budget(ledger, built.budget_id) do
+      case check_gate(ledger, budget, built) do
+        :ok -> {:ok, gate_state(ledger, budget, built.path)}
+        {:error, reason} -> {:error, reason, gate_state(ledger, budget, built.path)}
+      end
+    else
+      {:error, reason} -> {:error, reason, %{known: true, budget_id: request[:budget_id]}}
+    end
+  end
+
+  # The shared check: same UTC day, coder cap, token
+  # ceiling — spent plus open reservations plus this
+  # request, both paths combined because reservations
+  # carry their path but the sums ignore it.
+  defp check_gate(ledger, budget, request) do
+    open = open_reservations(ledger, budget.id)
+    coder_used = budget.coder_tasks_spent + sum(open, :coder_tasks)
+    tokens_used = budget.tokens_spent + sum(open, :tokens)
+
+    cond do
+      utc_day(request.at) != budget.day -> {:error, :budget_day_mismatch}
+      coder_used + request.coder_tasks > budget.coder_task_cap -> {:error, :coder_cap_reached}
+      tokens_used + request.tokens > budget.token_ceiling -> {:error, :token_ceiling_reached}
+      true -> :ok
+    end
+  end
+
+  defp gate_state(ledger, budget, path) do
+    open = open_reservations(ledger, budget.id)
+    coder_reserved = sum(open, :coder_tasks)
+    tokens_reserved = sum(open, :tokens)
+
+    %{
+      known: true,
+      budget_id: budget.id,
+      node_id: budget.node_id,
+      day: budget.day,
+      path: path,
+      coder_task_cap: budget.coder_task_cap,
+      coder_tasks_spent: budget.coder_tasks_spent,
+      coder_tasks_reserved: coder_reserved,
+      coder_tasks_remaining: budget.coder_task_cap - budget.coder_tasks_spent - coder_reserved,
+      token_ceiling: budget.token_ceiling,
+      tokens_spent: budget.tokens_spent,
+      tokens_reserved: tokens_reserved,
+      tokens_remaining: budget.token_ceiling - budget.tokens_spent - tokens_reserved
+    }
+  end
+
+  defp unknown_state(request, detail) do
+    %{known: false, budget_id: request[:budget_id], detail: detail}
+  end
+
+  # ------------------------------------------------------------------
+  # Persistence (the beliefs seam, exact-or-refused)
+  # ------------------------------------------------------------------
+
+  @doc """
+  Restore the node's ledger from its `"accounting:ledger"`
+  belief. A missing belief, a dark store, or a value that
+  fails `validate/1` restores as `{:unknown, reason}` —
+  unspendable, never a zeroed ledger. Options pass
+  through to the beliefs seam (`:server`).
+  """
+  @spec restore(Config.t(), keyword()) :: t()
+  def restore(%Config{} = config, opts \\ []) do
+    case Beliefs.read(config, @belief_key, opts) do
+      {:ok, value} ->
+        case validate(value) do
+          {:ok, ledger} -> ledger
+          :error -> {:unknown, :corrupted_ledger}
+        end
+
+      {:error, reason} ->
+        {:unknown, reason}
+    end
+  end
+
+  @doc """
+  Persist a known ledger as the node's belief. An unknown
+  or invalid state is refused outright, so a corrupted
+  store can never be overwritten with a fabricated one
+  through this seam.
+  """
+  @spec persist(Config.t(), t(), keyword()) :: :ok | {:error, term()}
+  def persist(%Config{} = config, state, opts \\ []) do
+    case known(state) do
+      {:ok, ledger} -> Beliefs.put(config, @belief_key, ledger, opts)
+      {:error, reason, _detail} -> {:error, reason}
+    end
+  end
+
+  @doc """
+  The restore discipline, pure: `{:ok, ledger}` only for
+  the exact shape — exact key sets everywhere, budgets
+  unique per node and day, reservations referencing real
+  budgets with kind-derived coder counts, spent amounts
+  equal to the settled reservations, open reservations
+  inside the ceilings, and a contiguous audit trail
+  accounting for every budget and reservation. `:error`
+  for anything else.
+  """
+  @spec validate(term()) :: {:ok, ledger()} | :error
+  def validate(value) when is_map(value) do
+    if valid_ledger?(value), do: {:ok, value}, else: :error
+  end
+
+  def validate(_value), do: :error
+
+  defp valid_ledger?(ledger) do
+    exact_keys?(ledger, @ledger_keys) and ledger.version == @version and
+      is_map(ledger.budgets) and is_map(ledger.reservations) and is_list(ledger.audit) and
+      valid_contents?(ledger)
+  end
+
+  defp valid_contents?(ledger) do
+    Enum.all?(ledger.budgets, &valid_budget?/1) and unique_node_days?(ledger) and
+      Enum.all?(ledger.reservations, &valid_reservation?(&1, ledger)) and
+      valid_audit?(ledger) and
+      Enum.all?(ledger.budgets, fn {_id, budget} -> budget_consistent?(ledger, budget) end) and
+      audit_consistent?(ledger)
+  end
+
+  defp valid_budget?({id, budget}) when is_binary(id) and is_map(budget) do
+    exact_keys?(budget, @budget_keys) and valid_budget_fields?(id, budget)
+  end
+
+  defp valid_budget?(_other), do: false
+
+  defp valid_budget_fields?(id, budget) do
+    Enum.all?([
+      budget.id == id,
+      non_empty_string?(budget.node_id),
+      valid_day?(budget.day),
+      positive_integer?(budget.coder_task_cap),
+      positive_integer?(budget.token_ceiling),
+      non_negative_integer?(budget.coder_tasks_spent),
+      non_negative_integer?(budget.tokens_spent),
+      budget.coder_tasks_spent <= budget.coder_task_cap,
+      budget.tokens_spent <= budget.token_ceiling
+    ])
+  end
+
+  defp unique_node_days?(ledger) do
+    pairs = Enum.map(ledger.budgets, fn {_id, b} -> {b.node_id, b.day} end)
+    length(Enum.uniq(pairs)) == length(pairs)
+  end
+
+  defp valid_reservation?({id, reservation}, ledger) when is_binary(id) and is_map(reservation) do
+    exact_keys?(reservation, @reservation_keys) and
+      valid_reservation_fields?(id, reservation, ledger)
+  end
+
+  defp valid_reservation?(_other, _ledger), do: false
+
+  defp valid_reservation_fields?(id, reservation, ledger) do
+    Enum.all?([
+      reservation.id == id,
+      Map.has_key?(ledger.budgets, reservation.budget_id),
+      reservation.kind in @kinds,
+      reservation.path in @paths,
+      reservation.status in @statuses,
+      reservation.coder_tasks == coder_tasks(reservation.kind),
+      positive_integer?(reservation.tokens),
+      valid_metering?(reservation)
+    ])
+  end
+
+  defp valid_metering?(%{status: :reserved, metered_tokens: nil}), do: true
+
+  defp valid_metering?(%{status: :metered} = reservation) do
+    positive_integer?(reservation.metered_tokens) and
+      reservation.metered_tokens <= reservation.tokens
+  end
+
+  defp valid_metering?(%{status: :settled, metered_tokens: nil}), do: true
+  defp valid_metering?(%{status: :voided, metered_tokens: nil}), do: true
+
+  defp valid_metering?(%{status: :settled} = reservation) do
+    positive_integer?(reservation.metered_tokens) and
+      reservation.metered_tokens <= reservation.tokens
+  end
+
+  defp valid_metering?(_other), do: false
+
+  defp valid_audit?(ledger) do
+    ledger.audit
+    |> Enum.with_index(1)
+    |> Enum.all?(fn {record, seq} -> valid_audit_record?(record, seq, ledger) end)
+  end
+
+  defp valid_audit_record?(record, seq, ledger) when is_map(record) do
+    exact_keys?(record, @audit_keys) and valid_audit_fields?(record, seq, ledger)
+  end
+
+  defp valid_audit_record?(_record, _seq, _ledger), do: false
+
+  defp valid_audit_fields?(record, seq, ledger) do
+    Enum.all?([
+      record.seq == seq,
+      record.type in @audit_types,
+      valid_at?(record.at),
+      Map.has_key?(ledger.budgets, record.budget_id),
+      valid_audit_reference?(record, ledger),
+      non_negative_integer?(record.coder_tasks),
+      non_negative_integer?(record.tokens)
+    ])
+  end
+
+  defp valid_audit_reference?(%{type: :budget_installed, reservation_id: nil}, _ledger), do: true
+
+  defp valid_audit_reference?(%{type: :budget_installed}, _ledger), do: false
+
+  defp valid_audit_reference?(record, ledger) do
+    case ledger.reservations[record.reservation_id] do
+      %{budget_id: budget_id} -> budget_id == record.budget_id
+      _other -> false
+    end
+  end
+
+  # Spent is not a counter to trust: it must equal the
+  # settled reservations exactly, and open reservations
+  # must still fit inside both ceilings.
+  defp budget_consistent?(ledger, budget) do
+    settled = reservations_for(ledger, budget.id, &(&1.status == :settled))
+    open = open_reservations(ledger, budget.id)
+
+    Enum.all?([
+      budget.coder_tasks_spent == sum(settled, :coder_tasks),
+      budget.tokens_spent == Enum.sum(Enum.map(settled, &charged_tokens/1)),
+      budget.coder_tasks_spent + sum(open, :coder_tasks) <= budget.coder_task_cap,
+      budget.tokens_spent + sum(open, :tokens) <= budget.token_ceiling
+    ])
+  end
+
+  defp audit_consistent?(ledger) do
+    Enum.all?(ledger.budgets, fn {_id, b} -> installed_once?(ledger, b) end) and
+      Enum.all?(ledger.reservations, fn {_id, r} -> reservation_audited?(ledger, r) end)
+  end
+
+  defp installed_once?(ledger, budget) do
+    case Enum.filter(ledger.audit, &(&1.type == :budget_installed and &1.budget_id == budget.id)) do
+      [record] ->
+        record.coder_tasks == budget.coder_task_cap and record.tokens == budget.token_ceiling
+
+      _other ->
+        false
+    end
+  end
+
+  defp reservation_audited?(ledger, reservation) do
+    records = Enum.filter(ledger.audit, &(&1.reservation_id == reservation.id))
+
+    reserved_once?(records, reservation) and metered_exactly?(records, reservation) and
+      settled_exactly?(records, reservation) and voided_exactly?(records, reservation)
+  end
+
+  defp reserved_once?(records, reservation) do
+    case Enum.filter(records, &(&1.type == :reserved)) do
+      [record] ->
+        record.coder_tasks == reservation.coder_tasks and record.tokens == reservation.tokens
+
+      _other ->
+        false
+    end
+  end
+
+  defp metered_exactly?(records, reservation) do
+    meters = Enum.filter(records, &(&1.type == :metered))
+
+    case reservation.metered_tokens do
+      nil -> meters == []
+      metered -> meters != [] and sum(meters, :tokens) == metered
+    end
+  end
+
+  defp settled_exactly?(records, reservation) do
+    case {reservation.status, Enum.filter(records, &(&1.type == :settled))} do
+      {:settled, [record]} ->
+        record.coder_tasks == reservation.coder_tasks and
+          record.tokens == charged_tokens(reservation)
+
+      {status, []} when status != :settled ->
+        true
+
+      _other ->
+        false
+    end
+  end
+
+  defp voided_exactly?(records, reservation) do
+    case {reservation.status, Enum.filter(records, &(&1.type == :voided))} do
+      {:voided, [record]} ->
+        record.coder_tasks == reservation.coder_tasks and record.tokens == reservation.tokens
+
+      {status, []} when status != :voided ->
+        true
+
+      _other ->
+        false
+    end
+  end
+
+  # ------------------------------------------------------------------
+  # Request building and internals
+  # ------------------------------------------------------------------
+
+  defp known({:unknown, reason}), do: {:error, :unknown_balance, reason}
+
+  defp known(state) do
+    case validate(state) do
+      {:ok, ledger} -> {:ok, ledger}
+      :error -> {:error, :unknown_balance, :invalid_ledger}
+    end
+  end
+
+  defp build_budget(attrs) do
+    budget = %{
+      id: attrs[:id] || budget_id(to_string(attrs[:node_id]), to_string(attrs[:day])),
+      node_id: attrs[:node_id],
+      day: attrs[:day],
+      coder_task_cap: Map.get(attrs, :coder_task_cap, @default_coder_task_cap),
+      token_ceiling: Map.get(attrs, :token_ceiling, @default_token_ceiling),
+      coder_tasks_spent: 0,
+      tokens_spent: 0
+    }
+
+    if valid_at?(attrs[:at]) and valid_budget?({budget.id, budget}) do
+      {:ok, budget}
+    else
+      {:error, :invalid_request}
+    end
+  end
+
+  defp refuse_duplicate_budget(ledger, budget) do
+    cond do
+      Map.has_key?(ledger.budgets, budget.id) ->
+        {:error, :duplicate_budget}
+
+      Enum.any?(ledger.budgets, fn {_id, b} ->
+        b.node_id == budget.node_id and b.day == budget.day
+      end) ->
+        {:error, :duplicate_budget}
+
+      true ->
+        :ok
+    end
+  end
+
+  defp refuse_duplicate_reservation(ledger, attrs) do
+    cond do
+      not non_empty_string?(attrs[:id]) -> {:error, :invalid_request}
+      Map.has_key?(ledger.reservations, attrs.id) -> {:error, :duplicate_reservation}
+      true -> :ok
+    end
+  end
+
+  defp build_request(attrs) do
+    request = %{
+      budget_id: attrs[:budget_id],
+      kind: attrs[:kind],
+      path: attrs[:path],
+      tokens: attrs[:tokens],
+      at: attrs[:at],
+      coder_tasks: coder_tasks(attrs[:kind])
+    }
+
+    if valid_request?(request) and request.kind in @kinds do
+      {:ok, request}
+    else
+      {:error, :invalid_request}
+    end
+  end
+
+  defp build_category_request(attrs) do
+    kinds = attrs[:kinds]
+
+    if is_list(kinds) and kinds != [] and Enum.all?(kinds, &(&1 in @kinds)) do
+      kind = if :coder in kinds, do: :coder, else: hd(kinds)
+      build_request(Map.put(attrs, :kind, kind))
+    else
+      {:error, :invalid_request}
+    end
+  end
+
+  defp valid_request?(request) do
+    Enum.all?([
+      non_empty_string?(request.budget_id),
+      request.path in @paths,
+      positive_integer?(request.tokens),
+      valid_at?(request.at)
+    ])
+  end
+
+  # The coder count lives here and nowhere else: no
+  # caller field can present coder work as zero tasks.
+  defp coder_tasks(:coder), do: 1
+  defp coder_tasks(_kind), do: 0
+
+  defp fetch_budget(ledger, budget_id) do
+    case ledger.budgets[budget_id] do
+      nil -> {:error, :unknown_budget}
+      budget -> {:ok, budget}
+    end
+  end
+
+  defp fetch_open(ledger, reservation_id) do
+    case ledger.reservations[reservation_id] do
+      nil -> {:error, :unknown_reservation}
+      %{status: :settled} -> {:error, :already_settled}
+      %{status: :voided} -> {:error, :voided_reservation}
+      reservation -> {:ok, reservation}
+    end
+  end
+
+  defp fetch_unadmitted(ledger, reservation_id) do
+    case ledger.reservations[reservation_id] do
+      nil -> {:error, :unknown_reservation}
+      %{status: :reserved, metered_tokens: nil} = reservation -> {:ok, reservation}
+      _other -> {:error, :not_unadmitted}
+    end
+  end
+
+  defp void_attrs(attrs) do
+    if valid_at?(attrs[:at]) and (is_nil(attrs[:reason]) or is_atom(attrs[:reason])) do
+      {:ok, attrs.at}
+    else
+      {:error, :invalid_request}
+    end
+  end
+
+  defp meter_attrs(attrs) do
+    if positive_integer?(attrs[:tokens]) and valid_at?(attrs[:at]) do
+      {:ok, attrs.tokens, attrs.at}
+    else
+      {:error, :invalid_request}
+    end
+  end
+
+  defp fetch_at(attrs) do
+    if valid_at?(attrs[:at]), do: {:ok, attrs.at}, else: {:error, :invalid_request}
+  end
+
+  defp within_reservation(reservation, delta) do
+    if (reservation.metered_tokens || 0) + delta <= reservation.tokens do
+      :ok
+    else
+      {:error, :exceeds_reservation}
+    end
+  end
+
+  defp audit_record(ledger, type, at, budget, reservation_id, amounts \\ []) do
+    %{
+      seq: length(ledger.audit) + 1,
+      type: type,
+      at: at,
+      budget_id: budget.id,
+      reservation_id: reservation_id,
+      coder_tasks: Keyword.get(amounts, :coder_tasks, default_coder(type, budget)),
+      tokens: Keyword.get(amounts, :tokens, default_tokens(type, budget))
+    }
+  end
+
+  defp default_coder(:budget_installed, budget), do: budget.coder_task_cap
+  defp default_coder(_type, _budget), do: 0
+
+  defp default_tokens(:budget_installed, budget), do: budget.token_ceiling
+  defp default_tokens(_type, _budget), do: 0
+
+  defp append_audit(ledger, record), do: %{ledger | audit: ledger.audit ++ [record]}
+
+  defp reservations_for(ledger, budget_id, filter) do
+    ledger.reservations
+    |> Map.values()
+    |> Enum.filter(&(&1.budget_id == budget_id and filter.(&1)))
+  end
+
+  defp open_reservations(ledger, budget_id) do
+    reservations_for(ledger, budget_id, &(&1.status in [:reserved, :metered]))
+  end
+
+  defp charged_tokens(reservation), do: reservation.metered_tokens || reservation.tokens
+
+  defp sum(records, field), do: Enum.sum(Enum.map(records, &Map.fetch!(&1, field)))
+
+  defp exact_keys?(map, keys), do: map |> Map.keys() |> Enum.sort() == keys
+
+  defp non_empty_string?(value), do: is_binary(value) and value != ""
+
+  defp positive_integer?(value), do: is_integer(value) and value > 0
+
+  defp non_negative_integer?(value), do: is_integer(value) and value >= 0
+
+  defp valid_day?(day) when is_binary(day), do: match?({:ok, _date}, Date.from_iso8601(day))
+  defp valid_day?(_day), do: false
+
+  defp valid_at?(at) when is_binary(at) do
+    match?({:ok, _datetime, _offset}, DateTime.from_iso8601(at))
+  end
+
+  defp valid_at?(_at), do: false
+
+  defp utc_day(at) do
+    {:ok, datetime, _offset} = DateTime.from_iso8601(at)
+    datetime |> DateTime.to_date() |> Date.to_iso8601()
+  end
+end

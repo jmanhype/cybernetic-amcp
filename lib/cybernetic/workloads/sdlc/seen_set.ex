@@ -186,6 +186,26 @@ defmodule Cybernetic.Workloads.SDLC.SeenSet do
     end
   end
 
+  @doc "Coder attempts already accepted for the item's current version (0 if untracked/superseded)."
+  @spec coder_attempts(t(), map()) :: non_neg_integer()
+  def coder_attempts(seen, item) do
+    case current_entry(seen, item) do
+      nil -> 0
+      entry -> entry.coder_attempts
+    end
+  end
+
+  @doc "Current-version entry state for revalidation: nil, :terminal, :dead_lettered, or :attempted."
+  @spec current_state(t(), map()) :: nil | :terminal | :dead_lettered | :attempted
+  def current_state(seen, item) do
+    case current_entry(seen, item) do
+      nil -> nil
+      %{terminal: true} -> :terminal
+      %{dead_lettered: true} -> :dead_lettered
+      _entry -> :attempted
+    end
+  end
+
   @doc """
   The dead-letter list: `{item_id, entry}` for every
   dead-lettered entry, sorted by item id — the

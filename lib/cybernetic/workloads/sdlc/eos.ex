@@ -18,13 +18,34 @@ defmodule Cybernetic.Workloads.SDLC.EOS do
   acknowledges Owner Inbox directives and never passes
   EOS's `--ack-precedence` or `--force` escape hatches).
 
-  Every command is built as an argv list and executed
-  with `System.cmd/3` — no shell is ever involved, so
-  card ids, notes, and paths cannot become shell syntax.
-  The runner is injectable (`:runner` opt, a
+  Every command is built as an argv list — no shell is
+  ever involved, so card ids, notes, and paths cannot
+  become shell syntax. But argv discipline is not a
+  sandbox: `eos/epic.py` is target-repo code, and
+  running it with the fleet's own privileges and
+  environment would execute customer code on the host,
+  outside the `Cybernetic.Sandbox` fence the gate stack
+  runs behind. The sandbox contract cannot carry this
+  client either — a check receipt carries an output
+  hash, not the JSON this module parses, and the fence's
+  workspace is read-only while board mutations must
+  persist in the repo. So there is **no default runner**
+  (2026-12-13): execution happens only through an
+  operator-injected runner (`:runner` opt or
+  `config :cybernetic, Cybernetic.Workloads.SDLC.EOS,
+  runner: fun`, a
   `fun.(executable, argv, cd) :: {output, exit_code}`),
-  which is also the test seam: the suite scripts EOS's
-  answers instead of requiring a live install.
+  whose owner owns how — and where — `epic.py` runs.
+  With no runner configured every board command refuses
+  `{:error, :eos_host_execution_disabled}` and nothing
+  executes; `bind_evidence/4` refuses before writing in
+  that disabled case (a configured runner failing at
+  render still leaves the written evidence/claims in
+  place, reported as the error it is — pre-existing
+  behavior, no silent rollback). The
+  injected runner is also the test seam: the suite
+  scripts EOS's answers instead of requiring a live
+  install.
 
   Board mutations (`claim/6`, `release/7`,
   `bind_evidence/4`) finish with `epic.py render`, the
@@ -293,7 +314,11 @@ defmodule Cybernetic.Workloads.SDLC.EOS do
   def bind_evidence(repo_path, epic, binding, opts \\ []) do
     with :ok <- check_epic(epic),
          :ok <- check_card_id(binding.card_id),
-         :ok <- check_claim(binding) do
+         :ok <- check_claim(binding),
+         # Render is part of the bind; refuse before any
+         # file write when no runner may execute it, so a
+         # disabled board is never left half-bound.
+         {:ok, _runner} <- fetch_runner(opts) do
       evidence_rel = "evidence/#{binding.card_id}-evidence.md"
       evidence_abs = Path.join([repo_path, epic, evidence_rel])
 
@@ -475,20 +500,51 @@ defmodule Cybernetic.Workloads.SDLC.EOS do
   """
   @spec patched_file_hashes(Path.t(), String.t(), [String.t()]) ::
           {:ok, %{String.t() => String.t()}} | {:error, term()}
+  # Credo waiver: Patched-file hashing sequences temp-dir setup, patch application and per-file hashing with
+  # cleanup; branches are distinct failure exits.
+  # credo:disable-for-next-line Credo.Check.Refactor.CyclomaticComplexity
   def patched_file_hashes(repo_path, patch, files) do
     suffix = Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
     workdir = Path.join(System.tmp_dir!(), "eos_patched_#{suffix}")
 
     with {:ok, _} <- File.cp_r(repo_path, workdir),
+         # Strip the target's .git before `git apply`: its
+         # config/attributes can name filter drivers git
+         # would execute on the host. The patch applies to
+         # a plain tree; no repository is needed.
+         {:ok, _} <- File.rm_rf(Path.join(workdir, ".git")),
+         # Verify the strip took: a surviving .git would
+         # hand git the target's filter config (Opus
+         # M-B, 2026-12-13).
+         {:error, :enoent} <- File.lstat(Path.join(workdir, ".git")),
          :ok <- apply_patch(workdir, patch) do
       try do
         hashes =
           Map.new(files, fn file ->
-            case File.read(Path.join(workdir, file)) do
+            # Only plain repo-relative paths are hashed; an
+            # absolute or `..` entry must not turn the hash
+            # read into a host-file oracle.
+            path =
+              if is_binary(file) and file != "" and Path.type(file) == :relative and
+                   ".." not in Path.split(file) do
+                Path.join(workdir, file)
+              end
+
+            # Component-wise lstat walk: a symlink planted
+            # by the patch — as the file itself or as any
+            # intermediate directory — must not redirect
+            # the read outside the copy. (A single lstat of
+            # the full path follows intermediate symlinks.)
+            regular? = path && regular_under?(workdir, file)
+
+            case regular? && File.read(path) do
               {:ok, content} ->
                 {file, :crypto.hash(:sha256, content) |> Base.encode16(case: :lower)}
 
               {:error, _} ->
+                {file, nil}
+
+              _refused_path ->
                 {file, nil}
             end
           end)
@@ -499,8 +555,31 @@ defmodule Cybernetic.Workloads.SDLC.EOS do
       end
     else
       {:error, reason, _file} -> {:error, {:copy_failed, reason}}
+      {:ok, _stat} -> {:error, :git_dir_strip_failed}
       {:error, reason} -> {:error, reason}
     end
+  end
+
+  # Every component of `file` under `workdir` is lstat'd:
+  # intermediates must be real directories, the last a
+  # real regular file. Any symlink refuses.
+  defp regular_under?(workdir, file) do
+    parts = Path.split(file)
+
+    {intermediates, [last]} = Enum.split(parts, -1)
+
+    intermediates_ok? =
+      intermediates
+      |> Enum.scan(workdir, &Path.join(&2, &1))
+      |> Enum.all?(fn dir ->
+        match?({:ok, %File.Stat{type: :directory}}, File.lstat(dir))
+      end)
+
+    intermediates_ok? and
+      match?(
+        {:ok, %File.Stat{type: :regular}},
+        File.lstat(Path.join([workdir] ++ parts))
+      ) and last not in [".", ".."]
   end
 
   defp apply_patch(workdir, patch) do
@@ -509,7 +588,11 @@ defmodule Cybernetic.Workloads.SDLC.EOS do
     File.write!(patch_file, patch)
 
     try do
-      case System.cmd("git", ["apply", patch_file], cd: workdir, stderr_to_stdout: true) do
+      # The copy's .git was stripped by the caller, so no
+      # target config/attributes (filter drivers) are
+      # read; HostGit also neutralizes host git config
+      # and inherited GIT_* redirection.
+      case Cybernetic.Workloads.SDLC.HostGit.run(["apply", patch_file], workdir) do
         {_, 0} -> :ok
         {output, _} -> {:error, {:patch_does_not_apply, String.slice(output, 0, 200)}}
       end
@@ -736,14 +819,23 @@ defmodule Cybernetic.Workloads.SDLC.EOS do
     end
   end
 
+  # Fail-closed (2026-12-13): `epic.py` is target-repo
+  # code. There is deliberately no default runner — the
+  # previous one handed it to `System.cmd/3` on the host
+  # with the fleet's environment, outside the sandbox
+  # fence. Only an operator-injected runner executes,
+  # and its owner owns the execution boundary. Anything
+  # else — unset, or configured to a non-function —
+  # refuses before any process exists.
   defp run(repo_path, argv, opts) do
-    runner = Keyword.get(opts, :runner) || runner_from_env() || (&default_runner/3)
-    python = Keyword.get(opts, :python, "python3")
-    script = epic_py(repo_path)
+    with {:ok, runner} <- fetch_runner(opts) do
+      python = Keyword.get(opts, :python, "python3")
+      script = epic_py(repo_path)
 
-    case runner.(python, [script | argv], repo_path) do
-      {output, 0} -> {:ok, output}
-      {output, code} -> {:error, {:epic_exit, code, String.trim(output)}}
+      case runner.(python, [script | argv], repo_path) do
+        {output, 0} -> {:ok, output}
+        {output, code} -> {:error, {:epic_exit, code, String.trim(output)}}
+      end
     end
   rescue
     e -> {:error, {:epic_raised, Exception.message(e)}}
@@ -751,17 +843,18 @@ defmodule Cybernetic.Workloads.SDLC.EOS do
     :exit, _ -> {:error, :epic_exit_signal}
   end
 
+  defp fetch_runner(opts) do
+    case Keyword.get(opts, :runner) || runner_from_env() do
+      runner when is_function(runner, 3) -> {:ok, runner}
+      _unset_or_invalid -> {:error, :eos_host_execution_disabled}
+    end
+  end
+
   defp runner_from_env do
     case Application.get_env(:cybernetic, __MODULE__, []) do
       opts when is_list(opts) -> Keyword.get(opts, :runner)
       _ -> nil
     end
-  end
-
-  defp default_runner(executable, argv, cd) do
-    System.cmd(executable, argv, cd: cd, stderr_to_stdout: true)
-  rescue
-    e -> {Exception.message(e), 127}
   end
 
   defp epic_py(repo_path), do: Path.join([repo_path, "eos", "epic.py"])

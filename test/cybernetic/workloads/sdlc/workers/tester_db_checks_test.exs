@@ -80,6 +80,7 @@ defmodule Cybernetic.Workloads.SDLC.Workers.TesterDbChecksTest do
                config: ctx.config,
                repo_path: ctx.repo,
                belief_opts: ctx.belief_opts,
+               runner: &Cybernetic.TestSupport.HostShellRunner.run/2,
                db_lookup: lookup
              })
 
@@ -103,6 +104,7 @@ defmodule Cybernetic.Workloads.SDLC.Workers.TesterDbChecksTest do
                config: ctx.config,
                repo_path: ctx.repo,
                belief_opts: ctx.belief_opts,
+               runner: &Cybernetic.TestSupport.HostShellRunner.run/2,
                db_lookup: lookup
              })
 
@@ -122,7 +124,8 @@ defmodule Cybernetic.Workloads.SDLC.Workers.TesterDbChecksTest do
              Tester.run(mandate, %{
                config: ctx.config,
                repo_path: ctx.repo,
-               belief_opts: ctx.belief_opts
+               belief_opts: ctx.belief_opts,
+               runner: &Cybernetic.TestSupport.HostShellRunner.run/2
              })
 
     assert artifact.verdict == :pass

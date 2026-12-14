@@ -81,6 +81,7 @@ defmodule Cybernetic.VSM.Node.Fleet do
   alias Cybernetic.VSM.Node.Intervention
   alias Cybernetic.VSM.Node.Supervisor, as: NodeSupervisor
   alias Cybernetic.Workloads.SDLC
+  alias Cybernetic.Workloads.SDLC.Admission
   alias Cybernetic.Workloads.SDLC.GitHubFeed
   alias Cybernetic.Workloads.SDLC.Intake
 
@@ -281,6 +282,7 @@ defmodule Cybernetic.VSM.Node.Fleet do
   end
 
   defp do_live_pass(state) do
+    initialize_named(state.entries)
     {spawned, already_live, spawn_errors} = ensure_spawned(state.entries)
     cycles = run_cycles(state.entries)
     interventions = evaluate_interventions()
@@ -364,6 +366,8 @@ defmodule Cybernetic.VSM.Node.Fleet do
   # fleet: the workflow is waiting on this record, and a
   # crash-restart would only re-run the same failure.
   defp run_boot_intake(trigger_spec, state) do
+    initialize_named(state.entries)
+
     case Intake.trigger_from_event(trigger_spec.event_name, trigger_spec.payload) do
       {:ok, trigger} ->
         {:ok, disposition} = Intake.process_trigger(trigger, intake_context(state))
@@ -398,7 +402,56 @@ defmodule Cybernetic.VSM.Node.Fleet do
   # The intake context for this fleet's entries (see
   # `Intake.context_for/1`); every Category defaults to
   # observe.
-  defp intake_context(state), do: Intake.context_for(state.entries)
+  defp intake_context(state) do
+    context = Intake.context_for(state.entries)
+
+    # Only this boot-trigger path may supply admission, and
+    # only when a node is explicitly enabled with trust
+    # clients. Discovery (inside a cycle) never sees it.
+    if Enum.any?(state.entries, &event_ready?/1) do
+      Map.put(context, :admission, &fleet_admit/3)
+    else
+      context
+    end
+  end
+
+  defp event_ready?(config) do
+    case Admission.settings(config) do
+      {:ok, settings} -> Admission.event_ready?(settings)
+      :disabled -> false
+    end
+  end
+
+  defp fleet_admit(config, trigger, assessment) do
+    if event_ready?(config) do
+      {_spawned, _live, errors} = ensure_one(config, {[], [], %{}})
+
+      case {errors, NodeSupervisor.whereis(config.node_id, :workload)} do
+        {errors, workload} when map_size(errors) == 0 and is_pid(workload) ->
+          SDLC.admit_event(workload, %{trigger: trigger, assessment: assessment})
+
+        _other ->
+          Map.merge(assessment.base, %{
+            disposition: "unavailable",
+            filter_reason: "node_spawn_failed",
+            effective_mode: "auto"
+          })
+      end
+    else
+      assessment.base
+    end
+  end
+
+  # Explicit, named first initialization only (see Admission);
+  # known ledgers no-op, unknown/corrupt stay unspendable.
+  defp initialize_named(entries) do
+    Enum.each(entries, fn config ->
+      with {:ok, settings} <- Admission.settings(config),
+           true <- config.node_id in settings.initialize_nodes do
+        Admission.initialize(config, settings)
+      end
+    end)
+  end
 
   # Stop state is derived from the audit record on every
   # pass (the log boots after the fleet, and a stop or

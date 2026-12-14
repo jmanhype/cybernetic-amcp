@@ -651,3 +651,344 @@ end
 if System.get_env("SDLC_NODE_BUS") == "amqp" do
   config :cybernetic, :node_bus, enabled: true
 end
+
+# Production admission/trust construction (default off).
+# Runtime config in a release cannot rely on application
+# modules being loaded, so this only stores raw named
+# values; Cybernetic.Trust.ProductionConfig validates and
+# constructs the clients at application boot, before any
+# child is built. When both enable flags are unset or
+# "false" nothing else is read at all -- no secret is
+# required, no client exists, and observe is unchanged.
+# Any other flag value is carried through so construction
+# can refuse it by name instead of guessing. Accept modes
+# are not touched here; enabling a Category stays the
+# separate SDLC_FLEET_ACCEPT_MODES ruling above.
+admission_flags = [
+  System.get_env("VAOS_FLEET_ADMISSION_ENABLED"),
+  System.get_env("VAOS_FLEET_TRUST_LOOP_ENABLED")
+]
+
+if Enum.any?(admission_flags, &(&1 not in [nil, "false"])) do
+  config :cybernetic,
+         :admission_production_env,
+         Map.new(
+           [
+             "VAOS_FLEET_ADMISSION_ENABLED",
+             "VAOS_FLEET_TRUST_LOOP_ENABLED",
+             "VAOS_KERNEL_BASE_URL",
+             "VAOS_API_SECRET",
+             "VAOS_FLEET_LEDGER_STORE_PATH",
+             "VAOS_FLEET_OWNER",
+             "VAOS_FLEET_AGENT_ID",
+             "VAOS_KERNEL_RECEIVE_TIMEOUT_MS",
+             "VAOS_KERNEL_CONNECT_TIMEOUT_MS",
+             "VAOS_FLEET_INITIALIZE_NODES"
+           ],
+           fn name -> {name, System.get_env(name)} end
+         )
+end
+
+# operator-owned JSON file configuring the sandbox
+# bridge the gates/tester run through — adapter,
+# exact command->check allowlist, per-check limits,
+# and the Podman adapter's host configuration (pinned
+# image, check argv, seccomp profile, allowed base).
+# Unset, nothing is configured and every gate command
+# is refused fail-closed by the Noop adapter, exactly
+# as before. A set-but-malformed file raises at boot:
+# a sandbox the operator meant to configure must never
+# silently degrade to a different one. No value is
+# atomized from the file; adapter and mode resolve
+# through whitelists, unknown keys refuse, and the
+# adapter's own validation (digest pin, argv shape,
+# seccomp, trust chain) still runs on every check.
+case System.get_env("VAOS_FLEET_SANDBOX_CONFIG_FILE") do
+  nil ->
+    :ok
+
+  "" ->
+    raise "VAOS_FLEET_SANDBOX_CONFIG_FILE must not be empty"
+
+  file ->
+    unless Path.type(file) == :absolute do
+      raise "VAOS_FLEET_SANDBOX_CONFIG_FILE must be an absolute path"
+    end
+
+    sandbox =
+      case File.read(file) do
+        {:ok, content} ->
+          case Jason.decode(content) do
+            {:ok, decoded} when is_map(decoded) -> decoded
+            _other -> raise "VAOS_FLEET_SANDBOX_CONFIG_FILE must contain a JSON object"
+          end
+
+        {:error, _reason} ->
+          raise "VAOS_FLEET_SANDBOX_CONFIG_FILE cannot be read"
+      end
+
+    sandbox_keys = ["adapter", "command_checks", "command_limits", "podman"]
+
+    unless Enum.all?(Map.keys(sandbox), &(&1 in sandbox_keys)) do
+      raise "VAOS_FLEET_SANDBOX_CONFIG_FILE has unknown keys"
+    end
+
+    case sandbox["adapter"] do
+      nil -> :ok
+      "podman" -> config :cybernetic, :sandbox_adapter, Cybernetic.Sandbox.Podman
+      _other -> raise "sandbox adapter must be \"podman\" when configured"
+    end
+
+    case sandbox["command_checks"] do
+      nil ->
+        :ok
+
+      checks when is_map(checks) ->
+        unless Enum.all?(checks, fn {command, check} ->
+                 is_binary(command) and command != "" and is_binary(check) and
+                   Regex.match?(~r/\A[a-z][a-z0-9_]{0,63}\z/, check)
+               end) do
+          raise "sandbox command_checks must map command strings to check names"
+        end
+
+        config :cybernetic, :sandbox_command_checks, checks
+
+      _other ->
+        raise "sandbox command_checks must be a JSON object"
+    end
+
+    case sandbox["command_limits"] do
+      nil ->
+        :ok
+
+      limits when is_map(limits) ->
+        limit_keys = %{
+          "timeout_ms" => :timeout_ms,
+          "max_memory_bytes" => :max_memory_bytes,
+          "max_cpu_ms" => :max_cpu_ms,
+          "max_output_bytes" => :max_output_bytes
+        }
+
+        unless Enum.all?(limits, fn {key, value} ->
+                 Map.has_key?(limit_keys, key) and is_integer(value) and value > 0
+               end) do
+          raise "sandbox command_limits must map known limit names to positive integers"
+        end
+
+        config :cybernetic,
+               :sandbox_command_limits,
+               Map.new(limits, fn {key, value} -> {limit_keys[key], value} end)
+
+      _other ->
+        raise "sandbox command_limits must be a JSON object"
+    end
+
+    case sandbox["podman"] do
+      nil ->
+        :ok
+
+      podman when is_map(podman) ->
+        string_keys = %{
+          "image" => :image,
+          "seccomp_profile" => :seccomp_profile,
+          "allowed_base" => :allowed_base,
+          "staging_base" => :staging_base,
+          "podman_path" => :podman_path,
+          "python_path" => :python_path,
+          "snapshot_helper_path" => :snapshot_helper_path
+        }
+
+        number_keys = %{
+          "pids_limit" => :pids_limit,
+          "tmpfs_bytes" => :tmpfs_bytes,
+          "max_snapshot_bytes" => :max_snapshot_bytes,
+          "max_snapshot_entries" => :max_snapshot_entries,
+          "client_timeout_ms" => :client_timeout_ms,
+          "snapshot_prepare_timeout_ms" => :snapshot_prepare_timeout_ms,
+          "operator_uid" => :operator_uid,
+          "operator_gid" => :operator_gid
+        }
+
+        podman_config =
+          Enum.map(podman, fn
+            {"mode", "owner_beta"} ->
+              {:mode, :owner_beta}
+
+            # Live-gate dispatch (2026-12-13): optional
+            # podman.dispatch object naming the remote
+            # rootless-Podman host the fence runs on.
+            # Whitelisted keys only, no atomization; the
+            # adapter's own dispatch validation (host shape,
+            # remote paths, operator identity, trust chain)
+            # still runs on every check. Absent = local
+            # execution exactly as before.
+            {"dispatch", dispatch} when is_map(dispatch) ->
+              dispatch_string_keys = %{
+                "host" => :host,
+                "ssh_config" => :ssh_config,
+                "known_hosts" => :known_hosts,
+                "remote_base" => :remote_base,
+                "ssh_path" => :ssh_path,
+                "scp_path" => :scp_path,
+                "remote_podman_path" => :remote_podman_path,
+                "remote_python_path" => :remote_python_path,
+                "tar_path" => :tar_path
+              }
+
+              dispatch_number_keys = %{
+                "remote_operator_uid" => :remote_operator_uid,
+                "remote_operator_gid" => :remote_operator_gid,
+                "connect_timeout_ms" => :connect_timeout_ms,
+                "snapshot_cache_max_entries" => :snapshot_cache_max_entries,
+                "snapshot_cache_max_bytes" => :snapshot_cache_max_bytes,
+                "snapshot_cache_ttl_seconds" => :snapshot_cache_ttl_seconds
+              }
+
+              dispatch_config =
+                Map.new(dispatch, fn
+                  {"snapshot_cache", value} ->
+                    unless is_boolean(value) do
+                      raise "sandbox podman dispatch snapshot_cache must be a boolean"
+                    end
+
+                    {:snapshot_cache, value}
+
+                  {key, value} when is_map_key(dispatch_string_keys, key) ->
+                    unless is_binary(value) and value != "" do
+                      raise "sandbox podman dispatch #{key} must be a non-empty string"
+                    end
+
+                    {dispatch_string_keys[key], value}
+
+                  {key, value} when is_map_key(dispatch_number_keys, key) ->
+                    min =
+                      if key in ["remote_operator_uid", "remote_operator_gid"],
+                        do: 0,
+                        else: 1
+
+                    unless is_integer(value) and value >= min do
+                      raise "sandbox podman dispatch #{key} must be an integer >= #{min}"
+                    end
+
+                    {dispatch_number_keys[key], value}
+
+                  {key, _value} ->
+                    raise "sandbox podman dispatch has unknown or invalid key: #{key}"
+                end)
+
+              {:dispatch, dispatch_config}
+
+            {"checks", checks} when is_map(checks) ->
+              unless Enum.all?(checks, fn {name, argv} ->
+                       Regex.match?(~r/\A[a-z][a-z0-9_]{0,63}\z/, name) and is_list(argv) and
+                         argv != [] and
+                         Enum.all?(argv, &(is_binary(&1) and &1 != "")) and
+                         String.starts_with?(hd(argv), "/")
+                     end) do
+                raise "sandbox podman checks must map check names to absolute argv lists"
+              end
+
+              {:checks, checks}
+
+            {key, value} when is_map_key(string_keys, key) ->
+              unless is_binary(value) and value != "" do
+                raise "sandbox podman #{key} must be a non-empty string"
+              end
+
+              {string_keys[key], value}
+
+            {key, value} when is_map_key(number_keys, key) ->
+              # operator ids may be 0-shaped here (the adapter
+              # refuses a root operator identity itself); every
+              # other number is a limit/timeout the adapter
+              # requires >= 1, so refuse 0 at boot instead of
+              # per-check (port addition, Opus H1/M2).
+              min = if key in ["operator_uid", "operator_gid"], do: 0, else: 1
+
+              unless is_integer(value) and value >= min do
+                raise "sandbox podman #{key} must be an integer >= #{min}"
+              end
+
+              {number_keys[key], value}
+
+            {key, _value} ->
+              raise "sandbox podman has unknown or invalid key: #{key}"
+          end)
+
+        config :cybernetic, :sandbox_podman, podman_config
+
+      _other ->
+        raise "sandbox podman must be a JSON object"
+    end
+
+    # Cross-section validation (port addition, 2026-12-13,
+    # Opus review H1; backport to kit): shape-valid sections
+    # that disagree with each other used to boot cleanly and
+    # then fail every gate check at run time, burning each
+    # item's coder attempts into the dead-letter set — the
+    # same rollout failure as deploying with no adapter at
+    # all. A sandbox the operator meant to configure must
+    # refuse at boot, not per item. This checks only what
+    # the JSON itself proves; host facts (image pulled,
+    # seccomp/helper trust, dispatch reachability) still
+    # fail closed per check in the adapter.
+    sandbox_adapter = sandbox["adapter"]
+    sandbox_podman = sandbox["podman"]
+    sandbox_checks = sandbox["command_checks"]
+
+    cond do
+      sandbox_adapter == "podman" and not is_map(sandbox_podman) ->
+        raise "sandbox adapter \"podman\" requires a podman object"
+
+      sandbox_adapter != "podman" and
+          (is_map(sandbox_podman) or is_map(sandbox_checks)) ->
+        raise "sandbox podman/command_checks without adapter \"podman\" " <>
+                "would silently stay on the fail-closed Noop adapter"
+
+      sandbox_adapter == "podman" ->
+        required = ["mode", "image", "seccomp_profile", "allowed_base", "checks"]
+        missing = Enum.reject(required, &Map.has_key?(sandbox_podman, &1))
+
+        unless missing == [] do
+          raise "sandbox podman is missing required keys: #{Enum.join(missing, ", ")}"
+        end
+
+        unless is_map(sandbox_podman["checks"]) and
+                 map_size(sandbox_podman["checks"]) > 0 do
+          raise "sandbox podman checks must be a non-empty JSON object"
+        end
+
+        if is_map(sandbox_podman["dispatch"]) do
+          dispatch_required = [
+            "host",
+            "ssh_config",
+            "remote_base",
+            "remote_operator_uid",
+            "remote_operator_gid"
+          ]
+
+          dispatch_missing =
+            Enum.reject(dispatch_required, &Map.has_key?(sandbox_podman["dispatch"], &1))
+
+          unless dispatch_missing == [] do
+            raise "sandbox podman dispatch is missing required keys: " <>
+                    Enum.join(dispatch_missing, ", ")
+          end
+        end
+
+        if is_map(sandbox_checks) do
+          unknown =
+            sandbox_checks
+            |> Map.values()
+            |> Enum.reject(&Map.has_key?(sandbox_podman["checks"], &1))
+
+          unless unknown == [] do
+            raise "sandbox command_checks names checks missing from " <>
+                    "podman checks: #{Enum.join(Enum.uniq(unknown), ", ")}"
+          end
+        end
+
+      true ->
+        :ok
+    end
+end

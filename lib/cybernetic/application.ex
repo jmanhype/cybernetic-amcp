@@ -14,6 +14,13 @@ defmodule Cybernetic.Application do
   @impl Application
   @spec start(Application.start_type(), term()) :: {:ok, pid()} | {:error, term()}
   def start(_type, _args) do
+    # Default-off production admission/trust clients: a
+    # no-op unless deployment env explicitly enabled both,
+    # and a secret-free boot refusal when that config is
+    # partial or malformed. Before children, so ledger
+    # supervision and the ledger client share one path.
+    Cybernetic.Trust.ProductionConfig.install!()
+
     # Validate critical configuration before starting
     with :ok <- validate_configuration() do
       env = Application.get_env(:cybernetic, :environment, :prod)
@@ -331,6 +338,7 @@ defmodule Cybernetic.Application do
           |> Kernel.++(telemetry_children())
           |> Kernel.++(audit_children())
           |> Kernel.++(continuity_restore_children())
+          |> Kernel.++(Cybernetic.Trust.Ledger.Supervision.children())
         end
 
       opts = [

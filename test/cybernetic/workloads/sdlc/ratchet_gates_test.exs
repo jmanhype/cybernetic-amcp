@@ -157,6 +157,13 @@ defmodule Cybernetic.Workloads.SDLC.RatchetGatesTest do
   end
 
   defp evaluate_default(repo, mandate, artifact, item \\ %{}) do
-    Gates.evaluate(mandate, artifact, %{repo_path: repo, item: item})
+    # "Default" here means the fixture's real commands, not
+    # a stub: they run through the injected test runner (the
+    # production default is the sandbox bridge, Slice 9).
+    Gates.evaluate(mandate, artifact, %{
+      repo_path: repo,
+      item: item,
+      runner: &Cybernetic.TestSupport.HostShellRunner.run/2
+    })
   end
 end
