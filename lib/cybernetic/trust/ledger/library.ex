@@ -18,7 +18,7 @@ defmodule Cybernetic.Trust.Ledger.Library do
   backlog moves when the controller is present; a digest
   never fails because a next move could not be ranked.
 
-  The ledger is bundled as a local path dependency with
+  The ledger is bundled as a pinned git dependency with
   `runtime: false` (see `mix.exs`); it is started only by
   `Cybernetic.Trust.Ledger.Supervision` when the trust loop
   is explicitly enabled with a store path, or by tests with

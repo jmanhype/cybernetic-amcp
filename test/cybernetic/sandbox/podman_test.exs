@@ -1063,7 +1063,9 @@ defmodule Cybernetic.Sandbox.PodmanTest do
       %{
         "names" => ["clone"],
         "action" => "SCMP_ACT_ALLOW",
-        "args" => [%{"index" => 0, "op" => "SCMP_CMP_MASKED_EQ", "value" => 0, "valueTwo" => 2_114_060_416}]
+        "args" => [
+          %{"index" => 0, "op" => "SCMP_CMP_MASKED_EQ", "value" => 0, "valueTwo" => 2_114_060_416}
+        ]
       }
     ])
 
@@ -1078,7 +1080,9 @@ defmodule Cybernetic.Sandbox.PodmanTest do
       %{
         "names" => ["clone"],
         "action" => "SCMP_ACT_ALLOW",
-        "args" => [%{"index" => 0, "op" => "SCMP_CMP_MASKED_EQ", "value" => 0xFF, "valueTwo" => 0x100}]
+        "args" => [
+          %{"index" => 0, "op" => "SCMP_CMP_MASKED_EQ", "value" => 0xFF, "valueTwo" => 0x100}
+        ]
       }
     ])
 
@@ -1092,12 +1096,16 @@ defmodule Cybernetic.Sandbox.PodmanTest do
       %{
         "names" => ["clone"],
         "action" => "SCMP_ACT_ALLOW",
-        "args" => [%{"index" => 0, "op" => "SCMP_CMP_MASKED_EQ", "value" => 2_114_060_416, "valueTwo" => 0}]
+        "args" => [
+          %{"index" => 0, "op" => "SCMP_CMP_MASKED_EQ", "value" => 2_114_060_416, "valueTwo" => 0}
+        ]
       },
       %{
         "names" => ["mknodat"],
         "action" => "SCMP_ACT_ALLOW",
-        "args" => [%{"index" => 2, "op" => "SCMP_CMP_MASKED_EQ", "value" => 61_440, "valueTwo" => 4_096}]
+        "args" => [
+          %{"index" => 2, "op" => "SCMP_CMP_MASKED_EQ", "value" => 61_440, "valueTwo" => 4_096}
+        ]
       }
     ])
 
@@ -3142,7 +3150,8 @@ defmodule Cybernetic.Sandbox.PodmanTest do
     assert canonical == tool
   end
 
-  test "shipped seccomp profile validates: 7 entries / 221 names (bounded sockets + capset)", ctx do
+  test "shipped seccomp profile validates: 7 entries / 221 names (bounded sockets + capset)",
+       ctx do
     shipped = Path.expand("priv/sandbox/seccomp.json")
     profile = shipped |> File.read!() |> :json.decode()
     assert length(profile["syscalls"]) == 7

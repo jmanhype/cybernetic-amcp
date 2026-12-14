@@ -232,6 +232,7 @@ defmodule Cybernetic.Workloads.SDLCAttemptsTest do
       repo_path: repo,
       runner: &Cybernetic.TestSupport.HostShellRunner.run/2
     }
+
     {:ok, feed_agent} = Agent.start_link(fn -> [coder_item("v1")] end)
 
     report = cycle(node_id, feed_agent, target)

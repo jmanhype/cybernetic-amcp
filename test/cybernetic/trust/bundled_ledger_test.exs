@@ -1,7 +1,7 @@
 defmodule Cybernetic.Trust.BundledLedgerTest do
   @moduledoc """
-  Stream F: the real bundled vaos-ledger (d49adf2c, local
-  path dependency) behind the library adapter, with a temp
+  Stream F: the real bundled vaos-ledger (d49adf2c, pinned
+  git dependency) behind the library adapter, with a temp
   store path -- no stub, no fake ledger. Plus the
   default-off supervision decision.
   """

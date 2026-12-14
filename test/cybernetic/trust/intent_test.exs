@@ -10,7 +10,9 @@ defmodule Cybernetic.Trust.IntentTest do
   test "BLAKE2b-256 published and multi-block vectors" do
     assert hex("") == "0e5751c026e543b2e8ab2eb06099daa1d1e5df47778f7787faab45cdf12fe3a8"
     assert hex("abc") == "bddd813c634239723171ef3fee98579b94964e3bb1cb3e427262c8c068d52319"
-    assert hex(String.duplicate("x", 200)) == "7eb9c902d76f4876a0494066a9773bd4f8c0caf612f4683e352af66bc12af33e"
+
+    assert hex(String.duplicate("x", 200)) ==
+             "7eb9c902d76f4876a0494066a9773bd4f8c0caf612f4683e352af66bc12af33e"
   end
 
   test "the dogfood intent fingerprints exactly as the Go kernel fingerprinted it" do

@@ -78,6 +78,7 @@ defmodule Cybernetic.Workloads.SDLC.Workers.TesterTest do
       belief_opts: ctx.belief_opts,
       runner: runner()
     }
+
     assert {:ok, artifact} = Tester.run(mandate("true"), run_ctx)
 
     assert artifact.verdict == :pass

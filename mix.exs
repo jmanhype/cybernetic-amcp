@@ -124,16 +124,21 @@ defmodule Cybernetic.MixProject do
       # Prometheus metrics exporter
       {:telemetry_metrics_prometheus_core, "~> 1.1"},
 
-      # vaos-ledger (Stream F, local proof): path dependency to the
-      # sibling ledger checkout re-verified at d49adf2c, overridable
-      # with VAOS_LEDGER_PATH. LOCAL packaging only -- product
-      # packaging must replace this with a pinned git/Hex/vendored
-      # source before any other host builds it. runtime: false is
+      # vaos-ledger (Stream F): pinned git dependency at the
+      # re-verified commit d49adf2c so any host (incl. CI) can
+      # build it; VAOS_LEDGER_PATH overrides with a local path
+      # checkout for ledger development. runtime: false is
       # load-bearing: the ledger OTP application is never auto-started;
       # Cybernetic.Trust.Ledger.Supervision starts its GenServer under
       # fleet supervision only when the trust loop is explicitly enabled.
-      {:vaos_ledger,
-       path: System.get_env("VAOS_LEDGER_PATH", "../verify-vaos-ledger"), runtime: false}
+      if ledger_path = System.get_env("VAOS_LEDGER_PATH") do
+        {:vaos_ledger, path: ledger_path, runtime: false}
+      else
+        {:vaos_ledger,
+         git: "https://github.com/jmanhype/vaos-ledger.git",
+         ref: "d49adf2cfe45acf9d49fc02cb6db75b24888a0aa",
+         runtime: false}
+      end
     ]
     |> Enum.reject(&is_nil/1)
   end

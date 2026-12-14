@@ -228,7 +228,13 @@ defmodule Cybernetic.Workloads.SDLC.RatchetTest do
         ci: %{verdict: :not_applicable, commands: []}
       }
 
-      assert [%{id: :vacuous_reproduction, mode: :fail, detail: %{signature: :identical_output_hash}}] =
+      assert [
+               %{
+                 id: :vacuous_reproduction,
+                 mode: :fail,
+                 detail: %{signature: :identical_output_hash}
+               }
+             ] =
                Ratchet.check_evidence(run_gates)
 
       # Differing hashes are differing output: no hit.

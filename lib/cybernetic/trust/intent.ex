@@ -56,12 +56,23 @@ defmodule Cybernetic.Trust.Intent do
   @spec validate(t()) :: {:ok, t()} | {:error, {:invalid_intent, atom()}}
   def validate(%__MODULE__{} = intent) do
     cond do
-      not non_empty?(intent.agent_id) -> {:error, {:invalid_intent, :agent_id_required}}
-      not non_empty?(intent.action) -> {:error, {:invalid_intent, :action_required}}
-      not non_empty?(intent.resource) -> {:error, {:invalid_intent, :resource_required}}
-      not string_map?(intent.parameters) -> {:error, {:invalid_intent, :parameters_must_be_strings}}
-      not is_binary(intent.description) -> {:error, {:invalid_intent, :description_must_be_a_string}}
-      true -> {:ok, intent}
+      not non_empty?(intent.agent_id) ->
+        {:error, {:invalid_intent, :agent_id_required}}
+
+      not non_empty?(intent.action) ->
+        {:error, {:invalid_intent, :action_required}}
+
+      not non_empty?(intent.resource) ->
+        {:error, {:invalid_intent, :resource_required}}
+
+      not string_map?(intent.parameters) ->
+        {:error, {:invalid_intent, :parameters_must_be_strings}}
+
+      not is_binary(intent.description) ->
+        {:error, {:invalid_intent, :description_must_be_a_string}}
+
+      true ->
+        {:ok, intent}
     end
   end
 
@@ -124,12 +135,16 @@ defmodule Cybernetic.Trust.Intent do
   defp escape(?\n), do: "\\n"
   defp escape(?\r), do: "\\r"
   defp escape(?\t), do: "\\t"
-  defp escape(codepoint) when codepoint in [?<, ?>, ?&, 0x2028, 0x2029], do: unicode_escape(codepoint)
+
+  defp escape(codepoint) when codepoint in [?<, ?>, ?&, 0x2028, 0x2029],
+    do: unicode_escape(codepoint)
+
   defp escape(codepoint) when codepoint < 0x20, do: unicode_escape(codepoint)
   defp escape(codepoint), do: <<codepoint::utf8>>
 
   defp unicode_escape(codepoint) do
-    "\\u" <> (codepoint |> Integer.to_string(16) |> String.downcase() |> String.pad_leading(4, "0"))
+    "\\u" <>
+      (codepoint |> Integer.to_string(16) |> String.downcase() |> String.pad_leading(4, "0"))
   end
 
   defp non_empty?(value), do: is_binary(value) and value != ""
