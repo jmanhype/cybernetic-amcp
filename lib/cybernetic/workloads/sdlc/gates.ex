@@ -326,6 +326,9 @@ defmodule Cybernetic.Workloads.SDLC.Gates do
   defp unproven_outcome(_base, :infra_error), do: :infra_error
   defp unproven_outcome(_base, _patched), do: :not_executed
 
+  # Credo waiver: Reproduction gate enumerates base/patched outcome combinations; each branch is a distinct
+  # proven/unproven verdict.
+  # credo:disable-for-next-line Credo.Check.Refactor.CyclomaticComplexity
   defp gate_reproduction(item, base_copy, patched_copy, runner) do
     case item[:reproduction] do
       command when is_binary(command) ->

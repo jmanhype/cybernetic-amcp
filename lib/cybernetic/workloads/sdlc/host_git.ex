@@ -314,6 +314,10 @@ defmodule Cybernetic.Workloads.SDLC.HostGit do
           case Regex.run(~r/^([A-Za-z][A-Za-z0-9-]*)\s*=\s*(\S+)\s*$/, trimmed) do
             [_, ^key, value] ->
               value = String.downcase(value)
+
+              # Credo waiver: Allowlist check is nested in the config-line reduce/case that parses section
+              # and key; nesting mirrors the parse state.
+              # credo:disable-for-next-line Credo.Check.Refactor.Nesting
               if value in allowed, do: {current, value}, else: {current, found}
 
             _ ->
@@ -378,6 +382,9 @@ defmodule Cybernetic.Workloads.SDLC.HostGit do
         Enum.each(entries, fn entry ->
           path = Path.join(dir, entry)
 
+          # Credo waiver: Recursive symlink removal: per-entry lstat dispatch is inherently inside the
+          # directory listing iteration.
+          # credo:disable-for-next-line Credo.Check.Refactor.Nesting
           case File.lstat(path) do
             {:ok, %File.Stat{type: :symlink}} -> File.rm(path)
             {:ok, %File.Stat{type: :directory}} -> remove_symlinks(path)
@@ -398,6 +405,9 @@ defmodule Cybernetic.Workloads.SDLC.HostGit do
         Enum.each(entries, fn entry ->
           path = Path.join(dir, entry)
 
+          # Credo waiver: Recursive chmod: per-entry lstat dispatch is inherently inside the directory
+          # listing iteration.
+          # credo:disable-for-next-line Credo.Check.Refactor.Nesting
           case File.lstat(path) do
             {:ok, %File.Stat{type: :directory}} -> chmod_writable(path)
             {:ok, %File.Stat{type: :regular}} -> File.chmod(path, 0o600)
@@ -416,6 +426,9 @@ defmodule Cybernetic.Workloads.SDLC.HostGit do
         Enum.any?(entries, fn entry ->
           path = Path.join(dir, entry)
 
+          # Credo waiver: Recursive symlink scan: per-entry lstat dispatch is inherently inside the
+          # directory listing iteration.
+          # credo:disable-for-next-line Credo.Check.Refactor.Nesting
           case File.lstat(path) do
             {:ok, %File.Stat{type: :symlink}} -> true
             {:ok, %File.Stat{type: :directory}} -> symlink_survivors?(path)

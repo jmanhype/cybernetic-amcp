@@ -186,22 +186,22 @@ defmodule Cybernetic.Workloads.SDLC.SandboxRunner do
     case Application.get_env(:cybernetic, :sandbox_command_checks, %{}) do
       allowlist when is_map(allowlist) and not is_struct(allowlist) ->
         case Map.fetch(allowlist, command) do
-          {:ok, check_name} ->
-            case Sandbox.validate_check_name(check_name) do
-              :ok ->
-                {:ok, check_name}
-
-              {:error, _invalid} ->
-                {:invalid,
-                 "sandbox allowlist maps command #{echo(command)} to an invalid check name"}
-            end
-
-          :error ->
-            :unmapped
+          {:ok, check_name} -> validate_mapped(command, check_name)
+          :error -> :unmapped
         end
 
       _not_a_map ->
         {:invalid, "sandbox allowlist config (:sandbox_command_checks) is not a map"}
+    end
+  end
+
+  defp validate_mapped(command, check_name) do
+    case Sandbox.validate_check_name(check_name) do
+      :ok ->
+        {:ok, check_name}
+
+      {:error, _invalid} ->
+        {:invalid, "sandbox allowlist maps command #{echo(command)} to an invalid check name"}
     end
   end
 

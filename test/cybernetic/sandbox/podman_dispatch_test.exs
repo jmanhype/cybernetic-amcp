@@ -211,6 +211,9 @@ defmodule Cybernetic.Sandbox.PodmanDispatchTest do
     {:ok, %{exit_status: 0, output: ""}}
   end
 
+  # Credo waiver: Fake remote handler routes by argv shape to each dispatch script reply; branches enumerate
+  # the fake transport surface.
+  # credo:disable-for-next-line Credo.Check.Refactor.CyclomaticComplexity
   defp remote_handler({:remote, _dispatch, argv}, opts) do
     cond do
       String.contains?(Enum.at(argv, 3, ""), "vaos_snapshot_cache") ->

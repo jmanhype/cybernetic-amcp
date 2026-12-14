@@ -314,6 +314,9 @@ defmodule Cybernetic.Sandbox.Podman.Dispatch do
     validate_config(Map.to_list(config))
   end
 
+  # Credo waiver: Dispatch config validation is a flat fail-closed checklist; every branch is one named
+  # refusal, readable as a single list.
+  # credo:disable-for-next-line Credo.Check.Refactor.CyclomaticComplexity
   def validate_config(config) when is_list(config) do
     keys = Keyword.keys(config)
 
@@ -470,9 +473,8 @@ defmodule Cybernetic.Sandbox.Podman.Dispatch do
          {:ok, _scp} <- verify_executable(dispatch.scp_path),
          {:ok, _tar} <- verify_executable(dispatch.tar_path),
          :ok <- verify_config_file(dispatch.ssh_config),
-         :ok <- verify_no_set_env(dispatch.ssh_config),
-         :ok <- verify_optional_config_file(dispatch.known_hosts) do
-      :ok
+         :ok <- verify_no_set_env(dispatch.ssh_config) do
+      verify_optional_config_file(dispatch.known_hosts)
     end
   end
 
@@ -821,28 +823,7 @@ defmodule Cybernetic.Sandbox.Podman.Dispatch do
 
       case cache_acquire(cfg, staging) do
         {:ok, %{"status" => "hit"} = reply} ->
-          with {:ok, identity} <- reply_identity(reply),
-               {:ok, occupancy} <- reply_occupancy(reply) do
-            staging =
-              staging
-              |> put_cache(
-                Map.merge(occupancy, %{
-                  status: :hit,
-                  outcome: :hit,
-                  entry_identity: identity
-                })
-              )
-              |> Map.put(:path, entry <> "/snapshot")
-
-            with :ok <-
-                   transfer_paths(cfg, [staging.local_seccomp_path], staging.dispatch.wrapper) do
-              verify_prepared(cfg, staging)
-            else
-              {:error, reason} -> {:error, reason, staging}
-            end
-          else
-            _ -> {:error, :dispatch_staging_failed, staging}
-          end
+          prepare_cache_hit(cfg, staging, entry, reply)
 
         {:ok, %{"status" => "miss", "tmp" => tmp} = reply} ->
           with {:ok, tmp_identity} <- reply_identity(reply),
@@ -882,6 +863,29 @@ defmodule Cybernetic.Sandbox.Podman.Dispatch do
       end
     else
       {:error, :dispatch_staging_mismatch, staging}
+    end
+  end
+
+  defp prepare_cache_hit(cfg, staging, entry, reply) do
+    with {:ok, identity} <- reply_identity(reply),
+         {:ok, occupancy} <- reply_occupancy(reply) do
+      staging =
+        staging
+        |> put_cache(
+          Map.merge(occupancy, %{
+            status: :hit,
+            outcome: :hit,
+            entry_identity: identity
+          })
+        )
+        |> Map.put(:path, entry <> "/snapshot")
+
+      case transfer_paths(cfg, [staging.local_seccomp_path], staging.dispatch.wrapper) do
+        :ok -> verify_prepared(cfg, staging)
+        {:error, reason} -> {:error, reason, staging}
+      end
+    else
+      _ -> {:error, :dispatch_staging_failed, staging}
     end
   end
 
@@ -952,12 +956,14 @@ defmodule Cybernetic.Sandbox.Podman.Dispatch do
   defp reply_identity(_reply), do: :error
 
   defp reply_occupancy(reply) do
-    with %{"evicted" => evicted, "cache_entries" => entries, "cache_bytes" => bytes}
-         when is_integer(evicted) and evicted >= 0 and is_integer(entries) and
-                entries >= 0 and is_integer(bytes) and bytes >= 0 <- reply do
-      {:ok, %{evicted: evicted, cache_entries: entries, cache_bytes: bytes}}
-    else
-      _ -> :error
+    case reply do
+      %{"evicted" => evicted, "cache_entries" => entries, "cache_bytes" => bytes}
+      when is_integer(evicted) and evicted >= 0 and is_integer(entries) and
+             entries >= 0 and is_integer(bytes) and bytes >= 0 ->
+        {:ok, %{evicted: evicted, cache_entries: entries, cache_bytes: bytes}}
+
+      _ ->
+        :error
     end
   end
 
@@ -1054,6 +1060,9 @@ defmodule Cybernetic.Sandbox.Podman.Dispatch do
         case decode_image_inspect(output) do
           {:ok, %{"Id" => id, "Digest" => digest}}
           when is_binary(id) and is_binary(digest) ->
+            # Credo waiver: Image-id/digest binding check is nested inside the inspect-decode case that
+            # produces both values.
+            # credo:disable-for-next-line Credo.Check.Refactor.Nesting
             if Regex.match?(@image_id_pattern, id) and
                  digest == digest_part(cfg.image) do
               {:ok, id}
@@ -1090,6 +1099,9 @@ defmodule Cybernetic.Sandbox.Podman.Dispatch do
           when is_binary(digest) ->
             repository = repository_part(cfg.image)
 
+            # Credo waiver: Remote-image binding check is nested inside the inspect-decode case that
+            # produces the digest.
+            # credo:disable-for-next-line Credo.Check.Refactor.Nesting
             if Regex.match?(@digest_pattern, digest) and
                  repository_bound?(inspect, repository, digest) do
               {:ok, repository <> "@" <> digest}
@@ -1150,6 +1162,9 @@ defmodule Cybernetic.Sandbox.Podman.Dispatch do
 
   defp decode_image_inspect(_), do: :error
 
+  # Credo waiver: Wrapper creation validates transport reply shapes and identity; branches are distinct
+  # dispatch-staging refusals.
+  # credo:disable-for-next-line Credo.Check.Refactor.CyclomaticComplexity
   defp create_wrapper(cfg) do
     dispatch = cfg.dispatch
     argv = [dispatch.remote_python_path, "-I", "-c", create_script(), dispatch.remote_base]
@@ -1163,6 +1178,9 @@ defmodule Cybernetic.Sandbox.Podman.Dispatch do
           {:ok, %{"ok" => true, "wrapper" => wrapper, "dev" => dev, "ino" => ino}}
           when is_binary(wrapper) and is_integer(dev) and dev >= 0 and
                  is_integer(ino) and ino > 0 ->
+            # Credo waiver: Wrapper-path validation is nested inside the reply-shape case that yields the
+            # wrapper path.
+            # credo:disable-for-next-line Credo.Check.Refactor.Nesting
             if valid_wrapper_path?(dispatch.remote_base, wrapper) do
               {:ok, wrapper, {dev, ino}}
             else
@@ -1258,6 +1276,9 @@ defmodule Cybernetic.Sandbox.Podman.Dispatch do
 
         cond do
           snapshot_side?(detail) and not cache.retried ->
+            # Credo waiver: Corrupt-cache eviction retry is nested inside the snapshot-mismatch cond branch
+            # that triggers it.
+            # credo:disable-for-next-line Credo.Check.Refactor.Nesting
             case evict_corrupt_cache(cfg, staging) do
               evicted when evicted in [:evicted, :not_present] ->
                 staging =
@@ -1338,6 +1359,9 @@ defmodule Cybernetic.Sandbox.Podman.Dispatch do
     end
   end
 
+  # Credo waiver: Remote verify enumerates hash/identity/occupancy mismatch classes; each branch is a
+  # distinct fail-closed mismatch reason.
+  # credo:disable-for-next-line Credo.Check.Refactor.CyclomaticComplexity
   defp verify_detailed(cfg, staging, parent, {parent_dev, parent_ino}, snapshot_path) do
     dispatch = cfg.dispatch
     {dev, ino} = staging.dispatch.wrapper_identity
@@ -1374,6 +1398,9 @@ defmodule Cybernetic.Sandbox.Podman.Dispatch do
              "bytes" => bytes
            }}
           when is_integer(entries) and is_integer(bytes) ->
+            # Credo waiver: Mismatch classification cond is nested inside the reply-shape case that yields
+            # the compared fields.
+            # credo:disable-for-next-line Credo.Check.Refactor.Nesting
             cond do
               hash != staging.hash ->
                 {:error, :dispatch_staging_mismatch, :hash_mismatch}
@@ -1493,6 +1520,9 @@ defmodule Cybernetic.Sandbox.Podman.Dispatch do
     }
   end
 
+  # Credo waiver: Wrapper removal enumerates transport/reply/absence outcomes; branches are distinct
+  # removed/failed results.
+  # credo:disable-for-next-line Credo.Check.Refactor.CyclomaticComplexity
   defp remove_wrapper(cfg, staging) do
     dispatch = cfg.dispatch
     info = Map.get(staging, :dispatch)
@@ -1526,6 +1556,9 @@ defmodule Cybernetic.Sandbox.Podman.Dispatch do
                max_output_bytes: 65_536
              ) do
           {:ok, %{exit_status: 0, output: output}} ->
+            # Credo waiver: Removal reply decode is nested inside the exit-status-0 clause where the reply
+            # is admissible evidence.
+            # credo:disable-for-next-line Credo.Check.Refactor.Nesting
             case decode_json_object(output) do
               {:ok, %{"ok" => true}} -> :removed
               _ -> :remove_failed

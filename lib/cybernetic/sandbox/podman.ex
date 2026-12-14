@@ -138,6 +138,9 @@ defmodule Cybernetic.Sandbox.Podman.ExecutableTrust do
     resolve(Enum.drop(stack, -1), rest, kind, euid, depth, steps + 1)
   end
 
+  # Credo waiver: Kernel-semantics symlink walk: each component kind (dir, file, link, loop, escape) is a
+  # distinct fail-closed branch; splitting would scatter the single-pass trust proof.
+  # credo:disable-for-next-line Credo.Check.Refactor.CyclomaticComplexity
   defp resolve(stack, [component | rest], kind, euid, depth, steps) do
     current = "/" <> Enum.join(stack ++ [component], "/")
 
@@ -153,6 +156,9 @@ defmodule Cybernetic.Sandbox.Podman.ExecutableTrust do
           true ->
             case File.read_link(current) do
               {:ok, target} ->
+                # Credo waiver: Symlink-target validation sits inside the lstat/read_link case chain; the
+                # nesting mirrors the kernel resolution order and must stay in one auditable pass.
+                # credo:disable-for-next-line Credo.Check.Refactor.Nesting
                 cond do
                   target == "" or String.contains?(target, <<0>>) ->
                     {:error, :untrusted}
@@ -235,6 +241,9 @@ defmodule Cybernetic.Sandbox.Podman.ExecutableTrust do
     end
   end
 
+  # Credo waiver: File trust predicate enumerates owner, mode, setuid/setgid and applicable-bit cases; each
+  # branch is a distinct refusal reason kept together for audit.
+  # credo:disable-for-next-line Credo.Check.Refactor.CyclomaticComplexity
   defp verify_file(%File.Stat{uid: uid, mode: mode}, kind, euid) do
     applicable_bit =
       cond do
@@ -485,6 +494,9 @@ defmodule Cybernetic.Sandbox.Podman.PortRunner do
             {^kill, {:exit_status, _}} -> :ok
           after
             1_000 ->
+              # Credo waiver: Port kill timeout path: the close/drain guard is inherently inside the
+              # receive-after timeout clause.
+              # credo:disable-for-next-line Credo.Check.Refactor.Nesting
               if Port.info(kill), do: Port.close(kill)
               drain(kill)
               :ok
@@ -917,6 +929,7 @@ defmodule Cybernetic.Sandbox.Podman do
   @behaviour Cybernetic.Sandbox
 
   alias Cybernetic.Sandbox
+  alias Cybernetic.Sandbox.Podman.Dispatch
   alias Cybernetic.Sandbox.Podman.ExecutableTrust
   alias Cybernetic.Sandbox.Podman.PortRunner
 
@@ -988,6 +1001,9 @@ defmodule Cybernetic.Sandbox.Podman do
     :dispatch
   ]
 
+  # Credo waiver: Sandbox config validation is a flat fail-closed checklist; every cond branch is one named
+  # refusal, deliberately readable as a single list.
+  # credo:disable-for-next-line Credo.Check.Refactor.CyclomaticComplexity
   defp validate_config(config) do
     mode = Keyword.get(config, :mode)
 
@@ -1015,7 +1031,7 @@ defmodule Cybernetic.Sandbox.Podman do
         operator = operator_ids(config)
 
         dispatch =
-          Cybernetic.Sandbox.Podman.Dispatch.validate_config(Keyword.get(config, :dispatch))
+          Dispatch.validate_config(Keyword.get(config, :dispatch))
 
         cond do
           not Enum.all?(Keyword.keys(config), &(&1 in @config_keys)) ->
@@ -1193,6 +1209,9 @@ defmodule Cybernetic.Sandbox.Podman do
 
   defp digest_pinned?(_), do: false
 
+  # Credo waiver: Check-argv lookup validates name, argv shape and every element type; branches are distinct
+  # refusal reasons in one gate.
+  # credo:disable-for-next-line Credo.Check.Refactor.CyclomaticComplexity
   defp fetch_check_argv(cfg, check_name) do
     key = if is_atom(check_name), do: check_name, else: nil
     argv = (key && Map.get(cfg.checks, key)) || Map.get(cfg.checks, to_string(check_name))
@@ -1321,6 +1340,9 @@ defmodule Cybernetic.Sandbox.Podman do
       {:ok, %{"content_b64" => b64, "sha256" => sha}} ->
         case Base.decode64(b64) do
           {:ok, content} ->
+            # Credo waiver: Seccomp read verifies hash and size bound inside the decode case; nesting
+            # follows the decode-then-verify order.
+            # credo:disable-for-next-line Credo.Check.Refactor.Nesting
             if sha256_hex(content) == sha and byte_size(content) <= @seccomp_max_bytes do
               {:ok, content}
             else
@@ -1364,6 +1386,9 @@ defmodule Cybernetic.Sandbox.Podman do
 
   defp check_seccomp_profile(_), do: {:error, :seccomp_profile_invalid}
 
+  # Credo waiver: Seccomp architecture validation enumerates the allowed arch/archMap shapes; each branch
+  # refuses a distinct malformed profile form.
+  # credo:disable-for-next-line Credo.Check.Refactor.CyclomaticComplexity
   defp valid_seccomp_architectures?(profile) do
     architectures_ok =
       case Map.fetch(profile, "architectures") do
@@ -1422,6 +1447,9 @@ defmodule Cybernetic.Sandbox.Podman do
   @socket_creation_syscalls ["socket", "socketpair"]
   @socket_domains [1, 2]
 
+  # Credo waiver: Seccomp syscall-entry validation is a fail-closed allowlist predicate; branches enumerate
+  # entry-shape refusals that must be audited together.
+  # credo:disable-for-next-line Credo.Check.Refactor.CyclomaticComplexity
   defp valid_syscall_entry?(%{"names" => names, "action" => action} = entry)
        when is_list(names) and names != [] and is_binary(action) do
     # includes/excludes condition an entry on arch/caps/kernel;
@@ -1477,6 +1505,9 @@ defmodule Cybernetic.Sandbox.Podman do
   @seccomp_arg_ops ~w(SCMP_CMP_NE SCMP_CMP_LT SCMP_CMP_LE SCMP_CMP_EQ
                       SCMP_CMP_GE SCMP_CMP_GT SCMP_CMP_MASKED_EQ)
 
+  # Credo waiver: Seccomp arg-filter validation enumerates index/op/value shapes per arg; one predicate
+  # keeps the exact-one-arg rule auditable.
+  # credo:disable-for-next-line Credo.Check.Refactor.CyclomaticComplexity
   defp valid_seccomp_args?(args) when is_list(args) do
     Enum.all?(args, fn
       %{"index" => index, "value" => value, "op" => op} = arg ->
@@ -1565,23 +1596,21 @@ defmodule Cybernetic.Sandbox.Podman do
         _ -> nil
       end
 
-    cond do
-      is_nil(path) or Path.type(path) != :absolute ->
-        {:error, :invalid_snapshot_ref}
-
-      true ->
-        with {:ok, base, base_identity} <- canonical_dir(cfg.allowed_base),
-             {:ok, source, source_identity} <- canonical_under(base, path),
-             :ok <- check_staging_separation(base, cfg.staging_base),
-             {:ok, staging_base, staging_identity} <-
-               ensure_staging_base(cfg, cfg.staging_base) do
-          copy_to_staging(
-            cfg,
-            %{path: source, identity: source_identity, base: base, base_identity: base_identity},
-            %{path: staging_base, identity: staging_identity},
-            seccomp
-          )
-        end
+    if is_nil(path) or Path.type(path) != :absolute do
+      {:error, :invalid_snapshot_ref}
+    else
+      with {:ok, base, base_identity} <- canonical_dir(cfg.allowed_base),
+           {:ok, source, source_identity} <- canonical_under(base, path),
+           :ok <- check_staging_separation(base, cfg.staging_base),
+           {:ok, staging_base, staging_identity} <-
+             ensure_staging_base(cfg, cfg.staging_base) do
+        copy_to_staging(
+          cfg,
+          %{path: source, identity: source_identity, base: base, base_identity: base_identity},
+          %{path: staging_base, identity: staging_identity},
+          seccomp
+        )
+      end
     end
   end
 
@@ -1956,9 +1985,8 @@ defmodule Cybernetic.Sandbox.Podman do
   defp verify_executable_chain(cfg) do
     with {:ok, _podman} <- verify_executable(cfg.podman_path),
          {:ok, _python} <- verify_executable(cfg.python_path),
-         {:ok, _helper} <- trusted_helper_path(cfg),
-         :ok <- verify_dispatch_trust(cfg) do
-      :ok
+         {:ok, _helper} <- trusted_helper_path(cfg) do
+      verify_dispatch_trust(cfg)
     end
   end
 
@@ -1968,7 +1996,7 @@ defmodule Cybernetic.Sandbox.Podman do
   defp verify_dispatch_trust(cfg) do
     case Map.get(cfg, :dispatch) do
       nil -> :ok
-      dispatch -> Cybernetic.Sandbox.Podman.Dispatch.verify_local_trust(dispatch)
+      dispatch -> Dispatch.verify_local_trust(dispatch)
     end
   end
 
@@ -2137,8 +2165,7 @@ defmodule Cybernetic.Sandbox.Podman do
           check_name,
           argv,
           limits,
-          cpus,
-          seccomp,
+          {cpus, seccomp},
           staging,
           started_at
         )
@@ -2155,7 +2182,7 @@ defmodule Cybernetic.Sandbox.Podman do
         {:ok, cfg, staging}
 
       _dispatch ->
-        case Cybernetic.Sandbox.Podman.Dispatch.prepare(cfg, staging) do
+        case Dispatch.prepare(cfg, staging) do
           {:ok, staging} ->
             # Create/inspect bind the remote digest reference
             # derived from the same image config Id; the pinned
@@ -2174,8 +2201,7 @@ defmodule Cybernetic.Sandbox.Podman do
          check_name,
          argv,
          limits,
-         cpus,
-         seccomp,
+         {cpus, seccomp},
          staging,
          started_at
        ) do
@@ -2200,8 +2226,7 @@ defmodule Cybernetic.Sandbox.Podman do
               check_name,
               argv,
               limits,
-              cpus,
-              seccomp,
+              {cpus, seccomp},
               staging,
               started_at
             )
@@ -2239,8 +2264,7 @@ defmodule Cybernetic.Sandbox.Podman do
          check_name,
          argv,
          limits,
-         cpus,
-         seccomp,
+         {cpus, seccomp},
          staging,
          started_at
        ) do
@@ -2301,10 +2325,13 @@ defmodule Cybernetic.Sandbox.Podman do
   defp recheck_dispatch_staging(cfg, staging) do
     case Map.get(cfg, :dispatch) do
       nil -> :ok
-      _dispatch -> Cybernetic.Sandbox.Podman.Dispatch.verify_remote(cfg, staging)
+      _dispatch -> Dispatch.verify_remote(cfg, staging)
     end
   end
 
+  # Credo waiver: Start/collect orchestrates run, outcome classification, re-verify and cleanup; branches
+  # are the distinct settled/unsettled outcomes.
+  # credo:disable-for-next-line Credo.Check.Refactor.CyclomaticComplexity
   defp start_and_collect(cfg, container, check_name, limits, staging, started_at, verified) do
     start_argv = [cfg.podman_path, "start", "--attach", container]
 
@@ -2335,7 +2362,10 @@ defmodule Cybernetic.Sandbox.Podman do
         # instead of receipting it.
         outcome =
           if outcome == :completed and Map.get(cfg, :dispatch) do
-            case Cybernetic.Sandbox.Podman.Dispatch.verify_remote(cfg, staging) do
+            # Credo waiver: Post-run remote re-verify is nested inside the completed-and-dispatch guard by
+            # construction.
+            # credo:disable-for-next-line Credo.Check.Refactor.Nesting
+            case Dispatch.verify_remote(cfg, staging) do
               :ok -> :completed
               {:error, _} -> {:error, :container_run_unverified}
             end
@@ -2452,11 +2482,17 @@ defmodule Cybernetic.Sandbox.Podman do
   # error to ok — at worst it mislabels one error reason as
   # another. Anything unproven is :container_run_unverified,
   # never a receipt.
+  # Credo waiver: Start-outcome classification enumerates inspect evidence combinations; each branch maps
+  # one evidence shape to one fail-closed outcome.
+  # credo:disable-for-next-line Credo.Check.Refactor.CyclomaticComplexity
   defp classify_start_outcome(cfg, container, status, output) do
     case inspect_container(cfg, container) do
       {:ok, inspect} ->
         cond do
           ran_and_exited?(inspect, container, status) ->
+            # Credo waiver: Exit-status split sits inside the ran-and-exited cond branch; nesting mirrors
+            # the evidence decision tree.
+            # credo:disable-for-next-line Credo.Check.Refactor.Nesting
             if status == 0, do: :completed, else: {:error, :check_failed}
 
           never_started?(inspect, container) ->
@@ -2583,7 +2619,7 @@ defmodule Cybernetic.Sandbox.Podman do
     # removed staging).
     dispatch_result =
       if Map.get(cfg, :dispatch) do
-        Cybernetic.Sandbox.Podman.Dispatch.remove_remote(cfg, staging)
+        Dispatch.remove_remote(cfg, staging)
       end
 
     staging_result = remove_staging(cfg, staging)
@@ -2604,6 +2640,9 @@ defmodule Cybernetic.Sandbox.Podman do
     end
   end
 
+  # Credo waiver: Container cleanup enumerates rm exit-status/absence-evidence combinations with retry;
+  # branches are distinct settled/unsettled results.
+  # credo:disable-for-next-line Credo.Check.Refactor.CyclomaticComplexity
   defp cleanup_container(cfg, container, attempts_left, unsettled) do
     result =
       case client(cfg, [cfg.podman_path, "rm", "--force", container]) do
@@ -2617,6 +2656,9 @@ defmodule Cybernetic.Sandbox.Podman do
 
             {:ok, %{exit_status: status, output: output}}
             when status in @absence_exit_statuses ->
+              # Credo waiver: Absence-evidence check is nested in the absence-exit-status clause where that
+              # evidence is admissible.
+              # credo:disable-for-next-line Credo.Check.Refactor.Nesting
               if absence_evidence?(output, container),
                 do: :not_present,
                 else: :remove_failed
@@ -2719,7 +2761,7 @@ defmodule Cybernetic.Sandbox.Podman do
   # executable path for the remote one).
   defp run_client(cfg, argv, opts) do
     if Map.get(cfg, :dispatch) do
-      Cybernetic.Sandbox.Podman.Dispatch.client(cfg, argv, opts)
+      Dispatch.client(cfg, argv, opts)
     else
       cfg.runner.run(argv, opts)
     end
@@ -2939,6 +2981,9 @@ defmodule Cybernetic.Sandbox.Podman do
   # Both CPU evidences, when present, must agree; at least one must
   # be present and match. A contradictory zero/mismatch refuses even
   # if the other field matches.
+  # Credo waiver: CPU verification cross-checks NanoCpus and quota/period evidence; branches enumerate
+  # agreement/mismatch/absent combinations.
+  # credo:disable-for-next-line Credo.Check.Refactor.CyclomaticComplexity
   defp cpu_verified?(host, cpus) do
     nano = Map.get(host, "NanoCpus")
     quota = Map.get(host, "CpuQuota")

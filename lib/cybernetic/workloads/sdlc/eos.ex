@@ -500,6 +500,9 @@ defmodule Cybernetic.Workloads.SDLC.EOS do
   """
   @spec patched_file_hashes(Path.t(), String.t(), [String.t()]) ::
           {:ok, %{String.t() => String.t()}} | {:error, term()}
+  # Credo waiver: Patched-file hashing sequences temp-dir setup, patch application and per-file hashing with
+  # cleanup; branches are distinct failure exits.
+  # credo:disable-for-next-line Credo.Check.Refactor.CyclomaticComplexity
   def patched_file_hashes(repo_path, patch, files) do
     suffix = Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
     workdir = Path.join(System.tmp_dir!(), "eos_patched_#{suffix}")

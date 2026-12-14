@@ -743,9 +743,10 @@ defmodule Cybernetic.Sandbox.PodmanTest do
 
   test "cleanup failure is recorded, not hidden", ctx do
     Application.put_env(:cybernetic, :sandbox_fake_handler, fn argv ->
-      cond do
-        "rm" in argv -> {:ok, %{exit_status: 1, output: "stuck"}}
-        true -> handler(argv, & &1, {:ok, %{exit_status: 0, output: "ok\n"}})
+      if "rm" in argv do
+        {:ok, %{exit_status: 1, output: "stuck"}}
+      else
+        handler(argv, & &1, {:ok, %{exit_status: 0, output: "ok\n"}})
       end
     end)
 
@@ -1004,9 +1005,10 @@ defmodule Cybernetic.Sandbox.PodmanTest do
 
   test "inspect failure refuses before start", ctx do
     Application.put_env(:cybernetic, :sandbox_fake_handler, fn argv ->
-      cond do
-        "inspect" in argv -> {:ok, %{exit_status: 1, output: "no such container"}}
-        true -> handler(argv, & &1, {:ok, %{exit_status: 0, output: ""}})
+      if "inspect" in argv do
+        {:ok, %{exit_status: 1, output: "no such container"}}
+      else
+        handler(argv, & &1, {:ok, %{exit_status: 0, output: ""}})
       end
     end)
 
@@ -1018,9 +1020,10 @@ defmodule Cybernetic.Sandbox.PodmanTest do
 
   test "garbage inspect output refuses before start", ctx do
     Application.put_env(:cybernetic, :sandbox_fake_handler, fn argv ->
-      cond do
-        "inspect" in argv -> {:ok, %{exit_status: 0, output: "not json"}}
-        true -> handler(argv, & &1, {:ok, %{exit_status: 0, output: ""}})
+      if "inspect" in argv do
+        {:ok, %{exit_status: 0, output: "not json"}}
+      else
+        handler(argv, & &1, {:ok, %{exit_status: 0, output: ""}})
       end
     end)
 
