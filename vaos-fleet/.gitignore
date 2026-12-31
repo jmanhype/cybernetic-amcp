@@ -1,0 +1,8 @@
+*.env
+!*.env.example
+*.key
+*.pem
+signing.key
+state/
+_build/
+deps/

@@ -1,0 +1,31 @@
+{
+  "rules_version": 1,
+  "rules": [
+    {
+      "id": "hinted-issue-intake",
+      "version": 1,
+      "trigger_scope": {"events": ["issues"], "repos": ["*"]},
+      "sender": "owner",
+      "allowed_kinds": ["triage", "reviewer", "tester", "coder"],
+      "repo_scope": ["*"],
+      "kind_mode": "hinted",
+      "requires": "complete_hint",
+      "caps": {},
+      "communication": "digest",
+      "statement": "Owner-filed issues with a complete hint block may be proposed for the hinted worker kind, inside the node envelope and category mode."
+    },
+    {
+      "id": "pr-review-request",
+      "version": 1,
+      "trigger_scope": {"events": ["pull_request"], "repos": ["*"]},
+      "sender": "owner",
+      "allowed_kinds": ["reviewer"],
+      "repo_scope": ["*"],
+      "kind_mode": "fixed:reviewer",
+      "requires": "producing_repo",
+      "caps": {},
+      "communication": "digest",
+      "statement": "Owner pull requests on producing repositories may be proposed for reviewer work, inside the node envelope and category mode."
+    }
+  ]
+}

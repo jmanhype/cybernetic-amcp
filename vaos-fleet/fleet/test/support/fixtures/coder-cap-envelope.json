@@ -1,0 +1,130 @@
+{
+  "autonomy_terms": {
+    "auto_renew": false,
+    "ceilings": "T1 100M tokens/day auto-raise max, T2 10M step, T3 2M per-task, T4 coder 10/day start auto-raise +10 step hard max 50/day, each raise audited; kill/stop/budget halt unchanged",
+    "constitution_clauses": [
+      "kill",
+      "audited_budget",
+      "audit_evidence",
+      "sandbox_isolation",
+      "secret_hygiene",
+      "fail_closed",
+      "rollback"
+    ],
+    "expiry_review_date": "2027-01-25",
+    "external_enabled": false,
+    "kill_clause": "Jay kill/stop anytime, immediate, no override",
+    "preconditions_all_required": [
+      "Jay waived observe-window elapse 2026-12-15 21:39 CT and directed enable autonomy now; observe receipt (UNI-ezs3) is waived as a precondition to autonomy_enable under this amendment",
+      "Jay explicit autonomy_enable ruling given 2026-12-15 21:39 CT (waive observe, enable autonomy now)",
+      "Jay signs this exact full_coverage_hash; unsigned, this amendment adopts nothing and autonomy is NOT enabled",
+      "EnvelopeVerify required-denied change reviewed both seats and deployed before reliance (autonomy_enable currently required denied in code; current verifier is expected to refuse this envelope)"
+    ],
+    "promotion_clause": "hygiene/promotion human_required; 0 assertions removed; packet PASS 45/45; suite 1262/0",
+    "scope_repos": [
+      "cybernetic-amcp/** read_only/branch/commit_local",
+      "recastroom-studio/** read_only/branch/commit_local",
+      "vaos-fleet-jay-test/** read_only"
+    ],
+    "spend_usd_per_item": 0,
+    "spend_usd_total": 0,
+    "status": "ENABLE_AUTHORIZED_BY_JAY_WAIVER_PENDING_SIGNATURE_AND_VERIFIER_CHANGE_NOT_YET_ENABLED",
+    "still_denied_even_if_enabled": [
+      "push",
+      "merge",
+      "external",
+      "spend"
+    ],
+    "waiver": {
+      "directive": "enable autonomy now",
+      "formal_records_note": "Transition Gate formal count and bounded-28 closure records are not rewritten or claimed complete by this envelope",
+      "not_waived": [
+        "push",
+        "merge",
+        "external",
+        "spend"
+      ],
+      "ruling_at": "2026-12-15 21:39 CT",
+      "waived": "observe-window elapse / observe receipt (UNI-ezs3) as a precondition to autonomy_enable"
+    }
+  },
+  "constitution_clauses": [
+    "kill",
+    "audited_budget",
+    "audit_evidence",
+    "sandbox_isolation",
+    "secret_hygiene",
+    "fail_closed",
+    "rollback"
+  ],
+  "denied_actions": [
+    "push",
+    "merge",
+    "external",
+    "spend"
+  ],
+  "expiry_review_date": "2027-01-25",
+  "external": {
+    "domains": [],
+    "enabled": false
+  },
+  "full_coverage_hash": "sha256:485ec42541897a219d6cf86ed69a9134d4df4baef1cb2b9f166eff19f8824696",
+  "item_id": "UNI-s6uv",
+  "key_id": "anchor-2026-12",
+  "repos": [
+    {
+      "actions": [
+        "read_only",
+        "branch",
+        "commit_local"
+      ],
+      "path_glob": "cybernetic-amcp/**"
+    },
+    {
+      "actions": [
+        "read_only"
+      ],
+      "path_glob": "vaos-fleet-jay-test/**"
+    },
+    {
+      "actions": [
+        "read_only",
+        "branch",
+        "commit_local"
+      ],
+      "path_glob": "recastroom-studio/**"
+    }
+  ],
+  "ruling_text": "DRAFT coder-cap bounded auto-widen amendment to signed envelope sha256:968a66eacae98f2b32b0098fd96f9624275f716477ccbe5577068b4fdd750cf5 (expiry 2027-01-25). T4 only: coder admissions start 10/UTC day, auto-raise +10 when spent, hard max 50/UTC day, every raise audited with ref; kill/stop/token-budget halts unchanged; denied push/merge/external/spend, spend $0/$0, external disabled, UTC reset unchanged. Unsigned draft adopts nothing; 968a66ea remains in force until Jay signs exact hash and verifier/code deploy kit+live.",
+  "signature_alg": "hmac-sha256",
+  "signed_payload_spec": "UTF-8 bytes of full_coverage_hash string 'sha256:<64hex>'; host verify command recorded in ruling record at signing",
+  "spend": {
+    "currency": "USD",
+    "per_item_cap": 0,
+    "total_cap": 0
+  },
+  "state": "PENDING_SIGNATURE",
+  "status": "PENDING_SIGNATURE \u2014 unsigned draft, NOT a Jay ruling until Jay signs and envelope-verify passes",
+  "threshold_refresh": {
+    "as_of": "2026-12-17",
+    "basis": "Jay 2026-12-17 asked why coder cap cannot widen as needed to remove choke point; hourly swarm spent 10/10 by 07:48 CST, idle to 18:00 CST UTC reset. Bounded auto-widen mirrors T1/T2 token auto-ceiling.",
+    "disposition": "draft_amendment_unsigned_adopts_nothing",
+    "next_review": "Jay ruling; expiry unchanged 2027-01-25"
+  },
+  "threshold_values": {
+    "T1_daily_token_ceiling_auto_raise_max": 100000000,
+    "T2_auto_raise_step_tokens": 10000000,
+    "T3_per_task_mandate_cap_tokens": 2000000,
+    "T4_coder_admissions_per_day_hard_max": 50,
+    "T4_coder_admissions_per_day_start": 10,
+    "T4_coder_auto_raise_step": 10,
+    "T5_cash_spend_cap_usd_per_item": 0,
+    "T5_cash_spend_cap_usd_total": 0,
+    "T6_observe_window_days": 14,
+    "T6_observe_window_ends": "2026-12-25",
+    "T7_assertions_removed_required": 0,
+    "T7_hygiene_promotion": "human_required",
+    "T8_packet_verifier_required": "PASS 45/45",
+    "T9_suite_required": "1262 tests 0 failures"
+  }
+}

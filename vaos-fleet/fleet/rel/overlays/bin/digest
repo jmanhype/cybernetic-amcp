@@ -1,0 +1,10 @@
+#!/bin/sh
+# Write the local fleet digest (Markdown + JSON) from the audit
+# record. Manual only: no schedule, no sender, no network.
+# VAOS_FLEET_DIGEST_DIR must name an absolute directory; the daemon
+# does not need it. Arguments pass through to the generator:
+#   bin/digest [--from YYYY-MM-DD] [--to YYYY-MM-DD]
+#              [--batch-review] [--marks PATH]
+set -eu
+cd -P -- "$(dirname -- "$0")"
+exec ./cybernetic eval "Cybernetic.Release.digest(System.argv())" "$@"

@@ -1,0 +1,97 @@
+{
+    "admission": {
+        "enabled": false
+    },
+    "budgets": {
+        "daily_coder_tasks": 2,
+        "daily_tokens": 200000,
+        "per_task_tokens": 50000
+    },
+    "digest": {
+        "cadence": "daily",
+        "channel": "file"
+    },
+    "github_mcp": {
+        "enabled": false
+    },
+    "model": {
+        "api_key_env": "VAOS_FLEET_MODEL_API_KEY",
+        "model": "example-model",
+        "provider": "example-provider"
+    },
+    "observe": {
+        "window_days": 14
+    },
+    "originators": [
+        "example-owner"
+    ],
+    "owner": {
+        "github_login": "example-owner"
+    },
+    "repos": [
+        {
+            "categories": [
+                {
+                    "kind": "triage",
+                    "mode": "observe"
+                },
+                {
+                    "kind": "reviewer",
+                    "mode": "observe"
+                },
+                {
+                    "kind": "tester",
+                    "mode": "observe"
+                },
+                {
+                    "kind": "coder",
+                    "mode": "observe"
+                }
+            ],
+            "full_name": "example-owner/example-repo",
+            "producing": false
+        }
+    ],
+    "rules": [
+        {
+            "allowed_kinds": [
+                "triage",
+                "reviewer",
+                "tester",
+                "coder"
+            ],
+            "caps": {
+                "max_attempts_per_item": 2
+            },
+            "communication": "digest",
+            "id": "hinted-issues",
+            "kind_mode": "hinted",
+            "repo_scope": [
+                "example-owner/example-repo"
+            ],
+            "version": 1
+        },
+        {
+            "allowed_kinds": [
+                "reviewer"
+            ],
+            "caps": {
+                "max_attempts_per_item": 1
+            },
+            "communication": "digest",
+            "id": "owner-pr-review",
+            "kind_mode": "fixed:reviewer",
+            "repo_scope": [
+                "example-owner/example-repo"
+            ],
+            "version": 1
+        }
+    ],
+    "schema_version": 1,
+    "trust_loop": {
+        "enabled": false
+    },
+    "webhook": {
+        "enabled": false
+    }
+}
