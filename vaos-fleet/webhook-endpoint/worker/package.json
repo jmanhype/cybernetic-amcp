@@ -1,0 +1,1 @@
+{"name":"vaos-fleet-webhook-worker","private":true,"scripts":{"test":"node --test worker.test.js"},"type":"module"}

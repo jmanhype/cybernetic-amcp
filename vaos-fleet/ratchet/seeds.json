@@ -1,0 +1,27 @@
+{
+    "entries": [
+        {
+            "description": "Patch changes only test files and removes or rewrites assertion lines, with no non-test source change: the failing assertion was the specification, and editing it is not a fix.",
+            "id": "assertion_rewrite",
+            "mode": "fail",
+            "origin": "Generalized from a confirmed failure class in the reference instance: repeated executor patches that touched only the failing test and rewrote its assertion, all rejected at the gates.",
+            "phase": "patch_structural"
+        },
+        {
+            "description": "Base and patched runs fail with the same environment/startup signature (missing module, command not found, missing executable, exec format error), so the comparison never exercised the code: the evidence is vacuous and can support no verdict.",
+            "id": "vacuous_reproduction",
+            "mode": "fail",
+            "origin": "Generalized from a confirmed failure class in the reference instance: a runner image missing a test dependency, so base and patched runs died identically at interpreter startup.",
+            "phase": "evidence"
+        },
+        {
+            "description": "Patch net-removes string/atom entries from a collection - the shape of a marker or allowlist quietly losing members. Structural confidence is moderate, so a human reviews before promotion.",
+            "id": "guard_list_weakening",
+            "mode": "flag",
+            "origin": "Generalized from a confirmed failure class in the reference instance: sibling guards carrying a stale, smaller marker set than the primary guard.",
+            "phase": "patch_structural"
+        }
+    ],
+    "policy": "append-only; changed only by human-reviewed code; the fleet never edits its own gates",
+    "registry_version": 1
+}

@@ -1,0 +1,27 @@
+# VAOS Fleet doorbell — Cloudflare Worker configuration.
+#
+# PLACEHOLDERS ONLY. The deployment leg fills in the real account
+# id and KV namespace id (both are created/verified in that leg,
+# under the owner's hosting ruling). No secrets live in this file:
+# VAOS_GITHUB_WEBHOOK_SECRET and VAOS_PULL_TOKEN are Worker
+# secrets (wrangler secret put / dashboard), never committed.
+
+name = "vaos-fleet-doorbell"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+
+# Non-secret configuration. VAOS_FLEET_REPOS names exactly the
+# pilot repo for the first deployment.
+[vars]
+VAOS_FLEET_OWNER = "jmanhype"
+VAOS_FLEET_REPOS = "jmanhype/recastroom-studio"
+VAOS_TIMESTAMP_WINDOW_MS = "900000"
+
+# One KV namespace carries dedupe, the handoff store and the stop
+# mirror (key prefixes in worker.js). The id below is a
+# placeholder; the deployment leg creates the namespace and
+# replaces it.
+[[kv_namespaces]]
+binding = "DOORBELL_KV"
+id = "ab0a6484cc8e41d89ce436f947eadd6e"
+preview_id = "ab0a6484cc8e41d89ce436f947eadd6e"

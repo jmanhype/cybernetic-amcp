@@ -1,0 +1,32 @@
+#!/bin/sh
+# Authenticated local control over the Unix socket
+# (Cybernetic.FleetControl): status, stop, lift, run-once,
+# shutdown. Distribution stays none (rel/env.sh.eex); this
+# is an eval client that reads the secret from
+# VAOS_FLEET_CONTROL_SECRET_FILE itself -- the secret is
+# never an argument. VAOS_FLEET_CONTROL_SOCKET names the
+# daemon's socket. Refusals and failed
+# checks exit non-zero, plainly (no stack trace).
+#   bin/fleet-control status
+#   bin/fleet-control stop <instruction-ref> [reason...]
+#   bin/fleet-control lift <instruction-ref> [reason...]
+#   bin/fleet-control goldrush-kill <instruction-ref>
+#   bin/fleet-control goldrush-resume <instruction-ref>
+#   bin/fleet-control run-once
+#   bin/fleet-control raise-ceiling <delta-tokens> <instruction-ref> [reason...]
+#   bin/fleet-control shutdown
+#   bin/fleet-control verify --log PATH [--log PATH...]
+#   bin/fleet-control verify-chain [--anchor ANCHOR [--exact]]
+#   bin/fleet-control anchor
+#   bin/fleet-control archive-audit ARCHIVE_DIR
+#   bin/fleet-control adopt-audit-checkpoint
+#   bin/fleet-control adopt-continuity-snapshot
+#   bin/fleet-control rehearse-fixture <variant>   (disposable-only drill state; RUN.md section 8)
+set -eu
+# The eval below must run from the release bin directory, but a
+# relative --log PATH is the operator's path: preserve where they
+# invoked us so Cybernetic.Release resolves it there, not in bin/.
+VAOS_FLEET_CONTROL_INVOCATION_CWD=$(pwd -P)
+export VAOS_FLEET_CONTROL_INVOCATION_CWD
+cd -P -- "$(dirname -- "$0")"
+exec ./cybernetic eval "Cybernetic.Release.control(System.argv())" "$@"
