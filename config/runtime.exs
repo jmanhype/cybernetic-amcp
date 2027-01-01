@@ -512,9 +512,25 @@ tool_repos = split_repos.(System.get_env("SDLC_FLEET_TOOL_ACQUISITION_REPOS"))
 checkout_dir = System.get_env("SDLC_FLEET_CHECKOUT_DIR")
 evidence_dir = System.get_env("SDLC_FLEET_EVIDENCE_DIR")
 
+# S3 memory budgets for the SDLC nodes (Decision 28,
+# Jay Guthrie, 2026-12-31): the ChildS3 admission valve
+# closes on the first memory-quota violation, and the
+# spawner's default bound (256 MB) sits below every
+# SDLC child's measured idle footprint — baselines
+# 337.26 MB (recastroom-studio), 338.9 MB
+# (cybernetic-amcp), 304.5 MB (amcp-s1-proof-sandbox),
+# worst observed sample 495.0 MB, all from children
+# doing no admitted work (era-3 run 53091049173:
+# 60 coder offers denied gate_closed, the gate never
+# opened). 1024 MB is twice the worst observed
+# sample; the margin above it is for a child doing
+# real coder/tester work. The map merges over the
+# spawner defaults per node (Config.s3_budgets), so
+# workers and rate_limit keep their defaults, and
+# no other node class is affected.
 fleet_nodes =
   Enum.map(fleet_repos, fn repo ->
-    spec = %{repo: repo}
+    spec = %{repo: repo, s3_budgets: %{memory_mb: 1024}}
 
     spec =
       if repo in producing_repos do
