@@ -317,7 +317,7 @@ jobs:
           Host z690
             HostName 192.168.1.67
             User muse_agent
-            ProxyJump macmini
+            ProxyCommand /opt/sshbin/ssh -F /fleet/ssh/config -W %h:%p macmini
             IdentityFile /fleet/ssh/id_ed25519
             UserKnownHostsFile /fleet/ssh/known_hosts
             StrictHostKeyChecking yes
@@ -631,6 +631,18 @@ jobs:
           }
           SANDBOX_JSON_EOF
           sudo chown -R 1000:1000 $RUNNER_TEMP/fleet-sandbox
+          # The sandbox helper requires the staging base
+          # euid-owned with no group/other permission bits
+          # (mode & 0o077 == 0); mkdir's default 0755 would
+          # stop every check at :staging_base_invalid
+          # (Decision 32).
+          sudo chmod 700 $RUNNER_TEMP/fleet-sandbox/staging
+          # The dispatch local-trust chain admits only
+          # root- or euid-owned path components; the ssh
+          # trees staged above stay runner-owned (1001)
+          # and would stop every check at
+          # :executable_untrusted (Decision 33).
+          sudo chown -R 1000:1000 $RUNNER_TEMP/fleet-ssh $RUNNER_TEMP/fleet-sshbin
 
       - name: Install the Craft Anything CLI (the coder's study tool)
         if: env.RUN_KIND != 'event'

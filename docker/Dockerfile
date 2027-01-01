@@ -1,6 +1,6 @@
 # Multi-stage Dockerfile for Cybernetic VSM Framework
 # Stage 1: Build
-FROM elixir:1.18.3-otp-26-alpine AS builder
+FROM elixir:1.18.3-otp-27-alpine AS builder
 
 # Install build dependencies
 RUN apk add --no-cache \
@@ -73,6 +73,17 @@ FROM alpine:3.21
 # (gcc/g++/make/libc-dev/python3-dev/libffi-dev) is
 # what pip falls back to when a dependency ships no
 # musl wheel and must build from source.
+#
+# podman + tar (Decision 31): the sandbox adapter's
+# pre-execution trust chain verifies a podman binary at
+# its configured path (/usr/bin/podman) before any check
+# runs, dispatch mode included — the binary is verified
+# in this image even though dispatch executes every
+# podman call on the remote host. tar is the same story
+# for the dispatch trust link's default /usr/bin/tar:
+# Alpine's busybox applet lands only at /bin/tar, so the
+# GNU tar package is what puts a trust-verifiable binary
+# at the configured path (verified against alpine:3.21).
 RUN apk add --no-cache \
     openssl \
     ncurses-libs \
@@ -87,6 +98,8 @@ RUN apk add --no-cache \
     ffmpeg \
     chromium \
     nodejs \
+    podman \
+    tar \
     gcc \
     g++ \
     make \
@@ -140,6 +153,20 @@ WORKDIR /app
 
 # Copy release from builder
 COPY --from=builder --chown=cybernetic:cybernetic /app/_build/prod/rel/cybernetic ./
+
+# The sandbox adapter's required install layout (its
+# moduledoc's "Required install layout"): the snapshot
+# helper and the seccomp profile at the paths the
+# operator sandbox config names
+# (/usr/local/lib/vaos-sandbox/), root-owned and not
+# group/other-writable, so the pre-execution trust chain
+# verifies them in this image exactly as it does on the
+# local fleet host (whose installed copies are
+# byte-identical to the priv sources). The helper is
+# verified as a :script — the interpreter's read bit is
+# what the chain demands — so 0644 is its correct mode.
+COPY priv/sandbox/seccomp.json priv/sandbox/snapshot_helper.py /usr/local/lib/vaos-sandbox/
+RUN chmod 0644 /usr/local/lib/vaos-sandbox/seccomp.json /usr/local/lib/vaos-sandbox/snapshot_helper.py
 
 # Set environment
 ENV HOME=/app \

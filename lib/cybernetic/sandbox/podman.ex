@@ -897,7 +897,8 @@ defmodule Cybernetic.Sandbox.Podman do
   (`%{container: ..., staging: ...}`, plus `dispatch_staging`
   when dispatch is configured), `mode`, and `host_proof`.
   A dispatch receipt additionally carries `dispatch`
-  (`host`, `pinned_image`, `remote_image`, `image_id`) and
+  (`host`, `pinned_image`, `remote_image`, `image_id`,
+  `image_binding`) and
   the distinct label
   `:owner_beta_fence_proven_z690_podman_4_9_3_dispatch` —
   same fence and host class, remote route, proven end to end
@@ -2448,7 +2449,8 @@ defmodule Cybernetic.Sandbox.Podman do
         host: staging.dispatch.host,
         pinned_image: staging.dispatch.pinned_image,
         remote_image: staging.dispatch.remote_image,
-        image_id: staging.dispatch.image_id
+        image_id: staging.dispatch.image_id,
+        image_binding: staging.dispatch.image_binding
       }
 
       dispatch =

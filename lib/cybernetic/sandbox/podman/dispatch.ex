@@ -37,27 +37,44 @@ defmodule Cybernetic.Sandbox.Podman.Dispatch do
   adapter is exactly the local adapter. When configured, every
   check additionally:
 
-  1. binds image identity across hosts. The pinned image
-     (`name@sha256:<digest>`) is inspected in local Podman
-     storage; its config `Id` must carry the pinned digest.
-     The same `Id` is then inspected on the remote host and
-     must carry the same repository name. This binding exists
-     because `podman save | load` recomputes the manifest
-     digest (proven 2026-12-13, including for a single-manifest
-     locally built image: digest changed, config `Id`
-     preserved; all-gates-final saw the same, `d709607e…` →
-     `5554a7a1…`), so the locally pinned digest reference does
-     not resolve remotely after a save/load transfer. The
-     create therefore uses `name@<remote digest>` derived from
-     the remote inspect of the *same config Id*, pre-start
-     inspect verification binds `Config.Image`, `ImageDigest`,
-     and the container's image `Id`, and the receipt records
-     pinned image, remote image, and image Id side by side.
-     The image itself is operator-pre-staged on the remote
-     host (save/load once); dispatch never pulls, never
-     transfers an image per check, and a missing local or
-     remote image refuses fail-closed
-     (`:dispatch_image_missing`) before anything is created.
+  1. binds image identity on the dispatch host (remote
+     anchor, Decision 31, 2027-01-01). The pinned image
+     (`name@sha256:<digest>`) is inspected on the dispatch
+     host — the host that will run the container, whose
+     copy of the image is the original build, so its
+     manifest digest is the pinned one. The inspect must
+     carry the pinned digest exactly; the config `Id` is
+     taken from it, and the receipt records the binding as
+     `image_binding: :remote_anchor` beside pinned image,
+     remote image, and image Id. The same `Id` is then
+     re-inspected on the remote host and must carry the
+     same repository name; the create uses
+     `name@<remote digest>` derived from that inspect, and
+     pre-start inspect verification binds `Config.Image`,
+     `ImageDigest`, and the container's image `Id`.
+     Earlier revisions bound the pinned digest in the
+     control plane's local Podman storage (the operator's
+     pre-stage anchor); that independent anchor is given
+     up, because a control plane that cannot hold the
+     image (the GitHub workflow container's store is empty
+     by construction) could never satisfy it — while the
+     digest itself is still verified, against a real
+     inspect of the very image the host will run. The
+     save/load caution behind the old binding stands as a
+     staging rule: `podman save | load` recomputes the
+     manifest digest (proven 2026-12-13, including for a
+     single-manifest locally built image: digest changed,
+     config `Id` preserved; all-gates-final saw the same,
+     `d709607e…` → `5554a7a1…`), so a dispatch host whose
+     copy arrived by save/load does not carry the pinned
+     digest and the anchor inspect refuses it fail-closed
+     (`:dispatch_image_unverified`) — the host's copy must
+     be the original build or a digest-preserving
+     transfer. The image itself is operator-pre-staged on
+     the remote host; dispatch never pulls, never
+     transfers an image per check, and a missing remote
+     image refuses fail-closed (`:dispatch_image_missing`)
+     before anything is created.
      Residual: config-Id equality binds the image config
      (including rootfs diff_ids); a remote host operator who
      tampers with extracted layers under a genuine config is
@@ -618,10 +635,30 @@ defmodule Cybernetic.Sandbox.Podman.Dispatch do
   on the dispatch host, recursively with modes preserved.
   `remote_dir` must already match the restricted remote-path
   alphabet (it is the adapter-validated wrapper path).
+
+  When the dispatch config names a non-default `:ssh_path`
+  (the staged wrapper in the fleet image), scp is told via
+  `-S` to spawn that program as its ssh transport: scp
+  otherwise spawns ssh from its compiled-in default
+  (`/usr/bin/ssh`), which the fleet image deliberately does
+  not ship (Decision 34). With the default `:ssh_path` the
+  argv is byte-identical to the pre-`-S` form — scp's own
+  default already names the same program.
   """
   @spec scp_argv(map(), [Path.t()], Path.t()) :: [String.t(), ...]
   def scp_argv(dispatch, local_paths, remote_dir) do
-    [dispatch.scp_path, "-r", "-p", "-q"] ++
+    # "/usr/bin/ssh" is validate_config/1's :ssh_path default;
+    # only a configured (staged) program needs naming via -S.
+    ssh_program =
+      if dispatch.ssh_path == "/usr/bin/ssh" do
+        []
+      else
+        ["-S", dispatch.ssh_path]
+      end
+
+    [dispatch.scp_path] ++
+      ssh_program ++
+      ["-r", "-p", "-q"] ++
       ssh_options(dispatch) ++
       local_paths ++ ["#{dispatch.host}:#{remote_dir}/"]
   end
@@ -711,7 +748,7 @@ defmodule Cybernetic.Sandbox.Podman.Dispatch do
   def prepare(cfg, staging) do
     dispatch = cfg.dispatch
 
-    with {:ok, image_id} <- local_image_id(cfg),
+    with {:ok, image_id} <- remote_anchor_image_id(cfg),
          {:ok, remote_image} <- remote_image(cfg, image_id),
          {:ok, wrapper, wrapper_identity} <- create_wrapper(cfg) do
       staging =
@@ -728,6 +765,7 @@ defmodule Cybernetic.Sandbox.Podman.Dispatch do
             pinned_image: cfg.image,
             remote_image: remote_image,
             image_id: image_id,
+            image_binding: :remote_anchor,
             cache: initial_cache_state(dispatch)
           }
         })
@@ -744,6 +782,7 @@ defmodule Cybernetic.Sandbox.Podman.Dispatch do
            pinned_image: cfg.image,
            remote_image: nil,
            image_id: nil,
+           image_binding: nil,
            cache: initial_cache_state(dispatch)
          })}
     end
@@ -1049,13 +1088,22 @@ defmodule Cybernetic.Sandbox.Podman.Dispatch do
     end
   end
 
-  # Local pinned image -> config Id. Local Podman storage is
-  # the operator's pre-stage; a missing image is a dispatch
-  # refusal, never a pull.
-  defp local_image_id(cfg) do
-    argv = [cfg.podman_path, "image", "inspect", cfg.image]
+  # Pinned image -> config Id, resolved on the dispatch host
+  # (remote anchor, Decision 31): the pinned reference is
+  # inspected over the dispatch transport and must carry the
+  # pinned digest exactly — the host's copy is the original
+  # build, so its manifest digest is the pinned one. A
+  # missing image, a mismatched digest, or an unreachable
+  # host is a dispatch refusal, never a pull, with the same
+  # refusal classes the local pre-stage binding used.
+  defp remote_anchor_image_id(cfg) do
+    dispatch = cfg.dispatch
+    argv = [dispatch.remote_podman_path, "image", "inspect", cfg.image]
 
-    case cfg.runner.run(argv, timeout_ms: cfg.client_timeout_ms, max_output_bytes: 1_048_576) do
+    case dispatch.transport.run_remote(dispatch, argv,
+           timeout_ms: cfg.client_timeout_ms,
+           max_output_bytes: 1_048_576
+         ) do
       {:ok, %{exit_status: 0, output: output}} ->
         case decode_image_inspect(output) do
           {:ok, %{"Id" => id, "Digest" => digest}}
