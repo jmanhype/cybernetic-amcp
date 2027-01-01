@@ -72,16 +72,18 @@ the bounded phase (28 items), the B-phase lights-out phases B1–B7
 the unified vault's (`UNI-` ids); statuses trace to the fleet's closure
 records and Jay's rulings (Decisions 1–24).
 
-**Totals carried by this section (as of 2026-12-31): 53/87 closed** —
-bounded phase 28/28, B-phase 25/58, deferred 0/1.
+**Totals carried by this section (as of 2026-12-31): 56/87 closed** —
+bounded phase 28/28, B-phase 28/58, deferred 0/1.
 
 - The bounded phase closed 2026-12-15 under Jay's Decision 13: the
   observe window was **waived, not elapsed**. The closure stands on the
   waiver and is never relabelled as an elapsed observe.
-- Three B4 wiring items (UNI-dwaz, UNI-z1ca, UNI-787h) are **live-ported**
-  — in the production release since 2026-12-30 — with their formal
-  closure vote still pending. They are marked "live-ported — closure
-  pending" below and are **not** counted in the 53.
+- Three B4 wiring items (UNI-dwaz, UNI-z1ca, UNI-787h) were **live-ported**
+  — in the production release since 2026-12-30 — and their formal
+  closure landed 2026-12-31: both review seats CLOSE, on the short-form
+  closure instrument (closure record: the wiring leg's
+  `CLOSURE-RECORD.md`, 2026-12-31). They are marked CLOSED below and
+  are counted in the 56.
 
 ### Bounded phase — 28/28 CLOSED (2026-12-15, Decision 13 waiver)
 
@@ -177,7 +179,7 @@ current record.
 | UNI-eubx | Auto-create work under cap | task | CLOSED |
 | UNI-j0h2 | GoldRush kill/spend reconcile | task | CLOSED |
 
-### B4 — Autonomous promotion (L4) — 2/9 closed, 3 live-ported (closure pending), 4 open
+### B4 — Autonomous promotion (L4) — 5/9 closed, 4 open
 
 Runs under the signed B4 amendment (envelope hash `24c437e5…`, expiry
 2027-01-25): `push_branch` / `pr_create` admitted on `vaos/*` branches
@@ -190,12 +192,12 @@ both merged by Jay's own tap.
 | UNI-bx2c | Phase B4 Autonomous promotion (L4) | epic | OPEN (closes last, on its children's evidence) |
 | UNI-f33w | Auto-PR/merge/verify/revert | feature | OPEN |
 | UNI-0b0s | Auto-PR/merge in envelope | task | OPEN (capability first exercised 2026-12-30 via PR #159/#160; item not formally closed) |
-| UNI-dwaz | Machine hygiene gate | task | LIVE-PORTED 2026-12-30 — closure pending |
+| UNI-dwaz | Machine hygiene gate | task | CLOSED 2026-12-31 |
 | UNI-zmbq | Post-merge watch auto-revert | task | CLOSED (watch half) 2026-12-30 — auto-revert act not built; gated on Option-B authority that does not exist |
 | UNI-nw0w | Auto-demotion/incident | feature | OPEN |
-| UNI-787h | Demotion state machine | task | LIVE-PORTED 2026-12-30 — closure pending |
+| UNI-787h | Demotion state machine | task | CLOSED 2026-12-31 |
 | UNI-lgj8 | Incident auto-report | task | CLOSED 2026-12-30 |
-| UNI-z1ca | Re-graduation thresholds | task | LIVE-PORTED 2026-12-30 — closure pending |
+| UNI-z1ca | Re-graduation thresholds | task | CLOSED 2026-12-31 |
 
 Machine hygiene is ruled proven (Jay, 2026-12-28): a MachineHygiene
 machine pass discharges the human hygiene flag at gate 4, CI files
@@ -261,7 +263,7 @@ proof routes are host-gated on Jay's approval.
 ---
 
 *This fleet section is maintained by hand from the fleet's closure
-records (last sync 2026-12-31, count 53/87). The generated product
+records (last sync 2026-12-31, count 56/87). The generated product
 sections above it are unchanged. The signed envelope expires
 2027-01-25; Pedram lights-out is the goal and is not complete —
-53 of 87 items are closed.*
+56 of 87 items are closed.*
