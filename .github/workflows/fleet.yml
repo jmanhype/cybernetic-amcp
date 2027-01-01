@@ -176,12 +176,13 @@ jobs:
       EMBEDDINGS_DIMENSIONS: "768"
       EMBEDDINGS_API_KEY: ${{ secrets.EMBEDDINGS_API_KEY }}
       SDLC_FLEET_INTERVAL_MS: "60000"
-      # Proactivity accept modes (Phase 1): unset in this
-      # workflow on purpose — every Category defaults to
-      # observe and nothing is admitted on any path. The
-      # knob exists for a later, separately authorized
-      # phase; setting it here is a mandate change.
-      SDLC_FLEET_ACCEPT_MODES: ""
+      # Proactivity accept modes (Phase 1): Decision 27
+      # (Jay Guthrie, 2026-12-31) authorizes one entry —
+      # coder work on jmanhype/recastroom-studio is auto,
+      # for the Decision 25 output test. Every other
+      # Category still defaults to observe; nothing else
+      # is admitted on any path.
+      SDLC_FLEET_ACCEPT_MODES: "jmanhype/recastroom-studio#coder=auto"
       # Per-node AMQP bus (Track E; dogfood gap G3):
       # runtime.exs honors SDLC_NODE_BUS=amqp by opting
       # every fleet node into its bus bindings — each node
