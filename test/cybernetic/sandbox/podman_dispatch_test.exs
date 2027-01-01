@@ -220,24 +220,7 @@ defmodule Cybernetic.Sandbox.PodmanDispatchTest do
         cache_reply(argv)
 
       Enum.take(argv, 3) == ["/usr/bin/podman", "image", "inspect"] ->
-        if Keyword.get(opts, :remote_image_missing) do
-          {:ok, %{exit_status: 1, output: "Error: image not known"}}
-        else
-          {:ok,
-           %{
-             exit_status: 0,
-             output:
-               :json.encode([
-                 %{
-                   "Id" => @image_id,
-                   "Digest" => "sha256:" <> String.duplicate("b", 64),
-                   "RepoTags" => ["localhost/vaos-check:1"],
-                   "RepoDigests" => [@remote_image]
-                 }
-               ])
-               |> IO.iodata_to_binary()
-           }}
-        end
+        image_inspect_reply(argv, opts)
 
       String.contains?(Enum.at(argv, 3, ""), "mkdtemp") ->
         {:ok,
@@ -425,6 +408,67 @@ defmodule Cybernetic.Sandbox.PodmanDispatchTest do
     end)
   end
 
+  # The dispatch host's image inspect. Inspecting the pinned
+  # reference is the remote-anchor binding (Decision 31): a
+  # conforming host carries the original build, so the
+  # reference resolves with the pinned digest itself.
+  # Inspecting the config Id (the binding's second step)
+  # returns the same record. The :anchor_* options model a
+  # host whose copy is missing or is a save/load copy whose
+  # manifest digest shifted (the @remote_image digest).
+  defp image_inspect_reply(argv, opts) do
+    case Enum.at(argv, 3) do
+      @pinned ->
+        cond do
+          Keyword.get(opts, :anchor_image_missing) ->
+            {:ok, %{exit_status: 1, output: "Error: image not known"}}
+
+          Keyword.get(opts, :anchor_digest_mismatch) ->
+            {:ok,
+             %{
+               exit_status: 0,
+               output:
+                 :json.encode([
+                   %{
+                     "Id" => @image_id,
+                     "Digest" => digest_part(@remote_image),
+                     "RepoTags" => ["localhost/vaos-check:1"],
+                     "RepoDigests" => [@remote_image]
+                   }
+                 ])
+                 |> IO.iodata_to_binary()
+             }}
+
+          true ->
+            {:ok, %{exit_status: 0, output: pinned_inspect_json()}}
+        end
+
+      @image_id ->
+        if Keyword.get(opts, :remote_image_missing) do
+          {:ok, %{exit_status: 1, output: "Error: image not known"}}
+        else
+          {:ok, %{exit_status: 0, output: pinned_inspect_json()}}
+        end
+
+      _other ->
+        {:ok, %{exit_status: 1, output: "Error: image not known"}}
+    end
+  end
+
+  defp pinned_inspect_json do
+    :json.encode([
+      %{
+        "Id" => @image_id,
+        "Digest" => "sha256:" <> String.duplicate("a", 64),
+        "RepoTags" => ["localhost/vaos-check:1"],
+        "RepoDigests" => [@pinned]
+      }
+    ])
+    |> IO.iodata_to_binary()
+  end
+
+  defp digest_part(ref), do: ref |> String.split("@", parts: 2) |> List.last()
+
   defp inspect_reply(opts) do
     if Keyword.get(opts, :inspect_fails_after_start) == true and
          Application.get_env(:cybernetic, :dispatch_fake_started) == true do
@@ -475,7 +519,7 @@ defmodule Cybernetic.Sandbox.PodmanDispatchTest do
       %{
         "Name" => container,
         "Image" => @image_id,
-        "ImageDigest" => "sha256:" <> String.duplicate("b", 64),
+        "ImageDigest" => "sha256:" <> String.duplicate("a", 64),
         "BoundingCaps" => :null,
         "EffectiveCaps" => :null,
         "State" => %{
@@ -521,7 +565,7 @@ defmodule Cybernetic.Sandbox.PodmanDispatchTest do
         },
         "Config" => %{
           "User" => "10000:10000",
-          "Image" => @remote_image,
+          "Image" => @pinned,
           "Entrypoint" => "/usr/local/bin/mix",
           "Cmd" => ["test"],
           "Volumes" => :null,
@@ -563,19 +607,21 @@ defmodule Cybernetic.Sandbox.PodmanDispatchTest do
              dispatch_staging: :removed
            }
 
-    assert receipt.image_digest == "sha256:" <> String.duplicate("b", 64)
-    assert receipt.limits_verified.image == @remote_image
+    assert receipt.image_digest == "sha256:" <> String.duplicate("a", 64)
+    assert receipt.limits_verified.image == @pinned
 
     assert receipt.dispatch == %{
              host: "z690",
              pinned_image: @pinned,
-             remote_image: @remote_image,
-             image_id: @image_id
+             remote_image: @pinned,
+             image_id: @image_id,
+             image_binding: :remote_anchor
            }
 
-    # Local podman saw only the pinned-image inspect; every
-    # container operation went remote.
-    assert local_calls(ctx.local_agent) == [["/usr/bin/podman", "image", "inspect", @pinned]]
+    # Local podman saw nothing: in dispatch mode the image
+    # binds on the remote host (remote anchor, Decision 31)
+    # and every container operation goes remote.
+    assert local_calls(ctx.local_agent) == []
 
     create =
       ctx.agent
@@ -585,7 +631,7 @@ defmodule Cybernetic.Sandbox.PodmanDispatchTest do
         _ -> nil
       end)
 
-    assert @remote_image in create
+    assert @pinned in create
     assert "--timeout=70" in create
     assert "--network=none" in create
     assert "--cap-drop=ALL" in create
@@ -615,6 +661,63 @@ defmodule Cybernetic.Sandbox.PodmanDispatchTest do
 
   test "remote image missing refuses before create, nothing staged remotely", ctx do
     set_remote_opts(remote_image_missing: true)
+
+    assert {:error, {:dispatch_image_missing, details}} =
+             Podman.run_check(:mix_test, ctx.snap, @limits, ctx.opts)
+
+    assert details.cleanup == %{
+             container: :not_present,
+             staging: :removed,
+             dispatch_staging: :not_present
+           }
+
+    refute Enum.any?(remote_calls(ctx.agent), fn
+             {:remote, argv} -> "create" in argv
+             _ -> false
+           end)
+  end
+
+  test "remote anchor binds with an empty local store (the workflow container's shape)", ctx do
+    # Every local podman call fails, exactly as in a control
+    # plane whose store holds nothing: the binding must not
+    # consult the local store at all.
+    Application.put_env(:cybernetic, :dispatch_fake_local_handler, fn _argv ->
+      {:ok, %{exit_status: 125, output: "Error: image not known"}}
+    end)
+
+    assert {:ok, receipt} = Podman.run_check(:mix_test, ctx.snap, @limits, ctx.opts)
+    assert receipt.dispatch.image_binding == :remote_anchor
+    assert receipt.dispatch.image_id == @image_id
+    assert local_calls(ctx.local_agent) == []
+
+    # The first remote call is the anchor inspect of the
+    # pinned reference itself.
+    assert [{:remote, ["/usr/bin/podman", "image", "inspect", @pinned]} | _] =
+             remote_calls(ctx.agent)
+  end
+
+  test "anchor digest mismatch on the dispatch host refuses before create", ctx do
+    # The host's copy is a save/load copy: its manifest
+    # digest shifted off the pin, so the anchor refuses.
+    set_remote_opts(anchor_digest_mismatch: true)
+
+    assert {:error, {:dispatch_image_unverified, details}} =
+             Podman.run_check(:mix_test, ctx.snap, @limits, ctx.opts)
+
+    assert details.cleanup == %{
+             container: :not_present,
+             staging: :removed,
+             dispatch_staging: :not_present
+           }
+
+    refute Enum.any?(remote_calls(ctx.agent), fn
+             {:remote, argv} -> "create" in argv
+             _ -> false
+           end)
+  end
+
+  test "anchor image missing on the dispatch host refuses before create", ctx do
+    set_remote_opts(anchor_image_missing: true)
 
     assert {:error, {:dispatch_image_missing, details}} =
              Podman.run_check(:mix_test, ctx.snap, @limits, ctx.opts)
@@ -732,6 +835,31 @@ defmodule Cybernetic.Sandbox.PodmanDispatchTest do
     assert "-r" in argv
     assert "-p" in argv
     assert List.last(argv) == "z690:#{@wrapper}/"
+    # The ctx dispatch leaves :ssh_path at its default, so no
+    # -S is emitted: the argv is byte-identical to the
+    # pre-Decision-34 form (scp's compiled-in default already
+    # names /usr/bin/ssh as its transport program).
+    refute "-S" in argv
+    assert Enum.take(argv, 4) == ["/usr/bin/scp", "-r", "-p", "-q"]
+  end
+
+  test "scp argv names a configured ssh_path via -S", ctx do
+    dispatch =
+      ctx.opts
+      |> Keyword.fetch!(:dispatch)
+      |> Map.put(:ssh_path, "/opt/sshbin/ssh")
+
+    {:ok, validated} = Dispatch.validate_config(dispatch)
+    argv = Dispatch.scp_argv(validated, ["/local/snapshot"], @wrapper)
+
+    assert Enum.take(argv, 5) == ["/usr/bin/scp", "-S", "/opt/sshbin/ssh", "-r", "-p"]
+    assert List.last(argv) == "z690:#{@wrapper}/"
+
+    # The -S pair is the only delta: removing it reproduces
+    # the default-ssh_path argv exactly.
+    {:ok, default} = Dispatch.validate_config(Keyword.fetch!(ctx.opts, :dispatch))
+    default_argv = Dispatch.scp_argv(default, ["/local/snapshot"], @wrapper)
+    assert argv == List.insert_at(List.insert_at(default_argv, 1, "-S"), 2, "/opt/sshbin/ssh")
   end
 
   test "ssh failure exit 255 with inspect unavailable is unverified, never ran", ctx do
