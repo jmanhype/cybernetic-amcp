@@ -11,10 +11,9 @@ Usage:
 """
 import csv
 import json
-import os
 import sys
 from pathlib import Path
-from typing import Dict, List, Any
+from typing import Dict, List
 
 
 def find_repo_root(start: Path) -> Path:
