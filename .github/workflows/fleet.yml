@@ -296,7 +296,6 @@ jobs:
           echo "FLEET_SSHBIN=$RUNNER_TEMP/fleet-sshbin" >> "$GITHUB_ENV"
           mkdir -p $RUNNER_TEMP/fleet-sandbox/base $RUNNER_TEMP/fleet-sandbox/staging \
             $RUNNER_TEMP/fleet-ssh $RUNNER_TEMP/fleet-sshbin/lib
-          sudo chown -R 1000:1000 $RUNNER_TEMP/fleet-sandbox
           # SSH material: a dedicated key for the sandbox
           # dispatch identity (muse_agent on the jump host
           # and on the Podman host), supplied as secrets.
@@ -630,6 +629,7 @@ jobs:
             }
           }
           SANDBOX_JSON_EOF
+          sudo chown -R 1000:1000 $RUNNER_TEMP/fleet-sandbox
 
       - name: Install the Craft Anything CLI (the coder's study tool)
         if: env.RUN_KIND != 'event'
