@@ -81,6 +81,10 @@ on:
         description: "Control op: 'stop:<ref>' or 'lift:<ref>' (empty = none)"
         required: false
         default: ""
+      arm_sandbox:
+        description: "Output test (Decision 25): arm the gate sandbox (Podman dispatch) for this run's passes"
+        required: false
+        default: "false"
   issues:
     types: [opened, edited, reopened]
   pull_request:
@@ -230,6 +234,14 @@ jobs:
             echo "RUN_KIND=pass" >> "$GITHUB_ENV"
           fi
 
+      - name: Note the sandbox arming (output test, Decision 25)
+        # Arming exists only on a manual dispatch that asks
+        # for it. Schedule and event runs never set the flag,
+        # so every sandbox step below stays skipped and the
+        # boot is byte-for-byte the standing one.
+        if: inputs.arm_sandbox == 'true'
+        run: echo "ARM_SANDBOX=true" >> "$GITHUB_ENV"
+
       - name: Stage the event trigger (proactivity)
         if: github.event_name == 'issues' || github.event_name == 'pull_request'
         env:
@@ -254,6 +266,370 @@ jobs:
       # Anonymous pull is the simpler, working route.
       - name: Pull the shipped image
         run: docker pull $FLEET_IMAGE
+
+      - name: Join the tailnet for sandbox dispatch (output test)
+        # The Podman host for gate dispatch (Z690) sits on
+        # the home LAN behind the Mac mini; the runner joins
+        # the tailnet ephemerally to reach it. The auth key
+        # is a secret Jay creates for this test; without it
+        # this step fails and the armed run stops here.
+        if: env.ARM_SANDBOX == 'true' && env.RUN_KIND != 'event'
+        uses: tailscale/github-action@6cae46e2d796f265265cfcf628b72a32b4d7cade # v3
+        with:
+          authkey: ${{ secrets.FLEET_SANDBOX_TS_AUTHKEY }}
+
+      - name: Stage the gate sandbox (output test, Decision 25)
+        if: env.ARM_SANDBOX == 'true' && env.RUN_KIND != 'event'
+        env:
+          SANDBOX_SSH_KEY: ${{ secrets.FLEET_SANDBOX_SSH_KEY }}
+          SANDBOX_KNOWN_HOSTS: ${{ secrets.FLEET_SANDBOX_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          # Fail loud, never degrade silently: an armed run
+          # without its secrets is a stopped run, not a
+          # sandbox-less one (runtime.exs raises on a
+          # half-configured sandbox for the same reason).
+          test -n "$SANDBOX_SSH_KEY"
+          test -n "$SANDBOX_KNOWN_HOSTS"
+          echo "FLEET_SANDBOX=$RUNNER_TEMP/fleet-sandbox" >> "$GITHUB_ENV"
+          echo "FLEET_SSH=$RUNNER_TEMP/fleet-ssh" >> "$GITHUB_ENV"
+          echo "FLEET_SSHBIN=$RUNNER_TEMP/fleet-sshbin" >> "$GITHUB_ENV"
+          mkdir -p $RUNNER_TEMP/fleet-sandbox/base $RUNNER_TEMP/fleet-sandbox/staging \
+            $RUNNER_TEMP/fleet-ssh $RUNNER_TEMP/fleet-sshbin/lib
+          sudo chown -R 1000:1000 $RUNNER_TEMP/fleet-sandbox
+          # SSH material: a dedicated key for the sandbox
+          # dispatch identity (muse_agent on the jump host
+          # and on the Podman host), supplied as secrets.
+          # The private key is never printed; it is mounted
+          # read-only into the container.
+          printf '%s\n' "$SANDBOX_SSH_KEY" > $RUNNER_TEMP/fleet-ssh/id_ed25519
+          printf '%s\n' "$SANDBOX_KNOWN_HOSTS" > $RUNNER_TEMP/fleet-ssh/known_hosts
+          chmod 600 $RUNNER_TEMP/fleet-ssh/id_ed25519
+          chmod 644 $RUNNER_TEMP/fleet-ssh/known_hosts
+          cat > $RUNNER_TEMP/fleet-ssh/config <<'SSH_CONFIG_EOF'
+          Host macmini
+            HostName 100.94.237.121
+            User muse_agent
+            IdentityFile /fleet/ssh/id_ed25519
+            UserKnownHostsFile /fleet/ssh/known_hosts
+            StrictHostKeyChecking yes
+            BatchMode yes
+          Host z690
+            HostName 192.168.1.67
+            User muse_agent
+            ProxyJump macmini
+            IdentityFile /fleet/ssh/id_ed25519
+            UserKnownHostsFile /fleet/ssh/known_hosts
+            StrictHostKeyChecking yes
+            BatchMode yes
+          SSH_CONFIG_EOF
+          # ssh/scp for the dispatch adapter: the fleet image
+          # ships neither binary, so stage the runner's own
+          # with their loader and libraries (the Craft install
+          # step's glibc-shim pattern) and hand the adapter
+          # the wrapper scripts as its ssh_path / scp_path.
+          cp -L /lib64/ld-linux-x86-64.so.2 $RUNNER_TEMP/fleet-sshbin/
+          for tool in ssh scp; do
+            cp -L /usr/bin/$tool $RUNNER_TEMP/fleet-sshbin/$tool.bin
+            ldd /usr/bin/$tool | grep -o '/[^ ]*' | while read -r lib; do
+              cp -L "$lib" $RUNNER_TEMP/fleet-sshbin/lib/ 2>/dev/null || true
+            done
+            printf '%s\n' '#!/bin/sh' \
+              "exec /opt/sshbin/ld-linux-x86-64.so.2 --library-path /opt/sshbin/lib /opt/sshbin/$tool.bin \"\$@\"" \
+              > $RUNNER_TEMP/fleet-sshbin/$tool
+            chmod +x $RUNNER_TEMP/fleet-sshbin/$tool
+          done
+          # The sandbox configuration itself: generated from
+          # the local fleet's proven operator config — same
+          # check image digest, same 25 command-to-check
+          # mappings, same Podman check argv, same dispatch
+          # target and remote base. Only the paths that are
+          # this container's own differ: the local staging
+          # bases and the mounted SSH material above.
+          cat > $RUNNER_TEMP/fleet-sandbox/sandbox.json <<'SANDBOX_JSON_EOF'
+          {
+            "adapter": "podman",
+            "command_checks": {
+              "python3 -m venv .venv": "recastroom_venv",
+              ".venv/bin/python -m pip install --no-cache-dir -r requirements.txt": "recastroom_requirements",
+              ".venv/bin/python -m pip install --no-cache-dir -e .": "recastroom_project",
+              ".venv/bin/python -m pip install --no-cache-dir -e \".[dev]\"": "recastroom_dev_extras",
+              ".venv/bin/python -c \"import pytest\"": "recastroom_probe_pytest",
+              ".venv/bin/python -c \"import playwright\"": "recastroom_probe_playwright",
+              "python -m pytest tests/test_m3_completion_gate.py tests/test_m3_studio_e2e.py -q": "recastroom_m3_pytest",
+              "python -m pytest tests/test_m3_completion_gate.py -q": "recastroom_m3_gate_pytest",
+              "python -m pytest tests/test_m3_queue.py -q": "recastroom_m3_queue_pytest",
+              "python -m pytest tests/test_m3_gallery.py -q": "recastroom_m3_gallery_pytest",
+              "python -m pytest tests/test_m3_queue.py tests/test_m3_gallery.py tests/test_m4_api_contracts.py -q": "recastroom_guard_union_pytest",
+              "python -m pytest tests/test_m1_challenger_ui.py tests/test_m4_examples.py -q": "recastroom_m1_m4_pytest",
+              "python -m pytest tests/test_m3_recipe_manifest.py -q": "recastroom_m3_recipe_manifest_pytest",
+              "python -m pytest tests/test_m4_webhooks.py -q": "recastroom_m4_webhooks_pytest",
+              "python -m pytest tests/test_m2_joint_graph.py -q": "recastroom_m2_joint_graph_pytest",
+              "python -m pytest tests/test_m1_attempt_protocol.py -q": "recastroom_m1_attempt_protocol_pytest",
+              "python -m pytest tests/test_m4_api_contracts.py -q": "recastroom_m4_api_contracts_pytest",
+              "python -m pytest tests/test_backend_readiness.py -q": "recastroom_backend_readiness_pytest",
+              "python -m pytest tests/test_app.py -q": "recastroom_app_pytest",
+              "python -m pytest tests/test_comfy_sdk_runner.py -q": "recastroom_comfy_sdk_runner_pytest",
+              "python -m pytest tests/test_m2_joint_runner.py -q": "recastroom_m2_joint_runner_pytest",
+              "python -m pytest tests/test_m4_cli.py -q": "recastroom_m4_cli_pytest",
+              "python -m pytest tests/test_sa_m3_effect_recipe_import.py -q": "recastroom_sa_m3_effect_recipe_import_pytest",
+              "python -m pytest tests/test_m3_recipe_packages.py -q": "recastroom_m3_recipe_packages_pytest",
+              "python -m pytest tests/test_guard_convergence.py -q": "recastroom_guard_convergence_pytest"
+            },
+            "command_limits": {
+              "timeout_ms": 300000,
+              "max_memory_bytes": 2147483648,
+              "max_cpu_ms": 300000,
+              "max_output_bytes": 1048576
+            },
+            "podman": {
+              "mode": "owner_beta",
+              "image": "localhost/vaos-recastroom-checks@sha256:e780bc352bf4f47a73873cca943064cc73a7027e25d0040ea1262283c4ad2585",
+              "seccomp_profile": "/usr/local/lib/vaos-sandbox/seccomp.json",
+              "snapshot_helper_path": "/usr/local/lib/vaos-sandbox/snapshot_helper.py",
+              "allowed_base": "/fleet/sandbox/base",
+              "tmpfs_bytes": 536870912,
+              "max_snapshot_bytes": 1073741824,
+              "max_snapshot_entries": 20000,
+              "snapshot_prepare_timeout_ms": 600000,
+              "client_timeout_ms": 60000,
+              "pids_limit": 256,
+              "checks": {
+                "recastroom_venv": [
+                  "/usr/local/bin/python3",
+                  "-m",
+                  "venv",
+                  "--system-site-packages",
+                  "/tmp/.venv"
+                ],
+                "recastroom_requirements": [
+                  "/usr/local/bin/python3",
+                  "-m",
+                  "pip",
+                  "install",
+                  "--no-cache-dir",
+                  "--no-index",
+                  "--find-links",
+                  "/opt/wheels",
+                  "-r",
+                  "requirements.txt"
+                ],
+                "recastroom_project": [
+                  "/usr/local/bin/python3",
+                  "-c",
+                  "import shutil, subprocess, sys\nshutil.copytree('/workspace/src','/tmp/build/src')\nfor f in ('pyproject.toml','README.md'):\n    shutil.copy('/workspace/'+f,'/tmp/build/'+f)\nraise SystemExit(subprocess.call([sys.executable,'-m','pip','install','--no-cache-dir','--no-index','--find-links','/opt/wheels','--no-build-isolation','--target','/tmp/site','/tmp/build']))\n"
+                ],
+                "recastroom_dev_extras": [
+                  "/usr/local/bin/python3",
+                  "-m",
+                  "pip",
+                  "install",
+                  "--no-cache-dir",
+                  "--no-index",
+                  "--find-links",
+                  "/opt/wheels",
+                  "pytest>=8",
+                  "playwright>=1.50"
+                ],
+                "recastroom_probe_pytest": [
+                  "/usr/local/bin/python3",
+                  "-c",
+                  "import pytest"
+                ],
+                "recastroom_probe_playwright": [
+                  "/usr/local/bin/python3",
+                  "-c",
+                  "import playwright"
+                ],
+                "recastroom_m3_pytest": [
+                  "/usr/local/bin/python3",
+                  "-m",
+                  "pytest",
+                  "tests/test_m3_completion_gate.py",
+                  "tests/test_m3_studio_e2e.py",
+                  "-q",
+                  "-p",
+                  "no:cacheprovider"
+                ],
+                "recastroom_m3_gate_pytest": [
+                  "/usr/local/bin/python3",
+                  "-m",
+                  "pytest",
+                  "tests/test_m3_completion_gate.py",
+                  "-q",
+                  "-p",
+                  "no:cacheprovider"
+                ],
+                "recastroom_m3_queue_pytest": [
+                  "/usr/local/bin/python3",
+                  "-m",
+                  "pytest",
+                  "tests/test_m3_queue.py",
+                  "-q",
+                  "-p",
+                  "no:cacheprovider"
+                ],
+                "recastroom_m3_gallery_pytest": [
+                  "/usr/local/bin/python3",
+                  "-m",
+                  "pytest",
+                  "tests/test_m3_gallery.py",
+                  "-q",
+                  "-p",
+                  "no:cacheprovider"
+                ],
+                "recastroom_guard_union_pytest": [
+                  "/usr/local/bin/python3",
+                  "-m",
+                  "pytest",
+                  "tests/test_m3_queue.py",
+                  "tests/test_m3_gallery.py",
+                  "tests/test_m4_api_contracts.py",
+                  "-q",
+                  "-p",
+                  "no:cacheprovider"
+                ],
+                "recastroom_guard_convergence_pytest": [
+                  "/usr/local/bin/python3",
+                  "-m",
+                  "pytest",
+                  "tests/test_guard_convergence.py",
+                  "-q",
+                  "-p",
+                  "no:cacheprovider"
+                ],
+                "recastroom_m3_recipe_manifest_pytest": [
+                  "/usr/local/bin/python3",
+                  "-m",
+                  "pytest",
+                  "tests/test_m3_recipe_manifest.py",
+                  "-q",
+                  "-p",
+                  "no:cacheprovider"
+                ],
+                "recastroom_m4_webhooks_pytest": [
+                  "/usr/local/bin/python3",
+                  "-m",
+                  "pytest",
+                  "tests/test_m4_webhooks.py",
+                  "-q",
+                  "-p",
+                  "no:cacheprovider"
+                ],
+                "recastroom_m2_joint_graph_pytest": [
+                  "/usr/local/bin/python3",
+                  "-m",
+                  "pytest",
+                  "tests/test_m2_joint_graph.py",
+                  "-q",
+                  "-p",
+                  "no:cacheprovider"
+                ],
+                "recastroom_m1_attempt_protocol_pytest": [
+                  "/usr/local/bin/python3",
+                  "-m",
+                  "pytest",
+                  "tests/test_m1_attempt_protocol.py",
+                  "-q",
+                  "-p",
+                  "no:cacheprovider"
+                ],
+                "recastroom_m1_m4_pytest": [
+                  "/usr/local/bin/python3",
+                  "-c",
+                  "import os, shutil, subprocess, sys\nos.environ.setdefault('RECASTROOM_DATA_DIR', '/tmp/recastroom-data')\nos.environ.setdefault('RECASTROOM_BACKEND', 'dry_run')\nsrc, dst = '/workspace', '/tmp/ws'\nif os.path.exists(dst):\n    shutil.rmtree(dst)\nshutil.copytree(src, dst, ignore=shutil.ignore_patterns('.git', '__pycache__', '.venv', 'work', 'readme-evidence.json', '.pytest_cache'))\nos.makedirs(dst + '/media', exist_ok=True)\nsubprocess.check_call([sys.executable, '-m', 'venv', '--system-site-packages', dst + '/.venv'])\nvenv_py = dst + '/.venv/bin/python'\nsubprocess.check_call([venv_py, '-m', 'pip', 'install', '--no-cache-dir', '--no-index', '--find-links', '/opt/wheels', '--no-build-isolation', '-e', dst])\nos.chdir(dst)\nraise SystemExit(subprocess.call([venv_py, '-m', 'pytest', 'tests/test_m1_challenger_ui.py', 'tests/test_m4_examples.py', '-q', '-p', 'no:cacheprovider', '--basetemp=/tmp/pt']))\n"
+                ],
+                "recastroom_m4_api_contracts_pytest": [
+                  "/usr/local/bin/python3",
+                  "-m",
+                  "pytest",
+                  "tests/test_m4_api_contracts.py",
+                  "-q",
+                  "-p",
+                  "no:cacheprovider"
+                ],
+                "recastroom_backend_readiness_pytest": [
+                  "/usr/local/bin/python3",
+                  "-m",
+                  "pytest",
+                  "tests/test_backend_readiness.py",
+                  "-q",
+                  "-p",
+                  "no:cacheprovider"
+                ],
+                "recastroom_app_pytest": [
+                  "/usr/local/bin/python3",
+                  "-m",
+                  "pytest",
+                  "tests/test_app.py",
+                  "-q",
+                  "-p",
+                  "no:cacheprovider"
+                ],
+                "recastroom_comfy_sdk_runner_pytest": [
+                  "/usr/local/bin/python3",
+                  "-m",
+                  "pytest",
+                  "tests/test_comfy_sdk_runner.py",
+                  "-q",
+                  "-p",
+                  "no:cacheprovider"
+                ],
+                "recastroom_m2_joint_runner_pytest": [
+                  "/usr/local/bin/python3",
+                  "-m",
+                  "pytest",
+                  "tests/test_m2_joint_runner.py",
+                  "-q",
+                  "-p",
+                  "no:cacheprovider"
+                ],
+                "recastroom_m4_cli_pytest": [
+                  "/usr/local/bin/python3",
+                  "-m",
+                  "pytest",
+                  "tests/test_m4_cli.py",
+                  "-q",
+                  "-p",
+                  "no:cacheprovider"
+                ],
+                "recastroom_sa_m3_effect_recipe_import_pytest": [
+                  "/usr/local/bin/python3",
+                  "-m",
+                  "pytest",
+                  "tests/test_sa_m3_effect_recipe_import.py",
+                  "-q",
+                  "-p",
+                  "no:cacheprovider"
+                ],
+                "recastroom_m3_recipe_packages_pytest": [
+                  "/usr/local/bin/python3",
+                  "-m",
+                  "pytest",
+                  "tests/test_m3_recipe_packages.py",
+                  "-q",
+                  "-p",
+                  "no:cacheprovider"
+                ]
+              },
+              "dispatch": {
+                "host": "z690",
+                "ssh_config": "/fleet/ssh/config",
+                "known_hosts": "/fleet/ssh/known_hosts",
+                "remote_base": "/home/muse_agent/.vaos-sandbox-dispatch",
+                "remote_operator_uid": 1001,
+                "remote_operator_gid": 1001,
+                "snapshot_cache": true,
+                "snapshot_cache_max_entries": 4,
+                "snapshot_cache_max_bytes": 2147483648,
+                "snapshot_cache_ttl_seconds": 86400,
+                "ssh_path": "/opt/sshbin/ssh",
+                "scp_path": "/opt/sshbin/scp"
+              },
+              "staging_base": "/fleet/sandbox/staging"
+            }
+          }
+          SANDBOX_JSON_EOF
 
       - name: Install the Craft Anything CLI (the coder's study tool)
         if: env.RUN_KIND != 'event'
@@ -416,8 +792,13 @@ jobs:
             # because no work is admitted to need them.
             interval="86400000"
           fi
+          sandbox_args=""
+          if [ "${ARM_SANDBOX:-}" = "true" ] && [ "$RUN_KIND" != "event" ]; then
+            sandbox_args="-v $FLEET_SANDBOX:/fleet/sandbox -v $FLEET_SSH:/fleet/ssh:ro -v $FLEET_SSHBIN:/opt/sshbin:ro -e VAOS_FLEET_SANDBOX_CONFIG_FILE=/fleet/sandbox/sandbox.json"
+          fi
           docker run -d --name cybernetic-fleet --network host \
             $mounts \
+            $sandbox_args \
             -e CRAFT_ANYTHING_CLI \
             -e RELEASE_DISTRIBUTION=none \
             -e DATABASE_URL -e AMQP_URL -e REDIS_URL \
