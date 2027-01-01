@@ -1757,7 +1757,8 @@ defmodule Cybernetic.VSM.Recursive.ChildVSM do
          name: Recursive.via(child_id, :s5),
          child_id: child_id,
          grant: grant,
-         belief_namespace: belief_namespace_for(config)},
+         belief_namespace: belief_namespace_for(config),
+         operator_budgets: operator_budgets_for(config)},
 
         # Embedded S3 — Control. Measures the child's own
         # subtree (rooted here — self() is the ChildVSM pid),
@@ -1791,6 +1792,18 @@ defmodule Cybernetic.VSM.Recursive.ChildVSM do
   defp belief_namespace_for(%Cybernetic.VSM.Node.Config{} = config) do
     Cybernetic.VSM.Node.Beliefs.namespace(config)
   end
+
+  # The operator's explicit per-node budgets (the Config's own
+  # s3_budgets, set in runtime config by the level above). At
+  # ChildS5's restore these may RAISE a recorded bound key —
+  # never narrow it — so an operator raise (Decision 28) takes
+  # effect at founding instead of being silently discarded
+  # under a stale recorded envelope. Legacy children (no
+  # Config) get %{}: their restore is unchanged, bit-for-bit.
+  defp operator_budgets_for(%Cybernetic.VSM.Node.Config{} = config),
+    do: config.s3_budgets
+
+  defp operator_budgets_for(_config), do: %{}
 
   # The node organs (foundation step 2): present only when the
   # child was spawned from a %Cybernetic.VSM.Node.Config{} —
@@ -3059,7 +3072,13 @@ defmodule Cybernetic.VSM.Recursive.ChildS5 do
            child_id: child_id,
            purpose: grant.purpose,
            policies: Map.get(grant, :policies) || [],
-           envelope: restore_envelope(child_id, founding, namespace),
+           envelope:
+             restore_envelope(
+               child_id,
+               founding,
+               namespace,
+               Keyword.get(opts, :operator_budgets, %{})
+             ),
            cohesion_ceiling: cohesion_ceiling_for(grant),
            cohesion_kinds: Map.get(grant, :cohesion_kinds),
            belief_namespace: namespace,
@@ -3083,7 +3102,16 @@ defmodule Cybernetic.VSM.Recursive.ChildS5 do
   # exception is the ratchet floor: a recorded `rate_limit`
   # below it is raised to it (never past it), on the record
   # (`:envelope_bound_raised_to_floor`) — a raise of the
-  # safety bound, not a widening of any grant. A record that
+  # safety bound, not a widening of any grant. A second
+  # sanctioned deviation is the founding-side heal
+  # (Decision 29): a bound key the level above set
+  # explicitly on the node's spec (Config.s3_budgets)
+  # above the recorded envelope is raised to the
+  # operator's value, on the record
+  # (`:envelope_bound_raised_to_founding`) — the
+  # operator's own founding terms, never the unit's
+  # self-widening. The heal is scoped to the keys in
+  # @operator_raise_keys (memory_mb today). A record that
   # fails validation, cannot be read, or is absent starts
   # the unit at its founding envelope and says so in the
   # audit record (`:envelope_restore_failed`); a silent
@@ -3091,13 +3119,17 @@ defmodule Cybernetic.VSM.Recursive.ChildS5 do
   # (no namespace) skip this entirely: the founding
   # envelope is all they ever run under, bit-for-bit as
   # before step 5.
-  defp restore_envelope(_child_id, founding, nil), do: founding
+  defp restore_envelope(_child_id, founding, nil, _operator_budgets),
+    do: founding
 
-  defp restore_envelope(child_id, founding, namespace) do
+  defp restore_envelope(child_id, founding, namespace, operator_budgets) do
     case Beliefs.read_ns(namespace, @envelope_belief_key) do
       {:ok, recorded} ->
         if valid_recorded_envelope?(recorded) do
-          healed = raise_rate_limit_to_floor(child_id, recorded)
+          healed =
+            child_id
+            |> raise_rate_limit_to_floor(recorded)
+            |> raise_to_operator_budgets(child_id, operator_budgets)
 
           Log.record(:envelope_restored, %{
             child_id: child_id,
@@ -3146,6 +3178,63 @@ defmodule Cybernetic.VSM.Recursive.ChildS5 do
       recorded
     end
   end
+
+  # The keys the founding-side heal may raise. Decision 28
+  # is a memory ruling, and memory_mb is the one bound no
+  # adoption path governs: the recorded memory_mb is the
+  # inherited founding value, never an adopted narrowing.
+  # workers and rate_limit are adoption-governed — the
+  # ratchet, the floor, and the Dec-7 incident all live
+  # there — and their recorded narrowings are exactly
+  # what exact restore protects (the floor and continuity
+  # suites pin this). Extending this list takes a ruling
+  # naming the key.
+  @operator_raise_keys [:memory_mb]
+
+  # The founding-side heal (Decision 29): a bound key the
+  # operator set explicitly on this node's spec
+  # (Config.s3_budgets) above the recorded envelope is
+  # raised to the operator's value at restore and recorded
+  # under its own event, ahead of the :envelope_restored
+  # record that carries the envelope actually in force —
+  # the same shape as the ratchet-floor heal. Keys the
+  # operator did not set, keys outside
+  # @operator_raise_keys, and any key whose recorded value
+  # already meets the operator's, restore exactly as
+  # recorded: this heal never narrows the record, and the
+  # stored record itself is not rewritten (adoptions
+  # remain the envelope's only writes). Only the level
+  # above's explicit founding budgets raise the record —
+  # the step-5 kill criterion stands for self-widening.
+  defp raise_to_operator_budgets(recorded, child_id, operator_budgets)
+       when is_map(operator_budgets) do
+    Enum.reduce(@operator_raise_keys, recorded, fn key, envelope ->
+      case Map.get(operator_budgets, key) do
+        value when is_integer(value) ->
+          current = Map.get(envelope, key)
+
+          if is_integer(current) and value > current do
+            Log.record(:envelope_bound_raised_to_founding, %{
+              child_id: child_id,
+              field: key,
+              from: current,
+              to: value,
+              source: :operator_budgets
+            })
+
+            Map.put(envelope, key, value)
+          else
+            envelope
+          end
+
+        _other ->
+          envelope
+      end
+    end)
+  end
+
+  defp raise_to_operator_budgets(recorded, _child_id, _operator_budgets),
+    do: recorded
 
   # A recorded envelope is restorable only in the exact
   # shape an adoption could have produced: the three
