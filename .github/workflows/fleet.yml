@@ -807,7 +807,22 @@ jobs:
           fi
           sandbox_args=""
           if [ "${ARM_SANDBOX:-}" = "true" ] && [ "$RUN_KIND" != "event" ]; then
-            sandbox_args="-v $FLEET_SANDBOX:/fleet/sandbox -v $FLEET_SSH:/fleet/ssh:ro -v $FLEET_SSHBIN:/opt/sshbin:ro -e VAOS_FLEET_SANDBOX_CONFIG_FILE=/fleet/sandbox/sandbox.json"
+            # The gates work in throwaway copies rooted at
+            # the app's tmp dir (Gates.isolated_copy/1 builds
+            # them under System.tmp_dir!()), and RepoSetup's
+            # commands run in those copies through the
+            # sandbox — whose adapter only snapshots sources
+            # under its allowed_base. The local fleet runs
+            # with TMPDIR == its allowed base for exactly
+            # this reason; the workflow container set no
+            # TMPDIR, so its copies landed in /tmp, outside
+            # the base, and every setup died at
+            # snapshot_not_under_allowed_base (era 6). Point
+            # the container's tmp dir at the sandbox base so
+            # the copies land inside it (Decision 35). The
+            # boundary does not move: allowed_base and the
+            # adapter's validation are untouched.
+            sandbox_args="-v $FLEET_SANDBOX:/fleet/sandbox -v $FLEET_SSH:/fleet/ssh:ro -v $FLEET_SSHBIN:/opt/sshbin:ro -e VAOS_FLEET_SANDBOX_CONFIG_FILE=/fleet/sandbox/sandbox.json -e TMPDIR=/fleet/sandbox/base"
           fi
           docker run -d --name cybernetic-fleet --network host \
             $mounts \
