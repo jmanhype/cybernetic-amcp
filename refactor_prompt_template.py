@@ -1,5 +1,4 @@
 import requests
-import json
 
 with open("lib/cybernetic/vsm/system4/llm/pipeline/steps/prompt_template.ex", "r") as f:
     code = f.read()
