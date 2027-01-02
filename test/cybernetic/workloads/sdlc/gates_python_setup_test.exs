@@ -65,7 +65,8 @@ defmodule Cybernetic.Workloads.SDLC.GatesPythonSetupTest do
   # A runner that simulates the Python toolchain for
   # setup commands (creating a working .venv marker in
   # the copy) and executes everything else — including
-  # the env-prefixed gate commands — under a real shell.
+  # the gate commands, which arrive as their own
+  # strings — under a real shell.
   defp sim_runner(opts \\ []) do
     fn command, cwd ->
       send(self(), {:ran, command, cwd})
@@ -143,7 +144,12 @@ defmodule Cybernetic.Workloads.SDLC.GatesPythonSetupTest do
 
     commands = ran_commands()
     assert Enum.any?(commands, &String.contains?(&1, "python3 -m venv"))
-    assert Enum.any?(commands, &String.contains?(&1, "export PATH="))
+    # Gate commands reach the runner as the mandate's
+    # own strings — no env prefix is prepended (the
+    # prefix made every wrapped command unmappable
+    # under the sandbox allowlist; see RepoSetup).
+    refute Enum.any?(commands, &String.contains?(&1, "export PATH="))
+    assert "grep -q fixed answer.txt" in commands
   end
 
   test "a setup failure fails the command gates as setup_failed, never as a test verdict", ctx do

@@ -3,8 +3,10 @@ defmodule Cybernetic.Workloads.SDLC.Gates.RepoSetupTest do
   Container-capability build (2026-12-06): the gate
   stack's per-copy Python preparation. A Python copy
   gets a `.venv` and its documented installs through
-  the runner seam, commands against it resolve to the
-  venv, a failed step is a setup failure (never a test
+  the runner seam, commands against it reach the
+  runner as their own strings (the seam's allowlist
+  keys — the runner resolves the venv at execution),
+  a failed step is a setup failure (never a test
   verdict), and a non-Python copy is returned
   byte-for-byte untouched.
   """
@@ -154,18 +156,22 @@ defmodule Cybernetic.Workloads.SDLC.Gates.RepoSetupTest do
     refute Enum.any?(commands, &String.contains?(&1, "docs"))
   end
 
-  test "commands against the prepared copy resolve to its venv; others pass through", ctx do
+  test "commands against the prepared copy reach the runner as their own strings", ctx do
     File.write!(Path.join(ctx.dir, "pyproject.toml"), @pyproject)
     runner = sim_runner(pytest: :present)
 
     assert {:ok, wrapped, _record} = RepoSetup.prepare(ctx.dir, runner)
     _ = ran_commands()
 
+    # The wrapped runner emits the mandate's own string,
+    # byte for byte: no env prefix, no copy path. Behind
+    # the seam the string is an exact-match allowlist
+    # key, so any per-copy text in it would make the
+    # command unmappable (see wrap_runner/3).
     assert {raw, 0} = wrapped.("python -m pytest tests/ -q", ctx.dir)
-    assert raw =~ "export PATH="
-    assert raw =~ Path.join(ctx.dir, ".venv/bin")
-    assert raw =~ "export VIRTUAL_ENV="
-    assert String.ends_with?(raw, "python -m pytest tests/ -q")
+    assert raw == "python -m pytest tests/ -q"
+    refute raw =~ "export"
+    refute String.contains?(raw, ctx.dir)
 
     other = Path.join(ctx.dir, "elsewhere")
     assert {raw_other, 0} = wrapped.("python -m pytest tests/ -q", other)
@@ -235,9 +241,12 @@ defmodule Cybernetic.Workloads.SDLC.Gates.RepoSetupTest do
     chrome_link = Path.join(ctx.dir, ".playwright-browsers/chromium-1148/chrome-linux/chrome")
     assert File.read_link(chrome_link) == {:ok, "/usr/bin/chromium"}
 
+    # The wrapped runner emits the mandate's own string:
+    # the browser registration rides the copy itself
+    # (the symlinks asserted above), not the command
+    # string.
     assert {raw, 0} = wrapped.("python -m pytest -q", ctx.dir)
-    assert raw =~ "PLAYWRIGHT_NODEJS_PATH=\"#{node}\""
-    assert raw =~ "PLAYWRIGHT_BROWSERS_PATH="
+    assert raw == "python -m pytest -q"
   end
 
   test "sdist layout (no bundled driver node): the node path is created", ctx do
