@@ -77,8 +77,7 @@ defmodule Cybernetic.Workloads.SDLC.Gates.WrappedCommandAllowlistTest do
     "python -m pytest tests/test_app.py -q" => "recastroom_app_pytest",
     "python -m pytest tests/test_backend_readiness.py -q" =>
       "recastroom_backend_readiness_pytest",
-    "python -m pytest tests/test_comfy_sdk_runner.py -q" =>
-      "recastroom_comfy_sdk_runner_pytest",
+    "python -m pytest tests/test_comfy_sdk_runner.py -q" => "recastroom_comfy_sdk_runner_pytest",
     "python -m pytest tests/test_guard_convergence.py -q" =>
       "recastroom_guard_convergence_pytest",
     "python -m pytest tests/test_m1_attempt_protocol.py -q" =>
