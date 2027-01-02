@@ -41,12 +41,24 @@ defmodule Cybernetic.Workloads.SDLC.Gates.RepoSetup do
      step runs through the runner and is recorded with
      its exit code and an output tail.
   3. **Resolution** — the returned runner wraps the
-     given one for this copy only: commands run with
-     the copy's `.venv/bin` first on PATH and
-     `VIRTUAL_ENV` set, so the mandate's `python …`
+     given one for this copy only, and hands the
+     mandate's commands to it as their own strings,
+     unchanged. Behind this seam the production bridge
+     (`SandboxRunner`) treats a command string as an
+     exact-match allowlist key, never as an executed
+     line: the sandbox resolves the executed argv and
+     environment — the prepared copy's `.venv` first
+     among them — from the check name the key maps to,
+     so the venv resolution this step exists to
+     provide is carried by the runner's check
+     definitions, and the mandate's `python …`
      commands resolve to the venv interpreter — the
      repo's documented flow, which is what the target's
-     own tests assert against.
+     own tests assert against. (Embedding the copy's
+     path in the string, the earlier `export`-prefix
+     construction, made every wrapped command a
+     different key for every copy and therefore
+     unmappable by construction; see `wrap_runner/3`.)
   4. **Browser** — when the venv carries Playwright,
      the system Chromium and Node the fleet image
      provides are registered with it (the Playwright
@@ -107,8 +119,10 @@ defmodule Cybernetic.Workloads.SDLC.Gates.RepoSetup do
   Returns `{:ok, runner, record}` — for a non-Python
   copy the runner is the one given, unwrapped, and the
   record is `%{status: :not_applicable}`; for a Python
-  copy the runner is wrapped so commands against this
-  copy resolve `python` to its new `.venv`. Returns
+  copy the runner is wrapped for this copy — it hands
+  commands on as their own strings, so they stay the
+  exact keys the runner's allowlist maps (see
+  `wrap_runner/3`). Returns
   `{:error, record}` when a setup step fails: the
   record names the failed step and carries every
   step's exit code and output tail.
@@ -263,8 +277,8 @@ defmodule Cybernetic.Workloads.SDLC.Gates.RepoSetup do
   # the system Node, and the system Chromium is
   # registered under the browser revisions the installed
   # Playwright expects, in a browsers dir inside the
-  # copy (PLAYWRIGHT_BROWSERS_PATH rides the wrapped
-  # runner's env). Everything found or missing is
+  # copy, which rides the snapshot the checks run
+  # against. Everything found or missing is
   # recorded; a missing browser degrades the record,
   # never the setup — pytest still runs, and a fixture
   # that needs the browser fails in the open, in the
@@ -417,41 +431,40 @@ defmodule Cybernetic.Workloads.SDLC.Gates.RepoSetup do
 
   # --- The wrapped runner -----------------------------
   #
-  # Commands against the prepared copy run under an
-  # `export` prefix: the venv leads PATH (so `python`
-  # is the venv's), VIRTUAL_ENV names it, the browsers
-  # dir is the one registration wrote into the copy,
-  # and Playwright is told to use the system Node and
-  # to skip its glibc host-requirements validation.
-  # The recorded gate command stays the mandate's own
-  # string — the prefix is environment, not command.
+  # The wrapped runner hands the given runner the
+  # mandate's own command strings, unchanged — for this
+  # copy and for any other working directory alike.
+  #
+  # It once rewrote them: an `export` prefix naming the
+  # copy's `.venv`, its browsers dir, and the Playwright
+  # host-requirements skip, prepended so a shell would
+  # run the command under the copy's environment. That
+  # construction predates the sandbox bridge. Behind
+  # this seam the production runner is `SandboxRunner`,
+  # for which a command string is never executed — it
+  # is an exact-match key into the operator allowlist
+  # (`:sandbox_command_checks`), and the sandbox
+  # adapter resolves the executed argv and environment
+  # from the check name the key maps to. A prefix
+  # embedding the copy's path made the key a different
+  # string for every copy (`s1_gates_<random>`), so no
+  # wrapped command could ever match an allowlist entry
+  # and every command gate was refused `not_executed`
+  # while the bare setup commands ran (fleet era 7:
+  # issue-20's deciding regression gate). No prefixed
+  # form can match — the allowlist's keys are the bare
+  # strings — so the environment lives on the runner's
+  # side of the seam, in the check definition that
+  # carries the venv the command runs under, and the
+  # string emitted here stays the mandate's own:
+  # byte-identical for every copy, and exactly the key
+  # the allowlist was written for. The preparation
+  # still rides along: the setup steps above ran
+  # against this copy, and the browser registration is
+  # written into the copy itself, inside the snapshot
+  # the checks run against.
 
-  defp wrap_runner(runner, copy, browser) do
-    venv = Path.join(copy, ".venv")
-
-    exports =
-      [
-        "export PATH=\"#{venv}/bin:$PATH\"",
-        "export VIRTUAL_ENV=\"#{venv}\"",
-        "export PLAYWRIGHT_BROWSERS_PATH=\"#{Path.join(copy, ".playwright-browsers")}\"",
-        "export PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS=1"
-      ] ++ node_export(browser)
-
-    prefix = Enum.join(exports, "; ") <> "; "
-
-    fn command, cwd ->
-      if cwd == copy do
-        runner.(prefix <> command, cwd)
-      else
-        runner.(command, cwd)
-      end
-    end
-  end
-
-  defp node_export(%{node: node}) when is_binary(node),
-    do: ["export PLAYWRIGHT_NODEJS_PATH=\"#{node}\""]
-
-  defp node_export(_browser), do: []
+  defp wrap_runner(runner, _copy, _browser), do: runner
 
   defp tail(output) when is_binary(output) do
     output
